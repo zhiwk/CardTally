@@ -20,6 +20,15 @@
                     <com.google.android.material.button.MaterialButton android:id="@+id/about_releases" style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/about_releases" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" app:cardBackgroundColor="?attr/cardSurfaceColor" app:cardCornerRadius="12dp" app:cardElevation="0dp" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/diagnostics_title" android:textSize="18sp" android:textStyle="bold" android:textColor="?attr/colorOnSurface" />
+                    <com.google.android.material.switchmaterial.SwitchMaterial android:id="@+id/diagnostics_enabled" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/diagnostics_enabled" android:textSize="16sp" android:textColor="?attr/colorOnSurface" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/diagnostics_hint" android:textSize="14sp" android:textColor="?attr/colorOnSurfaceVariant" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/diagnostics_export" style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/diagnostics_export" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/diagnostics_clear" style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/diagnostics_clear" android:textColor="@color/error_primary" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

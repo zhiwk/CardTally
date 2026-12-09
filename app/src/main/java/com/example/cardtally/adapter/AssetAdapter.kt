@@ -33,7 +33,8 @@ class AssetAdapter(
     private val archivedMode: Boolean = false,
     private val showAmount: Boolean = true,
     private val pickerMode: Boolean = false,
-    private var selectedAssetId: Long? = null
+    private var selectedAssetId: Long? = null,
+    private val canManageArchivedAsset: (Asset) -> Boolean = { true }
 ) : RecyclerView.Adapter<AssetAdapter.AssetViewHolder>() {
 
     private var amountsVisible = true
@@ -58,8 +59,10 @@ class AssetAdapter(
     override fun onBindViewHolder(holder: AssetViewHolder, position: Int) {
         val asset = assets[position]
         val context = holder.itemView.context
+        val showArchivedActions = archivedMode && canManageArchivedAsset(asset)
+        holder.swipeHelper?.dispose()
         holder.cardContent.translationX = 0f
-        holder.archivedActions.visibility = if (archivedMode) View.VISIBLE else View.GONE
+        holder.archivedActions.visibility = if (showArchivedActions) View.VISIBLE else View.GONE
         holder.textAssetName.text = assetNameLabel(context, asset)
         holder.textAssetAmount.text = if (amountsVisible) {
             "¥${Money.formatYuan(asset.amount)}"
@@ -124,21 +127,26 @@ class AssetAdapter(
             ThemeColorHelper.resolveThemeAwareResource(context, presentation.iconBackground)
         )
 
-        holder.cardContent.setOnClickListener {
-            if (!archivedMode) listener.onClick(asset)
-        }
-        holder.swipeHelper = if (archivedMode) {
+        holder.cardContent.setOnClickListener { listener.onClick(asset) }
+        if (archivedMode) holder.cardContent.isFocusable = true
+        holder.swipeHelper = if (showArchivedActions) {
             SwipeToEditDeleteHelper(
                 cardContent = holder.cardContent,
                 layoutActions = holder.archivedActions,
                 onEdit = {},
                 onDelete = { listener.onDelete(asset) },
                 onArchive = { listener.onArchive(asset) },
-                onClick = {}
+                onClick = { holder.cardContent.performClick() }
             )
         } else {
             null
         }
+    }
+
+    override fun onViewRecycled(holder: AssetViewHolder) {
+        holder.swipeHelper?.dispose()
+        holder.swipeHelper = null
+        super.onViewRecycled(holder)
     }
 
     override fun getItemCount(): Int = assets.size

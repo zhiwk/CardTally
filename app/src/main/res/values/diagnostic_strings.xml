@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diagnostics_title">诊断日志</string>
+    <string name="diagnostics_enabled">记录应用诊断日志</string>
+    <string name="diagnostics_hint">开启后记录应用各模块的操作阶段和错误，不记录密码、账单或聊天内容。日志仅保存在本机，最多约 256 KB；如需反馈，请导出文件后自行发送。</string>
+    <string name="diagnostics_export">导出日志</string>
+    <string name="diagnostics_exported">日志文件已导出</string>
+    <string name="diagnostics_empty">没有可导出的诊断日志</string>
+    <string name="diagnostics_clear">清空日志</string>
+    <string name="diagnostics_clear_confirm">删除本机诊断日志？已导出的文件不会被删除。如果开关仍开启，后续操作将继续记录。</string>
+    <string name="diagnostics_cleared">本机日志已清空</string>
+    <string name="diagnostics_failed">无法完成诊断日志操作，请重试</string>
+</resources>

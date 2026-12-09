@@ -275,8 +275,10 @@
     <string name="archived_assets_empty">No archived assets</string>
     <string name="asset_section_total">Total: ¥%1$s</string>
     <string name="asset_unarchive_content_description">Unarchive asset</string>
+    <string name="asset_status_archived">Archived</string>
     <string name="asset_delete_content_description">Delete asset</string>
     <string name="toast_asset_unarchived">Unarchived</string>
+    <string name="toast_asset_unarchive_failed">Could not unarchive this account. It may already be active or unavailable to manage.</string>
     <string name="menu_asset_pin">Pin asset</string>
     <string name="menu_asset_unpin">Unpin asset</string>
     <string name="menu_asset_archive">Archive asset</string>
@@ -287,11 +289,15 @@
     <string name="toast_asset_deleted">Deleted</string>
     <string name="toast_asset_delete_failed">Failed to delete</string>
     <string name="error_asset_in_use_by_records">This asset is still linked to records and cannot be deleted</string>
+    <string name="error_archived_asset_in_use">This asset is linked to records or undoable deletions and cannot be permanently deleted</string>
+    <string name="error_asset_not_archived">Only archived assets can be permanently deleted</string>
+    <string name="error_asset_details_unavailable">This account is no longer available to view</string>
     <string name="asset_dialog_archive_title">Archive asset</string>
     <string name="asset_dialog_archive_message">Archive “%1$s”?</string>
     <string name="asset_dialog_archive_confirm">Archive</string>
     <string name="asset_dialog_delete_title">Delete asset</string>
     <string name="asset_dialog_delete_message">Delete “%1$s”?</string>
+    <string name="asset_dialog_delete_archived_message">Permanently delete “%1$s”? This cannot be undone.</string>
     <string name="asset_dialog_delete_confirm">Delete</string>
     <string name="error_transfer_source_unavailable">This account is unavailable for transfers. Return to Assets and select an account again.</string>
     <string name="ledger_setup_updated">Ledger updated</string>

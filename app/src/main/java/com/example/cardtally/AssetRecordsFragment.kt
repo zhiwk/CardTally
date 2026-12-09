@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import android.widget.ImageButton
 import android.widget.Toast
+import androidx.appcompat.widget.TooltipCompat
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -16,6 +17,7 @@ import com.example.cardtally.adapter.AssetHistoryAdapter
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.AssetHistoryEntry
 import com.example.cardtally.model.Record
+import com.example.cardtally.util.ArchivedAssetActions
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecordAssetDisplay
 import com.google.android.material.bottomnavigation.BottomNavigationView
@@ -31,6 +33,7 @@ class AssetRecordsFragment : Fragment() {
     private val loadedRecords = mutableListOf<AssetHistoryEntry>()
     private var nextCursor: DatabaseHelper.AssetHistoryCursor? = null
     private var loadingPage = false
+    private var archivedDeleteDialog: AlertDialog? = null
 
     private var assetName: String = ""
     private var assetAmount: Double = 0.0
@@ -96,13 +99,25 @@ class AssetRecordsFragment : Fragment() {
         view.findViewById<View>(R.id.action_record).setOnClickListener {
             openRecord()
         }
+        view.findViewById<View>(R.id.btn_unarchive_asset).apply {
+            TooltipCompat.setTooltipText(this, contentDescription)
+            setOnClickListener {
+                ArchivedAssetActions.restore(requireContext(), databaseHelper, assetId) {
+                    parentFragmentManager.popBackStack()
+                }
+            }
+        }
+        view.findViewById<View>(R.id.btn_delete_archived_asset).apply {
+            TooltipCompat.setTooltipText(this, contentDescription)
+            setOnClickListener {
+                archivedDeleteDialog = ArchivedAssetActions.confirmDelete(
+                    requireContext(), databaseHelper, assetId, assetName
+                ) { parentFragmentManager.popBackStack() }
+            }
+        }
         databaseHelper = DatabaseHelper(requireContext())
-        val canManage = assetId == 0L || databaseHelper.canManageAsset(assetId)
-        view.findViewById<ImageButton>(R.id.btn_edit_asset).visibility = if (canManage) View.VISIBLE else View.GONE
-        view.findViewById<ImageButton>(R.id.btn_more_asset).visibility = if (canManage) View.VISIBLE else View.GONE
 
         textTitle.text = getString(R.string.asset_records_title)
-        renderAssetSummary()
 
         recyclerRecords.layoutManager = LinearLayoutManager(requireContext())
         recyclerRecords.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -113,8 +128,6 @@ class AssetRecordsFragment : Fragment() {
                 }
             }
         })
-
-        loadRecords()
 
         return view
     }
@@ -147,14 +160,29 @@ class AssetRecordsFragment : Fragment() {
             .commit()
     }
 
-    private fun refreshAssetSummary() {
-        databaseHelper.getAllAssets().firstOrNull { it.id == assetId }?.let { asset ->
+    private fun refreshAssetSummary(root: View): Boolean {
+        val asset = databaseHelper.getAllAssets().firstOrNull { it.id == assetId }
+            ?: databaseHelper.getArchivedAssets().firstOrNull { it.id == assetId }
+        if (assetId != 0L && asset == null) return false
+        if (asset != null) {
             assetName = asset.name
             assetAmount = asset.amount
             assetType = asset.type
             assetCategoryLabel = asset.categoryLabel
         }
+        val archived = asset?.isArchived == true
+        val canManage = assetId == 0L || databaseHelper.canManageAsset(assetId)
+        fun show(id: Int, visible: Boolean) {
+            root.findViewById<View>(id).visibility = if (visible) View.VISIBLE else View.GONE
+        }
+        show(R.id.text_asset_archived_status, archived)
+        show(R.id.asset_record_actions, !archived)
+        show(R.id.btn_edit_asset, canManage && !archived)
+        show(R.id.btn_more_asset, canManage && !archived)
+        show(R.id.btn_unarchive_asset, canManage && archived)
+        show(R.id.btn_delete_archived_asset, canManage && archived)
         renderAssetSummary()
+        return true
     }
 
     private fun renderAssetSummary() {
@@ -241,13 +269,23 @@ class AssetRecordsFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         hideBottomNav()
-        refreshAssetSummary()
+        if (!refreshAssetSummary(requireView())) {
+            Toast.makeText(requireContext(), R.string.error_asset_details_unavailable, Toast.LENGTH_SHORT).show()
+            parentFragmentManager.popBackStack()
+            return
+        }
         loadRecords()
     }
 
     override fun onPause() {
         super.onPause()
         showBottomNav()
+    }
+
+    override fun onDestroyView() {
+        archivedDeleteDialog?.dismiss()
+        archivedDeleteDialog = null
+        super.onDestroyView()
     }
 
     private fun loadRecords() {

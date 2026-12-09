@@ -187,6 +187,7 @@ class SwipeToEditDeleteHelper(
             }
             
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val isTapCandidate = event.action == MotionEvent.ACTION_UP && isTracking
                 isTracking = false
                 cancelLongPress()
                 if (isSwiping) {
@@ -220,7 +221,7 @@ class SwipeToEditDeleteHelper(
                 
                 val deltaX = abs(event.rawX - initialTouchX)
                 val deltaY = abs(event.rawY - initialTouchY)
-                if (deltaX < touchSlop && deltaY < touchSlop) {
+                if (isTapCandidate && deltaX < touchSlop && deltaY < touchSlop) {
                     onClick?.invoke()
                     return true
                 }

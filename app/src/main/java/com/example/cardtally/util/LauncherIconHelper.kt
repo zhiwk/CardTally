@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 
 /** Only launcher aliases are toggled; MainActivity itself always remains enabled. */
 object LauncherIconHelper {
@@ -30,7 +32,7 @@ object LauncherIconHelper {
     fun sync(context: Context): Boolean = try {
         apply(context)
     } catch (error: RuntimeException) {
-        Log.w("LauncherIcon", "Unable to resolve launcher icon", error)
+        AppDiagnostics.event(DiagnosticEvent.LAUNCHER_ICON, DiagnosticOutcome.FAILED, error = error)
         false
     }
 
@@ -64,7 +66,7 @@ object LauncherIconHelper {
             old.entries.sortedBy { if (isEnabled(it.key)) 0 else 1 }.forEach { (component, state) ->
                 runCatching { pm.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP) }
             }
-            Log.w("LauncherIcon", "Unable to update launcher icon", error)
+            AppDiagnostics.event(DiagnosticEvent.LAUNCHER_ICON, DiagnosticOutcome.FAILED, error = error)
             false
         }
     }

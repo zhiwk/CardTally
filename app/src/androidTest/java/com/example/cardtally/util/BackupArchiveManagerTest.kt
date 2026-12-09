@@ -4,12 +4,14 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.Asset
+import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
 import org.json.JSONObject
 import com.example.cardtally.testing.IsolatedTestGuard
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,15 +50,27 @@ class BackupArchiveManagerTest {
         assertEquals(1, count("records"))
         assertEquals(90_000L, balance())
 
-        DatabaseHelper(context).use { db ->
+        val leafId = DatabaseHelper(context).use { db ->
             val asset = db.writableDatabase.rawQuery("SELECT id FROM assets", null).use {
                 it.moveToFirst()
                 it.getLong(0)
             }
-            db.addRecord(Record(date = "2026-09-28", amount = 50.0,
-                category = "餐饮", type = 0, assetId = asset, assetSource = "Wallet"))
+            val parent = db.addCategory(Category(name = "出行备份测试", type = 0))
+            val leaf = db.addCategory(Category(name = "车费备份测试", type = 0, parentId = parent))
+            assertTrue(db.addRecord(Record(date = "2026-09-28", amount = 50.0,
+                category = "车费备份测试", categoryId = leaf, type = 0, assetId = asset, assetSource = "Wallet")) > 0)
+            leaf
         }
-        val second = backup()
+        val second = zipManifest { root ->
+            val tables = root.getJSONObject("tables")
+            val masterId = tables.getJSONArray("ledgers").getJSONObject(0).getLong("id")
+            assertTrue(masterId > 1)
+            val categories = tables.getJSONArray("categories")
+            val leaf = (0 until categories.length()).map(categories::getJSONObject).single { it.getLong("id") == leafId }
+            assertEquals(masterId, leaf.getLong("ledger_id"))
+            // Old versions exported the category's fixed ledger_id even though ledger 1 was gone.
+            leaf.put("ledger_id", 1L)
+        }
 
         resetInstallation()
         restore(first)
@@ -65,6 +79,12 @@ class BackupArchiveManagerTest {
         assertEquals(1, count("ledgers"))
         assertEquals(2, count("records"))
         assertEquals(85_000L, balance())
+        DatabaseHelper(context).use { db ->
+            val restoredRecord = db.getAllRecords().single { it.date == "2026-09-28" }
+            val restoredCategory = requireNotNull(restoredRecord.categoryId)
+            assertEquals("出行备份测试 / 车费备份测试", db.buildCategoryPathLabel(restoredCategory))
+            assertEquals(1, db.getAllCategories().count { it.name == "车费备份测试" })
+        }
     }
 
     @Test fun wrongPasswordCannotImportAnyRows() {

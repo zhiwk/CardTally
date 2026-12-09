@@ -13,6 +13,7 @@ internal class AssetWriteRepository(
     private val currentLedgerId: () -> Long,
     private val activeAssetScope: () -> String,
     private val isAssetNameReferenced: (SQLiteDatabase, String) -> Boolean,
+    private val isArchivedAssetReferenced: (SQLiteDatabase, Long, String) -> Boolean,
     private val throwError: (DatabaseHelper.AssetOperationError) -> Nothing,
     private val columns: Columns
 ) {
@@ -62,14 +63,13 @@ internal class AssetWriteRepository(
         )
     }
 
-    fun unarchive(id: Long) {
+    fun unarchive(id: Long): Boolean =
         writableDatabase().update(
             columns.table,
             ContentValues().apply { put(columns.archived, 0) },
-            "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ?",
+            "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ? AND ${columns.archived} = 1",
             arrayOf(id.toString())
-        )
-    }
+        ) == 1
 
     fun update(asset: Asset): Int {
         val db = writableDatabase()
@@ -154,7 +154,7 @@ internal class AssetWriteRepository(
                 return false
             }
             if (!asset.second) throwError(DatabaseHelper.AssetOperationError.NOT_ARCHIVED)
-            if (isAssetNameReferenced(db, asset.first)) {
+            if (isArchivedAssetReferenced(db, id, asset.first)) {
                 throwError(DatabaseHelper.AssetOperationError.IN_USE_BY_RECORDS)
             }
             val deleted = db.delete(

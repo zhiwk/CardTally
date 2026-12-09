@@ -152,15 +152,10 @@ class DatabaseHelperRecordDeletionTest {
         databaseHelper.archiveAsset(assetId)
 
         assertTrue(databaseHelper.getArchivedAssets().any { it.id == assetId })
-        val exception = try {
-            databaseHelper.deleteArchivedAsset(assetId)
-            fail("Expected AssetOperationException")
-            throw IllegalStateException("Unreachable")
-        } catch (error: DatabaseHelper.AssetOperationException) {
-            error
-        }
-        assertEquals(DatabaseHelper.AssetOperationError.IN_USE_BY_RECORDS, exception.error)
-        assertTrue(databaseHelper.getArchivedAssets().any { it.id == assetId })
+        assertArchivedAssetDeletionBlocked(assetId)
+        assertTrue(databaseHelper.unarchiveAsset(assetId))
+        assertFalse(databaseHelper.unarchiveAsset(assetId))
+        assertTrue(databaseHelper.getAllAssets().any { it.id == assetId })
     }
 
     @Test
@@ -189,16 +184,34 @@ class DatabaseHelperRecordDeletionTest {
         databaseHelper.deleteRecord(recordId)
             ?: throw AssertionError("Expected deletion token")
         databaseHelper.archiveAsset(assetId)
+        assertArchivedAssetDeletionBlocked(assetId)
 
-        val exception = try {
+        // The destination is protected even when its name changed after the transfer.
+        val sourceId = databaseHelper.addAsset(Asset(name = "Transfer source", amount = 1_000.0))
+        val destinationId = databaseHelper.addAsset(Asset(name = "Transfer destination", amount = 500.0))
+        val transferId = databaseHelper.addRecord(Record(
+            date = "2026-08-15", type = 2, amount = 100.0,
+            assetId = sourceId, destinationAssetId = destinationId
+        ))
+        assertTrue(transferId > 0)
+        val destination = databaseHelper.getAllAssets().first { it.id == destinationId }
+        assertEquals(1, databaseHelper.updateAsset(destination.copy(name = "Renamed destination")))
+        databaseHelper.archiveAsset(destinationId)
+        assertArchivedAssetDeletionBlocked(destinationId)
+
+        assertTrue(databaseHelper.unarchiveAsset(destinationId))
+        databaseHelper.deleteRecord(transferId) ?: throw AssertionError("Expected transfer deletion token")
+        databaseHelper.archiveAsset(destinationId)
+        assertArchivedAssetDeletionBlocked(destinationId)
+    }
+
+    private fun assertArchivedAssetDeletionBlocked(assetId: Long) {
+        try {
             databaseHelper.deleteArchivedAsset(assetId)
             fail("Expected AssetOperationException")
-            throw IllegalStateException("Unreachable")
         } catch (error: DatabaseHelper.AssetOperationException) {
-            error
+            assertEquals(DatabaseHelper.AssetOperationError.IN_USE_BY_RECORDS, error.error)
         }
-
-        assertEquals(DatabaseHelper.AssetOperationError.IN_USE_BY_RECORDS, exception.error)
         assertTrue(databaseHelper.getArchivedAssets().any { it.id == assetId })
     }
 

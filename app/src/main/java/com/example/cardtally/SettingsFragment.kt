@@ -15,6 +15,9 @@ import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.util.AiAssistantSettingsHelper
 import com.example.cardtally.util.AssetDisplayHelper
 import com.example.cardtally.util.LanguageHelper
@@ -72,11 +75,14 @@ class SettingsFragment : Fragment() {
         val context = requireContext().applicationContext
         val hostActivity = activity
         transferExecutor.execute {
+            AppDiagnostics.event(DiagnosticEvent.LOCAL_EXPORT, DiagnosticOutcome.STARTED)
             val error = runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { output ->
                     BackupArchiveManager(context).exportTo(output, password)
                 } ?: error("Unable to open export destination")
             }.exceptionOrNull()
+            AppDiagnostics.event(DiagnosticEvent.LOCAL_EXPORT,
+                if (error == null) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED, error = error)
             password.fill('\u0000')
             hostActivity?.runOnUiThread {
                 if (!isAdded) return@runOnUiThread
@@ -107,12 +113,16 @@ class SettingsFragment : Fragment() {
         val context = requireContext().applicationContext
         val hostActivity = activity
         transferExecutor.execute {
+            AppDiagnostics.event(DiagnosticEvent.LOCAL_PREVIEW, DiagnosticOutcome.STARTED)
             val preview = runCatching {
                 context.contentResolver.openInputStream(uri)?.use {
                     BackupArchiveManager(context).importFrom(it, password, dryRun = true,
                         useBackupBalances = useBackupBalances)
                 } ?: error("Unable to open import file")
             }
+            AppDiagnostics.event(DiagnosticEvent.LOCAL_PREVIEW,
+                if (preview.isSuccess) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED,
+                error = preview.exceptionOrNull())
             hostActivity?.runOnUiThread {
                 if (!isAdded) {
                     password?.fill('\u0000')
@@ -171,6 +181,7 @@ class SettingsFragment : Fragment() {
         val context = requireContext().applicationContext
         val hostActivity = activity
         transferExecutor.execute {
+            AppDiagnostics.event(DiagnosticEvent.LOCAL_RESTORE, DiagnosticOutcome.STARTED)
             val result = runCatching {
                 context.contentResolver.openInputStream(uri)?.use {
                     BackupArchiveManager(context).importFrom(it, password,
@@ -178,6 +189,9 @@ class SettingsFragment : Fragment() {
                 }
                     ?: error("Unable to open import file")
             }
+            AppDiagnostics.event(DiagnosticEvent.LOCAL_RESTORE,
+                if (result.isSuccess) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED,
+                error = result.exceptionOrNull())
             password?.fill('\u0000')
             hostActivity?.runOnUiThread {
                 if (!isAdded) return@runOnUiThread

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.example.cardtally.util.RecurringRecordScheduler
 
 class RecurringRecordWorker(
@@ -13,7 +15,9 @@ class RecurringRecordWorker(
     override fun doWork(): Result {
         val database = DatabaseHelper(applicationContext)
         return try {
-            database.processDueRecurringRecordsForAllLedgers()
+            AppDiagnostics.operation(DiagnosticEvent.RECURRING_RUN, { true }) {
+                database.processDueRecurringRecordsForAllLedgers()
+            }
             Result.success()
         } catch (_: Exception) {
             Result.retry()

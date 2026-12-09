@@ -1,5 +1,8 @@
 package com.example.cardtally.network
 
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -24,6 +27,7 @@ class ApiModelClient {
 
     /** Only called by the explicit model-list button; no conversation or financial data is sent. */
     fun fetch(endpoints: ApiEndpoints, apiKey: String, callback: (ApiModelsResult) -> Unit): Call {
+        AppDiagnostics.event(DiagnosticEvent.AI_MODELS, DiagnosticOutcome.STARTED)
         val request = Request.Builder().url(endpoints.models)
             .header("Authorization", "Bearer ${apiKey.trim()}")
             .header("Accept", "application/json")
@@ -31,6 +35,9 @@ class ApiModelClient {
         return client.newCall(request).also { call ->
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
+                    AppDiagnostics.event(DiagnosticEvent.AI_MODELS,
+                        if (call.isCanceled()) DiagnosticOutcome.CANCELLED else DiagnosticOutcome.FAILED,
+                        error = e, httpMethod = "GET")
                     if (!call.isCanceled()) callback(ApiModelsResult.Failure(ApiModelsResult.Reason.NETWORK))
                 }
 
@@ -46,6 +53,11 @@ class ApiModelClient {
                             else -> readModels(response)
                         }
                     }
+                    AppDiagnostics.event(DiagnosticEvent.AI_MODELS,
+                        if (call.isCanceled()) DiagnosticOutcome.CANCELLED
+                        else if (result is ApiModelsResult.Success) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED,
+                        httpMethod = "GET", httpStatus = response.code,
+                        reason = (result as? ApiModelsResult.Failure)?.reason)
                     if (!call.isCanceled()) callback(result)
                 }
             })

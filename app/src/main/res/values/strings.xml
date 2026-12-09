@@ -285,8 +285,10 @@
     <string name="archived_assets_empty">暂无归档资产</string>
     <string name="asset_section_total">共计：¥%1$s</string>
     <string name="asset_unarchive_content_description">取消归档</string>
+    <string name="asset_status_archived">已归档</string>
     <string name="asset_delete_content_description">删除资产</string>
     <string name="toast_asset_unarchived">已取消归档</string>
+    <string name="toast_asset_unarchive_failed">未能取消归档，账户可能已恢复或不可管理</string>
     <string name="menu_asset_pin">置顶资产</string>
     <string name="menu_asset_unpin">取消置顶</string>
     <string name="menu_asset_archive">归档资产</string>
@@ -297,11 +299,15 @@
     <string name="toast_asset_deleted">已删除</string>
     <string name="toast_asset_delete_failed">删除失败</string>
     <string name="error_asset_in_use_by_records">该资产仍有关联账单，无法删除</string>
+    <string name="error_archived_asset_in_use">该资产仍有关联账单或可撤销的删除记录，无法永久删除</string>
+    <string name="error_asset_not_archived">仅已归档资产可以永久删除</string>
+    <string name="error_asset_details_unavailable">此账户已不可查看</string>
     <string name="asset_dialog_archive_title">归档资产</string>
     <string name="asset_dialog_archive_message">确定归档“%1$s”吗？</string>
     <string name="asset_dialog_archive_confirm">归档</string>
     <string name="asset_dialog_delete_title">删除资产</string>
     <string name="asset_dialog_delete_message">确定删除“%1$s”吗？</string>
+    <string name="asset_dialog_delete_archived_message">确定永久删除“%1$s”吗？此操作无法撤销。</string>
     <string name="asset_dialog_delete_confirm">删除</string>
     <string name="error_transfer_source_unavailable">当前账户不可用于转账，请返回资产页重新选择</string>
 

@@ -1,5 +1,8 @@
 package com.example.cardtally.ai
 
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.network.MiniMaxErrorType
 import com.example.cardtally.network.MiniMaxPayloadParser
@@ -26,6 +29,7 @@ class RecordToolClient {
         .followRedirects(false).followSslRedirects(false).build()
 
     fun send(config: MiniMaxConfig, messages: JSONArray, allowWrites: Boolean = true, callback: (Result) -> Unit): Call {
+        AppDiagnostics.event(DiagnosticEvent.AI_TOOLS, DiagnosticOutcome.STARTED)
         val body = JSONObject().put("model", config.model).put("messages", JSONArray(messages.toString()))
             .put("tools", RecordToolProtocol.tools(allowWrites)).put("tool_choice", "auto").put("stream", false)
         val request = Request.Builder().url(config.requestUrl)
@@ -33,6 +37,9 @@ class RecordToolClient {
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return client.newCall(request).also { call -> call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                AppDiagnostics.event(DiagnosticEvent.AI_TOOLS,
+                    if (call.isCanceled()) DiagnosticOutcome.CANCELLED else DiagnosticOutcome.FAILED,
+                    error = e, httpMethod = "POST")
                 if (!call.isCanceled()) callback(Result.Failure(MiniMaxErrorType.NETWORK))
             }
             override fun onResponse(call: Call, response: Response) {
@@ -50,6 +57,11 @@ class RecordToolClient {
                         Result.Failure(MiniMaxErrorType.PARSE)
                     }
                 }
+                AppDiagnostics.event(DiagnosticEvent.AI_TOOLS,
+                    if (call.isCanceled()) DiagnosticOutcome.CANCELLED
+                    else if (result is Result.Success) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED,
+                    httpMethod = "POST", httpStatus = response.code,
+                    reason = (result as? Result.Failure)?.type)
                 if (!call.isCanceled()) callback(result)
             }
         }) }

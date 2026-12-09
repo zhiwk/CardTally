@@ -18,6 +18,8 @@ import com.example.cardtally.util.QuickAddHelper
 import com.example.cardtally.util.RecurringRecordScheduler
 import com.example.cardtally.util.ThemeHelper
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.google.android.material.bottomnavigation.BottomNavigationView
 
 class MainActivity : AppCompatActivity() {
@@ -28,11 +30,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppDiagnostics.event(DiagnosticEvent.FOREGROUND)
         com.example.cardtally.analytics.LaunchAnalytics.recordLaunch(this)
     }
 
     override fun onStop() {
         super.onStop()
+        AppDiagnostics.event(DiagnosticEvent.BACKGROUND)
         if (!isChangingConfigurations && !com.example.cardtally.util.LauncherIconHelper.sync(this)) {
             android.widget.Toast.makeText(this, R.string.launcher_icon_apply_failed, android.widget.Toast.LENGTH_LONG).show()
         }
@@ -75,6 +79,7 @@ class MainActivity : AppCompatActivity() {
         supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
             override fun onFragmentResumed(fm: androidx.fragment.app.FragmentManager, f: Fragment) {
                 if (f.id == R.id.fragment_container) {
+                    AppDiagnostics.event(DiagnosticEvent.SCREEN, screen = f.javaClass)
                     updateBottomNavigationForFragment(f)
                 }
             }

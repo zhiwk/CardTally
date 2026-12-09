@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diagnostics_title">Diagnostic logs</string>
+    <string name="diagnostics_enabled">Record app diagnostics</string>
+    <string name="diagnostics_hint">Records operation stages and errors across the app, without passwords, financial records or chat content. Logs stay on this device (up to about 256 KB). To report an issue, export the file and send it yourself.</string>
+    <string name="diagnostics_export">Export logs</string>
+    <string name="diagnostics_exported">Log file exported</string>
+    <string name="diagnostics_empty">No diagnostic logs to export</string>
+    <string name="diagnostics_clear">Clear logs</string>
+    <string name="diagnostics_clear_confirm">Delete diagnostic logs on this device? Exported files are kept. New operations will still be recorded if logging is on.</string>
+    <string name="diagnostics_cleared">Local logs cleared</string>
+    <string name="diagnostics_failed">Could not complete the diagnostic log operation. Try again.</string>
+</resources>

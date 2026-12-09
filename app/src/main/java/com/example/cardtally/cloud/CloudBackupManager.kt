@@ -1,6 +1,7 @@
 package com.example.cardtally.cloud
 
 import android.content.Context
+import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.example.cardtally.util.BackupArchiveManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,7 +21,8 @@ internal class CloudCompatibilityException : IllegalArgumentException()
 internal data class CloudSnapshot(val name: String, val date: Long, val device: String, val automatic: Boolean, val manifest: JSONObject)
 internal data class CloudListing(val snapshots: List<CloudSnapshot>, val bytes: Long)
 internal class CloudBackupManager(private val context: Context, config: CloudConfig,
-    private val gate: () -> Unit = {}, private val progress: (String, Long, Long) -> Unit = { _, _, _ -> }) : AutoCloseable {
+    private val gate: () -> Unit = {}, private val progress: (String, Long, Long) -> Unit = { _, _, _ -> },
+    private val trace: CloudDiagnosticTrace? = null) : AutoCloseable {
     private val config = config
     private val channel = if (context.packageName.endsWith(".release")) "release" else "dev"
     private val store = CloudStore(config.copy(prefix = config.prefix.trim('/') + "/$channel"), ::checkActive)
@@ -104,11 +106,14 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
         return CloudListing(snapshots, files.sumOf { it.size })
     }
     fun backup(automatic: Boolean): Boolean { var uploaded = false; locked {
+        trace?.step(DiagnosticEvent.CLOUD_VAULT)
         val key = vault(true); val device = CloudSettings.device(context)
+        trace?.step(DiagnosticEvent.CLOUD_EXPORT_ZIP)
         progress("prepare", 0, 0)
         val archive = temp()
         archive.outputStream().use { BackupArchiveManager(context).exportZipTo(it) }
         val entries = JSONArray()
+        trace?.step(DiagnosticEvent.CLOUD_COMPRESS)
         ZipInputStream(archive.inputStream()).use { zip ->
             while (true) {
                 checkActive(); val entry = zip.nextEntry ?: break
@@ -132,6 +137,7 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
         val fingerprint = CloudCrypto.hmac(key, (0 until entries.length()).joinToString("|") {
             entries.getJSONObject(it).getString("entry") + ":" + entries.getJSONObject(it).getString("id")
         }.toByteArray())
+        trace?.step(DiagnosticEvent.CLOUD_REMOTE_INDEX)
         val knownSnapshots = listing().snapshots
         val current = knownSnapshots.firstOrNull { it.device == device }
         val knownBlobs = mutableMapOf<String, JSONObject>()
@@ -160,18 +166,28 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
                 item.put("size", known.getLong("size")).put("sha256", known.getString("sha256"))
                     .put("compressedSize", known.getLong("compressedSize"))
             } else {
+                trace?.step(DiagnosticEvent.CLOUD_ENCRYPT)
                 val encrypted = temp(); CloudCrypto.encrypt(key, compressed, encrypted)
-                if (prior == null) upload(name, encrypted, true)
+                if (prior == null) {
+                    trace?.step(DiagnosticEvent.CLOUD_UPLOAD)
+                    upload(name, encrypted, true)
+                }
                 // New or interrupted objects are read back once before publishing a snapshot.
+                trace?.step(DiagnosticEvent.CLOUD_READ_BACK)
                 var remote = download(name, MAX_BLOB + 28); val checked = temp()
+                trace?.step(DiagnosticEvent.CLOUD_VERIFY)
                 try {
                     CloudCrypto.decrypt(key, remote, checked, MAX_BLOB)
                     require(contentId(key, checked, item.getLong("plainSize")) == item.getString("id"))
                 } catch (error: Exception) {
                     // An interrupted orphan has no committed references and can be repaired safely.
                     if (known != null || error is CloudHttpException || error is InterruptedException || error is WifiRequiredException) throw error
+                    trace?.warning(error)
+                    trace?.step(DiagnosticEvent.CLOUD_UPLOAD)
                     checkActive(); upload(name, encrypted); remote.delete()
+                    trace?.step(DiagnosticEvent.CLOUD_READ_BACK)
                     remote = download(name, MAX_BLOB + 28)
+                    trace?.step(DiagnosticEvent.CLOUD_VERIFY)
                     CloudCrypto.decrypt(key, remote, checked, MAX_BLOB)
                     require(contentId(key, checked, item.getLong("plainSize")) == item.getString("id"))
                 }
@@ -182,6 +198,7 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
             knownBlobs[name] = JSONObject(item.toString())
             compressed.delete()
         }
+        trace?.step(DiagnosticEvent.CLOUD_PUBLISH)
         val created = System.currentTimeMillis()
         val snapshot = JSONObject().put("format", "cardtally-cloud").put("version", 1).put("device", device)
             .put("createdAt", created).put("automatic", automatic).put("fingerprint", fingerprint).put("entries", entries)
@@ -190,6 +207,7 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
         val packed = temp(); GZIPOutputStream(packed.outputStream()).use { out -> plain.inputStream().use { it.copyTo(out) } }
         val encrypted = temp(); CloudCrypto.encrypt(key, packed, encrypted)
         check(upload(name, encrypted, true))
+        trace?.step(DiagnosticEvent.CLOUD_VERIFY_SNAPSHOT)
         val verify = download(name, MAX_MANIFEST); require(CloudCrypto.hash(verify) == CloudCrypto.hash(encrypted))
         uploaded = true
         // Retention never affects manual backups or another installation's objects.
@@ -198,16 +216,24 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
     fun prepareRestore(snapshot: CloudSnapshot): File {
         var result: File? = null
         locked {
+            trace?.step(DiagnosticEvent.CLOUD_VAULT)
             val key = vault(false)
+            trace?.step(DiagnosticEvent.CLOUD_MANIFEST)
             val root = snapshotJson(key, snapshot.name); validate(root, snapshot.name)
             val entries = root.getJSONArray("entries"); val archive = temp(); var total = 0L
+            trace?.step(DiagnosticEvent.CLOUD_REBUILD_ZIP)
             ZipOutputStream(archive.outputStream()).use { zip ->
                 for (index in 0 until entries.length()) {
+                    trace?.step(DiagnosticEvent.CLOUD_DOWNLOAD)
                     checkActive(); val item = entries.getJSONObject(index)
                     val encrypted = download(item.getString("key"), MAX_BLOB + 28)
+                    trace?.step(DiagnosticEvent.CLOUD_VERIFY)
                     require(encrypted.length() == item.getLong("size") && CloudCrypto.hash(encrypted) == item.getString("sha256"))
+                    trace?.step(DiagnosticEvent.CLOUD_DECRYPT)
                     val compressed = temp(); CloudCrypto.decrypt(key, encrypted, compressed, MAX_BLOB)
+                    trace?.step(DiagnosticEvent.CLOUD_DECOMPRESS)
                     require(compressed.length() == item.getLong("compressedSize") && contentId(key, compressed, item.getLong("plainSize")) == item.getString("id"))
+                    trace?.step(DiagnosticEvent.CLOUD_REBUILD_ZIP)
                     zip.putNextEntry(ZipEntry(item.getString("entry")))
                     var length = 0L
                     GZIPInputStream(compressed.inputStream()).use { input -> val buffer = ByteArray(32768); while (true) {
@@ -218,6 +244,7 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
                     require(length == item.getLong("plainSize")); zip.closeEntry(); encrypted.delete(); compressed.delete()
                 }
             }
+            trace?.step(DiagnosticEvent.CLOUD_STAGE_FILE)
             val prepared = File.createTempFile("cloud-prepared-", ".zip", context.cacheDir)
             try { archive.inputStream().use { input -> prepared.outputStream().use { input.copyTo(it); it.fd.sync() } }
                 result = prepared } catch (error: Exception) { prepared.delete(); throw error }
@@ -229,12 +256,14 @@ internal class CloudBackupManager(private val context: Context, config: CloudCon
         if (snapshot.device == CloudSettings.device(context)) collectOwnOrphans(snapshot.device)
     }
     private fun cleanRetention(device: String, snapshots: List<CloudSnapshot>) {
+        trace?.step(DiagnosticEvent.CLOUD_RETENTION)
         try {
             val expired = CloudRetention.expired(snapshots, device, config.keep)
             expired.forEach { store.delete(it.name) }
             collectOwnOrphans(device, snapshots.filter { candidate -> expired.none { it.name == candidate.name } })
         } catch (error: Exception) {
             if (error is InterruptedException || error is WifiRequiredException) throw error
+            trace?.warning(error)
             cleanupWarning = true // The completed snapshot remains usable if retention cleanup fails.
         }
     }

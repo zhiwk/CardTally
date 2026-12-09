@@ -1,6 +1,8 @@
 package com.example.cardtally.network
 
-import android.util.Log
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.model.AiChatMessage
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -66,6 +68,25 @@ class MiniMaxClient(
         messages: List<AiChatMessage>,
         callback: (MiniMaxChatResult) -> Unit
     ): MiniMaxRequestHandle {
+        AppDiagnostics.event(DiagnosticEvent.AI_CHAT, DiagnosticOutcome.STARTED)
+        return send(config, messages) { result ->
+            val outcome = when (result) {
+                is MiniMaxChatResult.Failure -> if (result.type == MiniMaxErrorType.CANCELLED)
+                    DiagnosticOutcome.CANCELLED else DiagnosticOutcome.FAILED
+                is MiniMaxChatResult.StreamingChunk -> null
+                else -> DiagnosticOutcome.SUCCEEDED
+            }
+            if (outcome != null) AppDiagnostics.event(DiagnosticEvent.AI_CHAT, outcome,
+                reason = (result as? MiniMaxChatResult.Failure)?.type)
+            callback(result)
+        }
+    }
+
+    private fun send(
+        config: MiniMaxConfig,
+        messages: List<AiChatMessage>,
+        callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle {
         val handle = MiniMaxRequestHandle(cancelAction = { activeCall.compareAndSet(activeCall.get(), null) })
 
         val normalizedConfig = config.normalized()
@@ -112,7 +133,7 @@ class MiniMaxClient(
                     else -> MiniMaxErrorType.NETWORK
                 }
 
-                Log.e(TAG, "MiniMax network failure", e)
+                AppDiagnostics.event(DiagnosticEvent.AI_CHAT, DiagnosticOutcome.FAILED, error = e, httpMethod = "POST")
                 callback(
                     MiniMaxChatResult.Failure(
                         type = errorType,
@@ -158,10 +179,8 @@ class MiniMaxClient(
 
     private fun handleHttpError(response: okhttp3.Response, callback: (MiniMaxChatResult) -> Unit) {
         val body = response.body?.string().orEmpty()
-        Log.w(
-            TAG,
-            "MiniMax HTTP ${response.code} ${response.message}. Response body: ${body.truncateForLog()}"
-        )
+        AppDiagnostics.event(DiagnosticEvent.AI_CHAT, DiagnosticOutcome.FAILED,
+            httpMethod = "POST", httpStatus = response.code)
         callback(
             MiniMaxPayloadParser.parseHttpFailure(
                 statusCode = response.code,
@@ -351,7 +370,6 @@ class MiniMaxClient(
     }
 
     private companion object {
-        private const val TAG = "MiniMaxClient"
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         val DEFAULT_CLIENT = OkHttpClient.Builder()
@@ -359,9 +377,5 @@ class MiniMaxClient(
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
-    }
-
-    private fun String.truncateForLog(maxLength: Int = 2000): String {
-        return if (length <= maxLength) this else take(maxLength) + "…"
     }
 }

@@ -60,6 +60,7 @@ class BackupArchiveManager(private val context: Context) {
     internal fun exportZipTo(output: OutputStream) {
         val tables = DataTransferManager(context).use { it.exportTables() }
         tables.remove("record_deletion_undo")
+        normalizeExportedCategoryLedgers(tables)
         val source = sourceId()
         val root = JSONObject()
             .put("format", FORMAT)
@@ -120,6 +121,18 @@ class BackupArchiveManager(private val context: Context) {
             }
         }
         seedSelfMappings(source, tables)
+    }
+
+    private fun normalizeExportedCategoryLedgers(tables: JSONObject) {
+        val ledgers = rows(tables, "ledgers")
+        val master = ledgers.minWithOrNull(compareBy<JSONObject> { it.getInt("sort_order") }.thenBy { it.getLong("id") })
+            ?: return
+        val ids = ledgers.mapTo(HashSet()) { it.getLong("id") }
+        val masterId = master.getLong("id")
+        // Categories are global. Keep the legacy column valid for readers of older app versions.
+        rows(tables, "categories").forEach { category ->
+            if (category.optLong("ledger_id") !in ids) category.put("ledger_id", masterId)
+        }
     }
 
     private fun referencedPhotoUris(tables: JSONObject): Set<String> {
@@ -236,7 +249,7 @@ class BackupArchiveManager(private val context: Context) {
 
     fun importFrom(
         input: InputStream, password: CharArray? = null, dryRun: Boolean = false,
-        useBackupBalances: Boolean = false
+        useBackupBalances: Boolean = false, beforeMerge: () -> Unit = {}
     ): MergeResult {
         val stream = PushbackInputStream(input, 4)
         val signature = ByteArray(4)
@@ -281,7 +294,7 @@ class BackupArchiveManager(private val context: Context) {
                     val encrypted = FileInputStream(staged)
                     encrypted.skip(header.size.toLong())
                     return importZip(CipherInputStream(LimitedInputStream(encrypted, ciphertextLength), cipher),
-                        dryRun, useBackupBalances)
+                        dryRun, useBackupBalances, beforeMerge)
                 } finally {
                     keys.fill(0)
                 }
@@ -299,10 +312,12 @@ class BackupArchiveManager(private val context: Context) {
                 legacy.recurring, legacy.sessions, 0, true
             )
         }
-        return importZip(stream, dryRun, useBackupBalances)
+        return importZip(stream, dryRun, useBackupBalances, beforeMerge)
     }
 
-    private fun importZip(input: InputStream, dryRun: Boolean, useBackupBalances: Boolean): MergeResult {
+    private fun importZip(
+        input: InputStream, dryRun: Boolean, useBackupBalances: Boolean, beforeMerge: () -> Unit
+    ): MergeResult {
         val newFiles = mutableListOf<File>()
         val wallpaperStages = mutableListOf<File>()
         try {
@@ -377,6 +392,7 @@ class BackupArchiveManager(private val context: Context) {
                 require(photoUris.keys == referencedPhotoUris(tables)) { "Incomplete record photos" }
                 val adoptWallpaper = !context.getSharedPreferences("theme_prefs", Context.MODE_PRIVATE).contains("theme_mode") &&
                     WallpaperHelper.backupFiles(context).isEmpty() && WallpaperHelper.currentImageId(context) == WallpaperHelper.DEFAULT_IMAGE_ID
+                beforeMerge()
                 val result = merge(root, photoUris, dryRun, useBackupBalances)
                 try {
                     if (!dryRun && root.has("wallpapers")) WallpaperHelper.restoreBackupFiles(context, wallpaperFiles,
@@ -543,7 +559,7 @@ class BackupArchiveManager(private val context: Context) {
                         val ignored = when (table) {
                             "assets" -> setOf("amount")
                             "records" -> setOf("photo_uri", "photo_uris")
-                            "categories" -> setOf("parent_id")
+                            "categories" -> setOf("parent_id", "ledger_id")
                             else -> emptySet()
                         }
                         if (rowDiffers(db, table, localId, expected, ignored)) different++
@@ -561,11 +577,13 @@ class BackupArchiveManager(private val context: Context) {
                 rows(tables, "ledgers").forEach { row ->
                     if (insert("ledgers", row) { it.put("shared_asset_ids", "") }) ledgers++
                 }
+                val localMasterId by lazy { helper.getMasterLedgerId() }
                 val addedCategories = mutableSetOf<Long>()
                 rows(tables, "categories").forEach { row ->
                     if (insert("categories", row) {
                             it.putNull("parent_id")
-                            it.put("ledger_id", requiredId(mapped("ledgers", row.getLong("ledger_id"))))
+                            // Older writers used a fixed 1 even after a restore changed the master ID.
+                            it.put("ledger_id", mapped("ledgers", row.getLong("ledger_id")) ?: localMasterId)
                         }) {
                         categories++
                         addedCategories += row.getLong("id")
@@ -1061,7 +1079,8 @@ class BackupArchiveManager(private val context: Context) {
         private const val MAX_PHOTO_BYTES = 50L * 1024 * 1024
         private const val MAX_TOTAL_PHOTO_BYTES = 1024L * 1024 * 1024
         private const val MAX_ENCRYPTED_BYTES = 1200L * 1024 * 1024
-        private val EXCLUDED_PREFS = setOf("beta_reset_control", "backup_internal", "launch_analytics")
+        private val EXCLUDED_PREFS = setOf("beta_reset_control", "backup_internal", "launch_analytics",
+            com.example.cardtally.diagnostics.AppDiagnostics.PREFERENCE_FILE)
         private val KNOWN_PREFS = setOf(
             "ai_assistant_settings_prefs", "asset_display_prefs", "quick_add_prefs",
             "record_photo_settings", "record_entry_mode_prefs", "ledger_ux_prefs",

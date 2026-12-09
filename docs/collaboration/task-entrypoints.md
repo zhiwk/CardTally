@@ -258,6 +258,8 @@
 
 先读 `docs/requirements/decisions/2026-10-07-about-github-updates.md`，再核对 `AboutFragment.kt`、`update/GitHubRelease.kt`、`update/AppUpdateViewModel.kt`、`fragment_about.xml`、`fragment_settings_v2.xml`、Manifest 与 FileProvider 路径。版本以 `app/build.gradle` 为准；云端发布输入须递增 versionCode，包名、签名及渠道资产命名须与已安装包一致。
 
+全应用诊断日志另读 `diagnostics/AppDiagnostics.kt`、`diagnostics/DiagnosticJournal.kt` 及 `CardTallyApplication.kt`。关于页仅提供开关、导出、清空；默认关闭，关闭后保留已有记录，通过系统文件选择器显式导出 `.txt`。日志结构只允许固定事件、结果、阶段、错误枚举、HTTP 方法/状态、安全代码位置、临时操作编号和阶段耗时；禁止接入 Logcat、异常原文、网址、凭据或业务内容。两个轮换文件存于 `noBackupFilesDir`，完整/云备份及旧 JSON 导入导出显式排除开关偏好。`CloudDiagnosticTrace` 串联单次云操作的阶段，重复阶段只采样前两次，末次失败仍记录；预检及确认合并分别发起，`BackupArchiveManager.importFrom` 的 `beforeMerge` 区分本地 ZIP 读取和数据预检/合并，不改变原预检、合并和加密验证行为。
+
 ## 云备份 / 自动备份
 
 先读 `docs/requirements/decisions/2026-10-07-cloud-backup.md` 与完整备份决策，再核对 `cloud/CloudBackupFragment`、`CloudSettings`、`CloudBackupManager`、`CloudStore`、`CloudCrypto`、`CloudBackupWorker` 及原备份/图库代码。当前仅支持HTTPS WebDAV，未验证的S3入口/字段/签名/协议实现已移除；旧非WebDAV自动目标必须先停用并返回空配置，不能自动切到休眠WebDAV或重用其他提供方凭据。确认保存WebDAV时替换旧云连接配置，断开仍清除所有本机云凭据，不删除远端。Wi-Fi 必须使用实际 transport 判断，不能仅依赖 UNMETERED；清理仅当前设备自动历史，默认 15。恢复预检缓存不得在正式确认时再次联网下载。相关 JVM 用例位于 `app/src/test/java/com/example/cardtally/cloud/`，未执行；真实协议验证需要指定服务和用户另外要求。

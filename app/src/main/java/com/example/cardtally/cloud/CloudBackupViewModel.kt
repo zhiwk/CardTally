@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.util.BackupArchiveManager
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -19,42 +21,87 @@ internal class CloudBackupViewModel : ViewModel() {
     private val handler = Handler(Looper.getMainLooper())
     private val generation = AtomicInteger()
     private var task: Future<*>? = null
+    private var activeTrace: CloudDiagnosticTrace? = null
     private var prepared: java.io.File? = null
     private var preparedName: String? = null
     @Volatile private var manager: CloudBackupManager? = null
     fun start(context: Context, config: CloudConfig, action: String, snapshot: CloudSnapshot? = null, useBalances: Boolean = false) {
         if (state.value?.busy == true) return
+        val event = when (action) {
+            "test" -> DiagnosticEvent.CLOUD_TEST
+            "backup" -> DiagnosticEvent.CLOUD_BACKUP
+            "list" -> DiagnosticEvent.CLOUD_LIST
+            "preview" -> DiagnosticEvent.CLOUD_PREVIEW
+            "restore" -> DiagnosticEvent.CLOUD_RESTORE
+            "delete" -> DiagnosticEvent.CLOUD_DELETE
+            else -> return
+        }
         val token = generation.incrementAndGet(); val app = context.applicationContext
+        val trace = CloudDiagnosticTrace.start(event)
+        activeTrace = trace
         state.value = Ui(true, action)
         task = executor.submit {
             try {
                 if (action == "restore") {
+                    trace?.step(DiagnosticEvent.CLOUD_STAGE_FILE)
                     val archive = requireNotNull(prepared).also { require(it.isFile && preparedName == snapshot?.name) }
-                    val result = archive.inputStream().use { BackupArchiveManager(app).importFrom(it, useBackupBalances = useBalances) }
+                    trace?.step(DiagnosticEvent.CLOUD_READ_LOCAL_ZIP)
+                    val result = archive.inputStream().use {
+                        BackupArchiveManager(app).importFrom(it, useBackupBalances = useBalances) {
+                            trace?.step(DiagnosticEvent.CLOUD_IMPORT_CONFIRM)
+                        }
+                    }
                     archive.delete(); prepared = null; preparedName = null
+                    trace?.finish(DiagnosticOutcome.SUCCEEDED)
                     emit(token, Ui(message = "restored", preview = result))
                     return@submit
                 }
                 if (action != "preview") { prepared?.delete(); prepared = null; preparedName = null }
+                trace?.step(DiagnosticEvent.CLOUD_STAGE_FILE)
                 CloudBackupManager(app, config, progress = { message, bytes, expected ->
                     emit(token, Ui(true, message, bytes, expected))
-                }).use { operation ->
+                }, trace = trace).use { operation ->
                     manager = operation
                     when (action) {
-                        "test" -> { operation.test(); emit(token, Ui(message = "tested")) }
-                        "backup" -> { operation.backup(false); CloudSettings.status(app, "success"); emit(token, Ui(message = if (operation.cleanupWarning) "success_cleanup" else "success", listing = operation.list())) }
-                        "list" -> emit(token, Ui(message = "listed", listing = operation.list()))
-                        "preview" -> { val target = requireNotNull(snapshot)
+                        "test" -> {
+                            trace?.step(DiagnosticEvent.CLOUD_TEST)
+                            operation.test()
+                            emit(token, Ui(message = "tested"))
+                        }
+                        "backup" -> {
+                            operation.backup(false)
+                            CloudSettings.status(app, "success")
+                            trace?.step(DiagnosticEvent.CLOUD_REMOTE_INDEX)
+                            emit(token, Ui(message = if (operation.cleanupWarning) "success_cleanup" else "success", listing = operation.list()))
+                        }
+                        "list" -> {
+                            trace?.step(DiagnosticEvent.CLOUD_REMOTE_INDEX)
+                            emit(token, Ui(message = "listed", listing = operation.list()))
+                        }
+                        "preview" -> {
+                            val target = requireNotNull(snapshot)
                             if (preparedName != target.name || prepared?.isFile != true) {
-                                prepared?.delete(); prepared = operation.prepareRestore(target); preparedName = target.name
+                                prepared?.delete()
+                                prepared = operation.prepareRestore(target)
+                                preparedName = target.name
                             }
+                            trace?.step(DiagnosticEvent.CLOUD_READ_LOCAL_ZIP)
                             val result = requireNotNull(prepared).inputStream().use {
-                                BackupArchiveManager(app).importFrom(it, dryRun = true, useBackupBalances = useBalances)
+                                BackupArchiveManager(app).importFrom(it, dryRun = true, useBackupBalances = useBalances) {
+                                    trace?.step(DiagnosticEvent.CLOUD_IMPORT_PREVIEW)
+                                }
                             }
-                            emit(token, Ui(message = "preview_ready", preview = result, snapshot = target, useBalances = useBalances)) }
-                        "delete" -> { operation.delete(requireNotNull(snapshot)); emit(token, Ui(message = "deleted", listing = operation.list())) }
+                            emit(token, Ui(message = "preview_ready", preview = result, snapshot = target, useBalances = useBalances))
+                        }
+                        "delete" -> {
+                            trace?.step(DiagnosticEvent.CLOUD_DELETE)
+                            operation.delete(requireNotNull(snapshot))
+                            trace?.step(DiagnosticEvent.CLOUD_REMOTE_INDEX)
+                            emit(token, Ui(message = "deleted", listing = operation.list()))
+                        }
                     }
                 }
+                trace?.finish(DiagnosticOutcome.SUCCEEDED)
             } catch (error: Exception) {
                 val message = when (error) {
                     is BackupArchiveManager.AssetBalanceConflictException -> "balance_conflict"
@@ -73,6 +120,11 @@ internal class CloudBackupViewModel : ViewModel() {
                     }
                     else -> "failed"
                 }
+                if (generation.get() == token) {
+                    val outcome = if (error is BackupArchiveManager.AssetBalanceConflictException)
+                        DiagnosticOutcome.REJECTED else DiagnosticOutcome.FAILED
+                    trace?.finish(outcome, error)
+                }
                 emit(token, Ui(message = message, snapshot = snapshot, useBalances = useBalances,
                     httpStatus = (error as? CloudHttpException)?.status,
                     httpMethod = (error as? CloudHttpException)?.method.orEmpty()))
@@ -80,7 +132,14 @@ internal class CloudBackupViewModel : ViewModel() {
         }
     }
     private fun emit(token: Int, ui: Ui) { handler.post { if (generation.get() == token) state.value = ui } }
-    fun cancel() { generation.incrementAndGet(); manager?.cancel(); task?.cancel(true); state.value = Ui(message = "cancelled") }
+    fun cancel() {
+        generation.incrementAndGet()
+        manager?.cancel()
+        task?.cancel(true)
+        activeTrace?.finish(DiagnosticOutcome.CANCELLED)
+        activeTrace = null
+        state.value = Ui(message = "cancelled")
+    }
     fun dismissPreview() { prepared?.delete(); prepared = null; preparedName = null; state.value = Ui(message = "idle") }
     override fun onCleared() { cancel(); executor.submit { prepared?.delete(); prepared = null }; executor.shutdown(); super.onCleared() }
 }

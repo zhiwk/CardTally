@@ -286,7 +286,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         val directory = File(context.applicationInfo.dataDir, "shared_prefs")
         directory.listFiles()?.filter { it.extension == "xml" }?.forEach { file ->
             val name = file.nameWithoutExtension
-            if (name != "beta_reset_control" && name != "backup_internal") {
+            if (name !in EXCLUDED_PREFERENCES) {
                 val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
                 result.put(name, JSONObject().apply { prefs.all.forEach { (key, value) -> put(key, value) } })
             }
@@ -297,7 +297,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
     private fun writePreferences(all: JSONObject?) {
         all ?: return
         all.keys().forEach { name ->
-            if (name == "beta_reset_control" || name == "backup_internal") return@forEach
+            if (name in EXCLUDED_PREFERENCES) return@forEach
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             val editor = prefs.edit()
             val values = all.optJSONObject(name) ?: return@forEach
@@ -324,6 +324,8 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
     }
 
     companion object {
+        private val EXCLUDED_PREFERENCES = setOf("beta_reset_control", "backup_internal",
+            com.example.cardtally.diagnostics.AppDiagnostics.PREFERENCE_FILE)
         private val LEGACY_INT_PREFERENCES = setOf(
             "category_hierarchy_settings_prefs" to "category_hierarchy_max_depth",
             "cardtally_preferences" to "income_expense_color_mode",

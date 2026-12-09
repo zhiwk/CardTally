@@ -6,6 +6,9 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.example.cardtally.BuildConfig
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatSession
 import com.example.cardtally.model.Asset
@@ -152,6 +155,7 @@ class DatabaseHelper(
             currentLedgerId = ::currentLedgerId,
             activeAssetScope = ::assetScope,
             isAssetNameReferenced = ::assetNameIsReferenced,
+            isArchivedAssetReferenced = ::archivedAssetIsReferenced,
             throwError = { throw AssetOperationException(it) },
             columns = ASSET_WRITE_COLUMNS
         )
@@ -895,7 +899,9 @@ class DatabaseHelper(
         sharedSourceLedgerId: Long? = null,
         copyFromLedgerId: Long? = null,
         iconName: String = "tabler_book"
-    ): Long = ledgerWriteRepository.addLedgerWithAssetPool(name, sharedSourceLedgerId, copyFromLedgerId, iconName)
+    ): Long = AppDiagnostics.operation(DiagnosticEvent.LEDGER_ADD, { it > 0 }) {
+        ledgerWriteRepository.addLedgerWithAssetPool(name, sharedSourceLedgerId, copyFromLedgerId, iconName)
+    }
 
     fun getSharedSourceLedgerId(ledgerId: Long): Long? =
         ledgerReadRepository.getSharedSourceLedgerId(ledgerId)
@@ -910,7 +916,9 @@ class DatabaseHelper(
         ledgerWriteRepository.updateAssetPool(ledgerId, sharedSourceLedgerId, iconName, name)
 
     fun updateLedgerDetails(ledgerId: Long, iconName: String? = null, name: String? = null): Boolean =
-        ledgerWriteRepository.updateLedgerDetails(ledgerId, iconName, name)
+        AppDiagnostics.operation(DiagnosticEvent.LEDGER_EDIT, { it }) {
+            ledgerWriteRepository.updateLedgerDetails(ledgerId, iconName, name)
+        }
 
     fun addLedger(name: String, subtitle: String = "", sharedAssetIds: List<Long>, copiedAssetIds: List<Long>): Long =
         ledgerWriteRepository.addLedgerWithAssetLinks(name, subtitle, sharedAssetIds, copiedAssetIds)
@@ -928,16 +936,20 @@ class DatabaseHelper(
     fun getLedgerRecordCount(ledgerId: Long): Int = ledgerReadRepository.getLedgerRecordCount(ledgerId)
 
     /** Deletes ledgers and their records while retaining a shared pool for surviving ledgers. */
-    fun deleteLedgers(ledgerIds: Set<Long>): Boolean = ledgerWriteRepository.deleteLedgers(ledgerIds)
+    fun deleteLedgers(ledgerIds: Set<Long>): Boolean =
+        AppDiagnostics.operation(DiagnosticEvent.LEDGER_DELETE, { it }) { ledgerWriteRepository.deleteLedgers(ledgerIds) }
 
     fun getCurrentLedger(): com.example.cardtally.model.Ledger? = getLedgers().firstOrNull { it.id == currentLedgerId() }
 
     override fun onCreate(db: SQLiteDatabase) {
-        schemaCreator.create(db)
-        db.execSQL(com.example.cardtally.ai.AiRecordAuditStore.CREATE_TABLE_SQL)
+        AppDiagnostics.operation(DiagnosticEvent.DATABASE_CREATE, { true }) {
+            schemaCreator.create(db)
+            db.execSQL(com.example.cardtally.ai.AiRecordAuditStore.CREATE_TABLE_SQL)
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        AppDiagnostics.event(DiagnosticEvent.DATABASE_UPGRADE, DiagnosticOutcome.STARTED)
         schemaUpgradeManager.upgrade(db, oldVersion)
         if (oldVersion < 42) {
             ensureColumn(db, TABLE_AI_CHAT_MESSAGES, "local_only",
@@ -958,14 +970,19 @@ class DatabaseHelper(
     }
 
     override fun onOpen(db: SQLiteDatabase) {
-        super.onOpen(db)
-        if (!db.isReadOnly) {
-            categoryDefaultsSeeder.completeOnce(db, 1L)
-            // Replay durable aliases after commit, including after a process death before preference saving.
-            val aliases = db.rawQuery("SELECT old_id, new_id FROM ${MergedCategoryMigration.ALIASES}", null).use { cursor ->
-                buildMap { while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getLong(1)) }
+        try {
+            super.onOpen(db)
+            if (!db.isReadOnly) {
+                categoryDefaultsSeeder.completeOnce(db, 1L)
+                // Replay durable aliases after commit, including after a process death before preference saving.
+                val aliases = db.rawQuery("SELECT old_id, new_id FROM ${MergedCategoryMigration.ALIASES}", null).use { cursor ->
+                    buildMap { while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getLong(1)) }
+                }
+                com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, aliases)
             }
-            com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, aliases)
+        } catch (error: Exception) {
+            AppDiagnostics.event(DiagnosticEvent.DATABASE_OPEN, DiagnosticOutcome.FAILED, error = error)
+            throw error
         }
     }
 
@@ -1093,11 +1110,13 @@ class DatabaseHelper(
         }
     }
 
-    fun addRecord(record: Record): Long = recordWriteRepository.add(record)
+    fun addRecord(record: Record): Long =
+        AppDiagnostics.operation(DiagnosticEvent.RECORD_ADD, { it > 0 }) { recordWriteRepository.add(record) }
 
     fun getAllRecords(): List<Record> = recordReadRepository.getAll()
 
-    fun updateRecord(record: Record): Int = recordWriteRepository.update(record)
+    fun updateRecord(record: Record): Int =
+        AppDiagnostics.operation(DiagnosticEvent.RECORD_EDIT, { it > 0 }) { recordWriteRepository.update(record) }
 
     fun getRecurringRecords(): List<RecurringRecord> = recurringRepository.getForCurrentLedger()
 
@@ -1204,7 +1223,10 @@ class DatabaseHelper(
     fun deleteRecord(
         id: Long,
         deletedAtEpochMs: Long = System.currentTimeMillis()
-    ): RecordDeletionToken? = recordWriteRepository.delete(id, deletedAtEpochMs, RECORD_UNDO_WINDOW_MS)
+    ): RecordDeletionToken? =
+        AppDiagnostics.operation(DiagnosticEvent.RECORD_DELETE, { it != null }) {
+            recordWriteRepository.delete(id, deletedAtEpochMs, RECORD_UNDO_WINDOW_MS)
+        }
 
     private fun findCategoryId(
         db: SQLiteDatabase,
@@ -1240,7 +1262,8 @@ class DatabaseHelper(
     fun undoRecordDeletion(
         token: RecordDeletionToken,
         nowEpochMs: Long = System.currentTimeMillis()
-    ): Boolean = recordWriteRepository.undoDeletion(token, nowEpochMs)
+    ): Boolean =
+        AppDiagnostics.operation(DiagnosticEvent.RECORD_UNDO, { it }) { recordWriteRepository.undoDeletion(token, nowEpochMs) }
 
     private fun createRecordDeletionUndoValues(
         record: Record,
@@ -1316,7 +1339,8 @@ class DatabaseHelper(
         return sdf.format(Date(nowMillis))
     }
 
-    fun addCategory(category: Category): Long = categoryWriteRepository.add(category)
+    fun addCategory(category: Category): Long =
+        AppDiagnostics.operation(DiagnosticEvent.CATEGORY_ADD, { it > 0 }) { categoryWriteRepository.add(category) }
 
     fun getRecordCategoryParents(type: Int): List<Category> =
         categoryWriteRepository.recordParents(getCategoriesByTypeInternal(readableDatabase, type))
@@ -1332,8 +1356,10 @@ class DatabaseHelper(
         categoryMergeRepository().preview(sourceId, targetId)
 
     fun mergeCategories(preview: CategoryMergePreview) {
-        categoryMergeRepository().merge(preview)
-        com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, preview.plan.aliases)
+        AppDiagnostics.operation(DiagnosticEvent.CATEGORY_MERGE, { true }) {
+            categoryMergeRepository().merge(preview)
+            com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, preview.plan.aliases)
+        }
     }
 
     fun updateCategorySortOrders(categoryIds: List<Long>) =
@@ -1395,9 +1421,11 @@ class DatabaseHelper(
         return categories
     }
 
-    fun updateCategory(category: Category): Int = categoryWriteRepository.update(category)
+    fun updateCategory(category: Category): Int =
+        AppDiagnostics.operation(DiagnosticEvent.CATEGORY_EDIT, { it > 0 }) { categoryWriteRepository.update(category) }
 
-    fun deleteCategory(id: Long) = categoryWriteRepository.delete(id)
+    fun deleteCategory(id: Long) =
+        AppDiagnostics.operation(DiagnosticEvent.CATEGORY_DELETE, { true }) { categoryWriteRepository.delete(id) }
 
     fun getTotalByType(type: Int): Double = Money.toMajorDouble(getTotalByTypeMinor(type))
 
@@ -1554,7 +1582,9 @@ class DatabaseHelper(
 
     /** Atomically merges all source ledgers into the retained target. */
     fun mergeLedgersInto(sourceLedgerIds: Set<Long>, targetLedgerId: Long): Boolean =
-        ledgerWriteRepository.mergeLedgersInto(sourceLedgerIds, targetLedgerId)
+        AppDiagnostics.operation(DiagnosticEvent.LEDGER_MERGE, { it }) {
+            ledgerWriteRepository.mergeLedgersInto(sourceLedgerIds, targetLedgerId)
+        }
 
     /** Legacy name-keyed query retained for callers that still need its old contract; ranking uses IDs. */
     fun getCategoryStatistics(type: Int): Map<String, Double> =
@@ -1576,7 +1606,8 @@ class DatabaseHelper(
     fun getMonthlyStatistics(type: Int, year: Int): Map<String, Double> =
         recordStatisticsRepository.monthlyStatistics(type, year)
 
-    fun addAsset(asset: Asset): Long = assetWriteRepository.add(asset)
+    fun addAsset(asset: Asset): Long =
+        AppDiagnostics.operation(DiagnosticEvent.ASSET_ADD, { it > 0 }) { assetWriteRepository.add(asset) }
 
     /** Includes account-only balance events; ordinary bill queries/statistics remain unchanged. */
     fun getAssetHistoryPage(
@@ -1588,19 +1619,37 @@ class DatabaseHelper(
 
     fun getArchivedAssets(): List<Asset> = assetReadRepository.getArchived()
 
-    fun archiveAsset(id: Long) = assetWriteRepository.archive(id)
+    fun archiveAsset(id: Long) =
+        AppDiagnostics.operation(DiagnosticEvent.ASSET_ARCHIVE, { true }) { assetWriteRepository.archive(id) }
 
-    fun unarchiveAsset(id: Long) = assetWriteRepository.unarchive(id)
+    fun unarchiveAsset(id: Long) =
+        AppDiagnostics.operation(DiagnosticEvent.ASSET_UNARCHIVE, { it }) { assetWriteRepository.unarchive(id) }
 
-    fun updateAsset(asset: Asset): Int = assetWriteRepository.update(asset)
+    fun updateAsset(asset: Asset): Int =
+        AppDiagnostics.operation(DiagnosticEvent.ASSET_EDIT, { it > 0 }) { assetWriteRepository.update(asset) }
 
     fun setAssetPinned(id: Long, pinned: Boolean): Int = assetWriteRepository.setPinned(id, pinned)
 
     fun updateAssetSortOrder(assetIds: List<Long>): Boolean = assetWriteRepository.updateSortOrder(assetIds)
 
-    fun deleteArchivedAsset(id: Long): Boolean = assetWriteRepository.deleteArchived(id)
+    fun deleteArchivedAsset(id: Long): Boolean =
+        AppDiagnostics.operation(DiagnosticEvent.ASSET_DELETE, { it }) { assetWriteRepository.deleteArchived(id) }
 
-    fun deleteAsset(id: Long): Boolean = assetWriteRepository.delete(id)
+    fun deleteAsset(id: Long): Boolean =
+        AppDiagnostics.operation(DiagnosticEvent.ASSET_DELETE, { it }) { assetWriteRepository.delete(id) }
+
+    private fun archivedAssetIsReferenced(db: SQLiteDatabase, assetId: Long, assetName: String): Boolean {
+        // Retain the legacy source-name protection while also covering both IDs and legacy destinations.
+        val match = "$COLUMN_RECORD_ASSET_ID = ? OR $COLUMN_RECORD_DESTINATION_ASSET_ID = ? OR " +
+            "$COLUMN_ASSET_SOURCE = ? OR (COALESCE($COLUMN_RECORD_DESTINATION_ASSET_ID, 0) = 0 " +
+            "AND $COLUMN_DESTINATION_ASSET_SOURCE = ?)"
+        val args = arrayOf(assetId.toString(), assetId.toString(), assetName, assetName)
+        return db.rawQuery(
+            "SELECT 1 FROM $TABLE_RECORDS WHERE $match UNION ALL " +
+                "SELECT 1 FROM $TABLE_RECORD_DELETION_UNDO WHERE ($match) AND $COLUMN_UNDO_EXPIRES_AT > ? LIMIT 1",
+            args + args + System.currentTimeMillis().toString()
+        ).use { it.moveToFirst() }
+    }
 
     private fun assetNameIsReferenced(db: SQLiteDatabase, assetName: String): Boolean {
         val cursor = db.rawQuery(

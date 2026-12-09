@@ -334,6 +334,8 @@ Chart-only pastel blue, mint, apricot, lavender, rose, aqua, butter and sage use
 
 Asset-detail history also contains read-only Initial balance / Balance adjustment rows. Reuse the existing record-row geometry, themed card surface, 12dp group corners and long-amount fitting; use a quiet edit icon with the existing warning palette and a neutral signed amount, never income/expense colors. Show the event date and before → after balance. These rows have no bill-detail, edit, delete or swipe action, and their amount never enters the date header's income/expense totals. Ordinary bill rows retain ledger provenance and their existing detail navigation. Do not copy the reference screenshot's repayment action, monthly filter or whole-page styling as part of this addition.
 
+Tap a closed archived asset row to open the same account detail, marked Archived below the account name. Keep the balance and paged history visible and hide account editing, the More menu, new record and transfer. The owning ledger has direct 48dp Unarchive and Delete icon buttons at the end of the toolbar, with accessible names and a destructive tint on Delete. Keep the equivalent swipe actions on the list for the owner: a tap on a revealed row closes it first. Successful unarchive or confirmed permanent deletion returns to the refreshed archive list. Sharing ledgers can view the account but have no archive management actions.
+
 ### Settings group and settings row
 - **Structure:** one outlined group card with section label outside or in the card header; rows use title, current value/help, optional icon, and trailing switch/chevron.
 - **Variants:** navigation, switch, value/dialog, status.
@@ -520,7 +522,7 @@ No accessibility defect is accepted by this document. Any newly discovered acces
 
 ## About and updates
 
-Settings → About is a secondary page using `view_secondary_header`, 16dp gutters and two 12dp neutral cards with explicit 0dp stroke: app identity/version and manual updates. The Settings entries for About and Cloud backup use the same borderless cards. Cards resolve `cardSurfaceColor`; text retains full opacity. Update status, progress and actions remain inline. Download consent uses a native dialog and installation uses the system installer; actions have at least 48dp targets.
+Settings → About is a secondary page using `view_secondary_header`, 16dp gutters and 12dp neutral cards with 0dp stroke: app identity/version, manual updates and diagnostic logs. The Settings entries for About and Cloud backup use the same borderless cards. Cards resolve `cardSurfaceColor`; text retains full opacity. Update status, progress and actions remain inline. Download consent uses a native dialog and installation uses the system installer; actions have at least 48dp targets. The diagnostic card has an off-by-default recording switch with supporting text, Export logs via the system document picker, and a destructive Clear logs action with a native confirmation. Turning recording off keeps existing logs available for export.
 
 ## Cloud backup
 

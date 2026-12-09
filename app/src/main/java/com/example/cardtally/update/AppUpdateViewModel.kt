@@ -10,6 +10,9 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import com.example.cardtally.BuildConfig
+import com.example.cardtally.diagnostics.AppDiagnostics
+import com.example.cardtally.diagnostics.DiagnosticEvent
+import com.example.cardtally.diagnostics.DiagnosticOutcome
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -50,6 +53,7 @@ class AppUpdateViewModel : ViewModel() {
         if (state.value is State.Checking || state.value is State.Downloading) return
         val token = generation.incrementAndGet()
         mutableState.value = State.Checking
+        AppDiagnostics.event(DiagnosticEvent.UPDATE_CHECK, DiagnosticOutcome.STARTED)
         executor.execute {
             try {
                 val json = readText(GitHubRelease.API_URL, 1024 * 1024)
@@ -62,7 +66,12 @@ class AppUpdateViewModel : ViewModel() {
                     val release = GitHubRelease.fromJson(json, BuildConfig.APPLICATION_ID)
                     emit(token, if (release == null) State.NoPackage else State.Available(release))
                 }
-            } catch (_: Exception) { emit(token, State.Failed(false)) }
+                AppDiagnostics.event(DiagnosticEvent.UPDATE_CHECK, DiagnosticOutcome.SUCCEEDED)
+            } catch (error: Exception) {
+                AppDiagnostics.event(DiagnosticEvent.UPDATE_CHECK, DiagnosticOutcome.FAILED, error = error,
+                    httpMethod = "GET", httpStatus = (error as? UpdateHttpException)?.status)
+                emit(token, State.Failed(false))
+            }
         }
     }
 
@@ -72,6 +81,7 @@ class AppUpdateViewModel : ViewModel() {
         val app = context.applicationContext
         val token = generation.incrementAndGet()
         mutableState.value = State.Downloading(0)
+        AppDiagnostics.event(DiagnosticEvent.UPDATE_DOWNLOAD, DiagnosticOutcome.STARTED)
         executor.execute {
             val folder = File(app.cacheDir, "updates")
             var staged: File? = null
@@ -90,7 +100,7 @@ class AppUpdateViewModel : ViewModel() {
                 staged = partial
                 val hash = MessageDigest.getInstance("SHA-256")
                 client.newCall(request(release.downloadUrl)).execute().use { response ->
-                    check(response.isSuccessful)
+                    if (!response.isSuccessful) throw UpdateHttpException(response.code)
                     val body = requireNotNull(response.body)
                     require(body.contentLength() == -1L || body.contentLength() == release.size)
                     var total = 0L
@@ -120,13 +130,22 @@ class AppUpdateViewModel : ViewModel() {
                 val target = File(folder, "update-${java.util.UUID.randomUUID()}.apk")
                 check(partial.renameTo(target))
                 emit(token, State.Ready(release, target))
-            } catch (_: Exception) { emit(token, State.Failed(verification)) }
+                AppDiagnostics.event(DiagnosticEvent.UPDATE_DOWNLOAD, DiagnosticOutcome.SUCCEEDED)
+            } catch (error: Exception) {
+                if (generation.get() == token) AppDiagnostics.event(
+                    DiagnosticEvent.UPDATE_DOWNLOAD, DiagnosticOutcome.FAILED,
+                    stage = if (verification) DiagnosticEvent.UPDATE_VERIFY else null,
+                    error = error, httpMethod = "GET", httpStatus = (error as? UpdateHttpException)?.status
+                )
+                emit(token, State.Failed(verification))
+            }
             finally { staged?.delete() }
         }
     }
 
     fun cancelDownload() {
         if (state.value !is State.Downloading) return
+        AppDiagnostics.event(DiagnosticEvent.UPDATE_DOWNLOAD, DiagnosticOutcome.CANCELLED)
         generation.incrementAndGet()
         client.dispatcher.cancelAll()
         mutableState.value = State.Idle
@@ -142,7 +161,7 @@ class AppUpdateViewModel : ViewModel() {
         .header("User-Agent", "CardTally/${BuildConfig.VERSION_NAME}").build()
 
     private fun readText(url: String, limit: Int): String = client.newCall(request(url)).execute().use { response ->
-        check(response.isSuccessful)
+        if (!response.isSuccessful) throw UpdateHttpException(response.code)
         val body = requireNotNull(response.body)
         require(body.contentLength() <= limit)
         body.byteStream().use { input ->
@@ -178,6 +197,8 @@ class AppUpdateViewModel : ViewModel() {
     }
 
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private class UpdateHttpException(val status: Int) : IOException()
 
     override fun onCleared() {
         generation.incrementAndGet()

@@ -15,6 +15,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.adapter.AssetAdapter
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.util.ArchivedAssetActions
 import com.example.cardtally.util.Money
 import com.example.cardtally.model.Asset
 import com.google.android.material.bottomnavigation.BottomNavigationView
@@ -24,6 +25,7 @@ class ArchivedAssetsFragment : Fragment() {
     private lateinit var sectionsContainer: LinearLayout
     private lateinit var textEmpty: TextView
     private lateinit var databaseHelper: DatabaseHelper
+    private var deleteDialog: AlertDialog? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -56,6 +58,12 @@ class ArchivedAssetsFragment : Fragment() {
         showBottomNav()
     }
 
+    override fun onDestroyView() {
+        deleteDialog?.dismiss()
+        deleteDialog = null
+        super.onDestroyView()
+    }
+
     private fun loadAssets() {
         val assets = databaseHelper.getArchivedAssets()
         if (assets.isEmpty()) {
@@ -70,6 +78,7 @@ class ArchivedAssetsFragment : Fragment() {
     }
 
     private fun renderSections(assets: List<Asset>) {
+        val managingLedgerId = databaseHelper.getCurrentLedger()?.id
         val regularAssets = assets.filterNot(::isCreditAsset)
         val sections = listOf(
             R.string.asset_account_cash to regularAssets.filter {
@@ -122,7 +131,7 @@ class ArchivedAssetsFragment : Fragment() {
             val recycler = RecyclerView(requireContext()).apply {
                 layoutManager = LinearLayoutManager(requireContext())
                 isNestedScrollingEnabled = false
-                adapter = createAdapter(sectionAssets)
+                adapter = createAdapter(sectionAssets, managingLedgerId)
             }
             card.addView(recycler)
             section.addView(card)
@@ -130,21 +139,28 @@ class ArchivedAssetsFragment : Fragment() {
         }
     }
 
-    private fun createAdapter(assets: List<Asset>): AssetAdapter {
+    private fun createAdapter(assets: List<Asset>, managingLedgerId: Long?): AssetAdapter {
         return AssetAdapter(assets, object : AssetAdapter.OnAssetActionListener {
-            override fun onClick(asset: Asset) = Unit
+            override fun onClick(asset: Asset) {
+                parentFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, AssetRecordsFragment.newInstance(
+                        asset.name, asset.amount, asset.type, asset.id, asset.categoryLabel
+                    ))
+                    .addToBackStack(null)
+                    .commit()
+            }
             override fun onEdit(asset: Asset) = Unit
 
             override fun onDelete(asset: Asset) {
-                showDeleteDialog(asset)
+                deleteDialog = ArchivedAssetActions.confirmDelete(
+                    requireContext(), databaseHelper, asset.id, asset.name, ::loadAssets
+                )
             }
 
             override fun onArchive(asset: Asset) {
-                databaseHelper.unarchiveAsset(asset.id)
-                Toast.makeText(requireContext(), R.string.toast_asset_unarchived, Toast.LENGTH_SHORT).show()
-                loadAssets()
+                ArchivedAssetActions.restore(requireContext(), databaseHelper, asset.id, ::loadAssets)
             }
-        }, archivedMode = true, showAmount = true)
+        }, archivedMode = true, showAmount = true, canManageArchivedAsset = { it.ledgerId == managingLedgerId })
     }
 
     private fun isCreditAsset(asset: Asset): Boolean {
@@ -224,29 +240,6 @@ class ArchivedAssetsFragment : Fragment() {
         builder.setNegativeButton("取消", null)
 
         builder.show()
-    }
-
-    private fun showDeleteDialog(asset: Asset) {
-        AlertDialog.Builder(requireContext())
-            .setTitle("删除资产")
-            .setMessage("确定要删除\"${asset.name}\"吗？")
-            .setPositiveButton("确定") { _, _ ->
-                try {
-                    databaseHelper.deleteArchivedAsset(asset.id)
-                    Toast.makeText(requireContext(), "删除成功", Toast.LENGTH_SHORT).show()
-                    loadAssets()
-                } catch (error: DatabaseHelper.AssetOperationException) {
-                    val message = when (error.error) {
-                        DatabaseHelper.AssetOperationError.IN_USE_BY_RECORDS ->
-                            "该资产仍有关联记录，无法永久删除"
-                        DatabaseHelper.AssetOperationError.NOT_ARCHIVED ->
-                            "仅已归档资产可以永久删除"
-                    }
-                    Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
     }
 
     private fun hideBottomNav() {
