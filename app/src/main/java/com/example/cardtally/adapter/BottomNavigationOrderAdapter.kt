@@ -82,6 +82,20 @@ internal class BottomNavigationOrderAdapter(
             }
             false
         }
+        return holder
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        // RecyclerView clears an item view's delegate when the holder is recycled, so bind
+        // the actions on every bind instead of only once in onCreateViewHolder.
+        bindAccessibilityActions(holder)
+        val destination = items[position]
+        holder.itemView.findViewById<ImageView>(R.id.icon_navigation_order).setImageResource(destination.iconRes)
+        holder.itemView.findViewById<TextView>(R.id.text_navigation_order).setText(destination.titleRes)
+        holder.itemView.contentDescription = holder.itemView.context.getString(destination.titleRes)
+    }
+
+    private fun bindAccessibilityActions(holder: Holder) {
         ViewCompat.setAccessibilityDelegate(holder.itemView, object : AccessibilityDelegateCompat() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
@@ -105,14 +119,6 @@ internal class BottomNavigationOrderAdapter(
                 return true
             }
         })
-        return holder
-    }
-
-    override fun onBindViewHolder(holder: Holder, position: Int) {
-        val destination = items[position]
-        holder.itemView.findViewById<ImageView>(R.id.icon_navigation_order).setImageResource(destination.iconRes)
-        holder.itemView.findViewById<TextView>(R.id.text_navigation_order).setText(destination.titleRes)
-        holder.itemView.contentDescription = holder.itemView.context.getString(destination.titleRes)
     }
 
     class Holder(view: View) : RecyclerView.ViewHolder(view)

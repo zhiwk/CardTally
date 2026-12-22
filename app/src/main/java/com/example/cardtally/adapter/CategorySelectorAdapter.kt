@@ -1,5 +1,6 @@
 package com.example.cardtally.adapter
 
+import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -9,6 +10,7 @@ import androidx.cardview.widget.CardView
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.R
 import com.example.cardtally.model.Category
+import com.example.cardtally.util.RecordCategoryDisplay
 import com.example.cardtally.util.ThemeColorHelper
 import com.example.cardtally.util.TablerIconCatalog
 
@@ -21,7 +23,13 @@ class CategorySelectorAdapter(
 
     // Records may only reference leaf categories. Keep this adapter safe as well as
     // the tree selector, because older callers can still pass a flat category list.
-    private var leafCategories: List<Category> = deriveLeaves(categories)
+    private var leafCategories: List<Category> = emptyList()
+    private var duplicateNames = emptySet<String>()
+    private var treePaths = emptyMap<Long, String>()
+
+    init {
+        setLeaves(categories)
+    }
     var onAddCategory: (() -> Unit)? = null
     var showAddCategory = true
         set(value) { field = value; notifyDataSetChanged() }
@@ -35,8 +43,8 @@ class CategorySelectorAdapter(
 
     override fun onBindViewHolder(holder: CategoryViewHolder, position: Int) {
         if (!isCategoryPosition(position)) {
-            holder.textName.setText(R.string.record_category_quick_add)
-            holder.textName.isSelected = false
+            holder.itemView.isSelected = false
+            holder.bindLabel(holder.itemView.context.getString(R.string.record_category_quick_add), marquee = false)
             holder.imageIcon.setImageResource(R.drawable.ic_add)
             holder.imageSelected.visibility = View.GONE
             holder.cardCategory.setCardBackgroundColor(ThemeColorHelper.resolveColor(holder.itemView.context, com.google.android.material.R.attr.colorSurface))
@@ -48,11 +56,12 @@ class CategorySelectorAdapter(
             return
         }
         val category = leafCategories[position]
-        holder.textName.text = category.name
-        // Keep every category label on one line; long labels scroll instead of
-        // changing the grid row height or hiding part of the name.
-        holder.textName.isSelected = true
-        holder.itemView.contentDescription = pathLabelProvider?.invoke(category) ?: category.name
+        val isSelected = selectedCategoryId == category.id
+        holder.itemView.isSelected = isSelected
+        val path = pathLabelProvider?.invoke(category) ?: treePaths[category.id] ?: category.name
+        val duplicate = category.name in duplicateNames
+        holder.bindLabel(if (duplicate) path else category.name, wrap = duplicate)
+        holder.itemView.contentDescription = path
 
         val iconName = category.icon
         if (!iconName.isNullOrEmpty()) {
@@ -62,7 +71,6 @@ class CategorySelectorAdapter(
             holder.imageIcon.setImageResource(R.drawable.ic_category_other)
         }
 
-        val isSelected = selectedCategoryId == category.id
         holder.imageSelected.visibility = if (isSelected) View.VISIBLE else View.GONE
         if (isSelected) {
             holder.cardCategory.setCardBackgroundColor(
@@ -96,7 +104,7 @@ class CategorySelectorAdapter(
     override fun getItemCount(): Int = leafCategories.size + if (showAddCategory && onAddCategory != null) 1 else 0
 
     fun updateCategories(newCategories: List<Category>) {
-        leafCategories = deriveLeaves(newCategories)
+        setLeaves(newCategories)
         notifyDataSetChanged()
     }
 
@@ -118,9 +126,11 @@ class CategorySelectorAdapter(
 
     fun categoryIdsInOrder(): List<Long> = leafCategories.map { it.id }
 
-    private fun deriveLeaves(categories: List<Category>): List<Category> {
+    private fun setLeaves(categories: List<Category>) {
         val parentIds = categories.mapNotNull { it.parentId }.toSet()
-        return categories.filter { it.id !in parentIds }
+        leafCategories = categories.filter { it.id !in parentIds }
+        duplicateNames = leafCategories.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
+        treePaths = if (pathLabelProvider == null) RecordCategoryDisplay.paths(categories) else emptyMap()
     }
 
     class CategoryViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -128,5 +138,13 @@ class CategorySelectorAdapter(
         val imageIcon: ImageView = itemView.findViewById(R.id.image_icon)
         val imageSelected: ImageView = itemView.findViewById(R.id.image_selected)
         val textName: TextView = itemView.findViewById(R.id.text_name)
+
+        // Never truncate the only distinguishing ancestor, even in a narrow column.
+        fun bindLabel(label: String, wrap: Boolean = false, marquee: Boolean = true) {
+            textName.setSingleLine(!wrap)
+            textName.ellipsize = if (wrap) null else TextUtils.TruncateAt.MARQUEE
+            textName.isSelected = !wrap && marquee
+            textName.text = label
+        }
     }
 }

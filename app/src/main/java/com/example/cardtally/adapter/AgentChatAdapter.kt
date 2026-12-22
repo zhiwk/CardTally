@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.R
+import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.util.ThemeColorHelper
@@ -19,7 +20,9 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
 
     private val messages = mutableListOf<AiChatMessage>()
     private var streamingMessageIndex: Int = -1
-    private val expandedReasoning = mutableSetOf<Long>()
+    // This list only appends and removes its last draft. Positions survive streaming replacements,
+    // while new sessions (including their unsaved, id=0 rows) always start with fresh state.
+    private val expandedProcesses = mutableMapOf<Int, Boolean>()
 
     /**
      * Replaces all messages (used for initial load or complete refresh).
@@ -28,7 +31,7 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         messages.clear()
         messages.addAll(newMessages)
         streamingMessageIndex = -1
-        expandedReasoning.clear()
+        expandedProcesses.clear()
         notifyDataSetChanged()
     }
 
@@ -72,14 +75,18 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
      * Finalizes the streaming message with final content and reasoning.
      * If isError is true, marks it as an error message.
      */
-    fun finalizeStreamingMessage(finalContent: String, reasoning: String = "", isError: Boolean = false) {
+    fun finalizeStreamingMessage(
+        finalContent: String, reasoning: String = "", isError: Boolean = false, analysis: AiChatAnalysis? = null
+    ) {
         if (streamingMessageIndex >= 0 && streamingMessageIndex < messages.size) {
             val finalMessage = messages[streamingMessageIndex].copy(
                 content = finalContent,
                 reasoning = reasoning.takeIf { it.isNotBlank() },
-                isError = isError
+                isError = isError,
+                analysis = analysis
             )
             messages[streamingMessageIndex] = finalMessage
+            if (analysis != null) expandedProcesses.remove(streamingMessageIndex)
             notifyItemChanged(streamingMessageIndex)
             streamingMessageIndex = -1
         }
@@ -93,6 +100,7 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
     fun discardStreamingPlaceholder() {
         if (streamingMessageIndex in 0 until messages.size) {
             messages.removeAt(streamingMessageIndex)
+            expandedProcesses.remove(streamingMessageIndex)
             notifyItemRemoved(streamingMessageIndex)
             streamingMessageIndex = -1
         }
@@ -123,7 +131,14 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         val roleLayoutParams = holder.textRole.layoutParams as LinearLayout.LayoutParams
         val roleOffset = 12.dp(context)
 
-        holder.textMessage.text = message.content
+        holder.textMessage.text = if (message.analysis?.partial == true) {
+            val notice = message.analysis.partialScope?.takeIf { it.isNotBlank() }?.let { scope ->
+                context.getString(R.string.ai_record_analysis_partial_scope, scope)
+            } ?: context.getString(R.string.ai_record_analysis_partial)
+            message.visibleContent + "\n\n" + notice
+        } else {
+            message.visibleContent
+        }
 
         if (message.role == AiChatRole.USER) {
             holder.container.gravity = Gravity.END
@@ -158,41 +173,67 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         holder.textRole.layoutParams = roleLayoutParams
         holder.textMessage.layoutParams = bubbleLayoutParams
 
-        bindReasoning(holder, message, position)
+        bindProcess(holder, message, position)
     }
 
-    private fun bindReasoning(holder: AgentChatViewHolder, message: AiChatMessage, position: Int) {
+    private fun bindProcess(holder: AgentChatViewHolder, message: AiChatMessage, position: Int) {
         val context = holder.itemView.context
+        val analysis = message.analysis
         val reasoning = message.reasoning.orEmpty()
-        val hasReasoning = message.role == AiChatRole.ASSISTANT && reasoning.isNotBlank()
-        holder.layoutReasoning.visibility = if (hasReasoning) View.VISIBLE else View.GONE
-        if (!hasReasoning) return
+        val hasProcess = message.role == AiChatRole.ASSISTANT && (analysis != null || reasoning.isNotBlank())
+        holder.layoutReasoning.visibility = if (hasProcess) View.VISIBLE else View.GONE
+        if (!hasProcess) {
+            holder.textReasoningBody.text = null
+            holder.rowReasoningHeader.setOnClickListener(null)
+            return
+        }
 
-        holder.textReasoningBody.text = reasoning
-        val isStreaming = position == streamingMessageIndex
-        // Auto-expand while only thinking is arriving; collapse once the answer starts.
-        val expanded = if (isStreaming && message.content.isBlank()) {
-            true
-        } else {
-            expandedReasoning.contains(message.id)
+        // An advisory answer comes first. Ordinary model reasoning keeps its existing position and preview.
+        if (analysis != null) holder.layoutReasoning.bringToFront() else holder.textMessage.bringToFront()
+        val processLayout = holder.layoutReasoning.layoutParams as LinearLayout.LayoutParams
+        processLayout.topMargin = if (analysis != null) 8.dp(context) else 0
+        processLayout.bottomMargin = if (analysis == null) 8.dp(context) else 0
+        holder.layoutReasoning.layoutParams = processLayout
+        holder.rowReasoningHeader.minimumHeight = if (analysis != null) 48.dp(context) else 32.dp(context)
+        holder.textReasoningTitle.setText(
+            if (analysis != null) R.string.ai_record_analysis_title else R.string.agent_reasoning_title
+        )
+
+        val expanded = expandedProcesses[position] ?: (
+            analysis == null && position == streamingMessageIndex && message.content.isBlank()
+        )
+        holder.textReasoningBody.visibility = if (analysis != null && !expanded) View.GONE else View.VISIBLE
+        holder.textReasoningBody.text = when {
+            analysis == null -> reasoning
+            !expanded -> null
+            else -> buildString {
+                appendLine(context.getString(R.string.ai_record_analysis_receipt))
+                append(analysis.scope)
+                append("\n\n")
+                append(message.content, 0, analysis.receiptLength)
+                if (reasoning.isNotBlank()) {
+                    append("\n\n")
+                    appendLine(context.getString(R.string.agent_reasoning_title))
+                    append(reasoning)
+                }
+            }
         }
         applyReasoningExpanded(holder, expanded)
         holder.rowReasoningHeader.contentDescription = context.getString(
-            if (expanded) R.string.agent_reasoning_collapse else R.string.agent_reasoning_expand
+            when {
+                analysis != null && expanded -> R.string.ai_record_analysis_collapse
+                analysis != null -> R.string.ai_record_analysis_expand
+                expanded -> R.string.agent_reasoning_collapse
+                else -> R.string.agent_reasoning_expand
+            }
         )
         holder.rowReasoningHeader.setOnClickListener {
-            // Fall back to the bind-time position when the holder is not attached
-            // to a RecyclerView (e.g. tests binding the holder directly).
-            val adapterPosition = holder.adapterPosition
-                .takeIf { it != RecyclerView.NO_POSITION }
-                ?: position
-            val id = messages.getOrNull(adapterPosition)?.id ?: return@setOnClickListener
-            if (expandedReasoning.contains(id)) {
-                expandedReasoning.remove(id)
-            } else {
-                expandedReasoning.add(id)
-            }
-            notifyItemChanged(adapterPosition)
+            val currentPosition = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }
+                ?: position.takeIf { holder.itemView.parent == null }
+                ?: return@setOnClickListener
+            if (messages.getOrNull(currentPosition) !== message) return@setOnClickListener
+            expandedProcesses[currentPosition] = !(expandedProcesses[currentPosition] ?: expanded)
+            notifyItemChanged(currentPosition, Unit)
         }
     }
 
@@ -211,7 +252,7 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
      * assert which assistant text actually reached the adapter.
      */
     internal fun messageSnapshot(): List<Pair<AiChatRole, String>> =
-        messages.map { it.role to it.content }
+        messages.map { it.role to it.visibleContent }
 
     internal fun reasoningSnapshot(): List<String?> =
         messages.map { it.reasoning }
@@ -221,6 +262,7 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         val textRole: TextView = itemView.findViewById(R.id.text_agent_message_role)
         val layoutReasoning: LinearLayout = itemView.findViewById(R.id.layout_agent_reasoning)
         val rowReasoningHeader: LinearLayout = itemView.findViewById(R.id.row_agent_reasoning_header)
+        val textReasoningTitle: TextView = itemView.findViewById(R.id.text_agent_reasoning_title)
         val textReasoningBody: TextView = itemView.findViewById(R.id.text_agent_reasoning_body)
         val imageReasoningChevron: ImageView = itemView.findViewById(R.id.image_agent_reasoning_chevron)
         val textMessage: TextView = itemView.findViewById(R.id.text_agent_message_body)

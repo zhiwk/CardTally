@@ -1,5 +1,6 @@
 package com.example.cardtally.ai
 
+import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
 import org.junit.Assert.*
@@ -19,6 +20,18 @@ class AiSessionContextTest {
         assertEquals(listOf("记午餐", "已记录"), restored.map { it.content })
         assertTrue(restored.all { it.reasoning == null && !it.isLocalOnly && it.sessionId == 1L })
         assertEquals(restored, AiSessionContext.history(history, 1)) // Re-entry/API changes have no separate cache.
+    }
+
+    @Test fun analysisScopeAndIncompleteRepliesStayOutOfModelContext() {
+        val receipt = "本机查询回执"
+        val completed = AiChatMessage(
+            sessionId = 1, role = AiChatRole.ASSISTANT, content = "$receipt\n\n建议",
+            isLocalOnly = true, analysis = AiChatAnalysis(receipt.length, "本机范围", partial = true)
+        )
+        val history = AiSessionContext.history(listOf(user("复盘消费"), completed, user("继续"),
+            completed.copy(content = "$receipt\n\n分析未完成", isError = true)), 1)
+        assertEquals(listOf("复盘消费", "$receipt\n\n建议", "继续"), history.map { it.content })
+        assertTrue(history.all { it.analysis == null })
     }
 
     @Test fun characterBudgetKeepsRecentMessagesWithoutCuttingText() {

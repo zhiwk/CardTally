@@ -15,5 +15,19 @@ data class AiChatMessage(
     val isError: Boolean = false,
     val createdAt: Long = 0L,
     /** Legacy financial-turn marker; session-scoped context explicitly permits text reuse. */
-    val isLocalOnly: Boolean = false
+    val isLocalOnly: Boolean = false,
+    val analysis: AiChatAnalysis? = null
+) {
+    /** Keep the existing transcript for session context; the chat renders the answer first. */
+    val visibleContent: String
+        get() = analysis?.let { content.substring(it.receiptLength + 2) } ?: content
+}
+
+/** Native query presentation. The receipt itself is the prefix of the saved transcript. */
+data class AiChatAnalysis(
+    val receiptLength: Int,
+    val scope: String,
+    val partial: Boolean,
+    /** Concise actual effective date/filter scope when partial; null for legacy sessions. */
+    val partialScope: String? = null
 )

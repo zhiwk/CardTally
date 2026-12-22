@@ -1,0 +1,12 @@
+<resources>
+    <string name="backup_preview_changed">The backup or conflicting balances changed. Nothing was merged. Preview the backup again before confirming.</string>
+    <string name="legacy_merge_title">Merge legacy JSON backup?</string>
+    <string name="legacy_merge_details">This backup contains no photo files, so photos cannot be restored. The number of new items cannot be previewed. Merging uses legacy rules and may overwrite matching settings on this device.</string>
+    <string name="local_backup_unreadable">Cannot read or recognize this backup. Choose an encrypted backup, ZIP or legacy JSON file exported by CardTally.</string>
+    <string name="backup_merge_estimate">Estimated additions: %1$d ledgers, %2$d categories, %3$d assets, %4$d records, %5$d recurring entries, %6$d sessions, %7$d messages\nExisting items skipped: %8$d\nItems with non-balance differences: %9$d (local values kept for those fields)\nOn a device with data, existing settings are kept; deletions in the backup are not synchronized.</string>
+    <string name="cloud_merge_confirmation">Merge the cloud backup with local data? This will not replace the entire database.</string>
+    <plurals name="backup_overwrite_notice">
+        <item quantity="one">The backup balance will replace the local balance for %1$d conflicting asset.</item>
+        <item quantity="other">Backup balances will replace local balances for %1$d conflicting assets.</item>
+    </plurals>
+</resources>

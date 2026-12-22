@@ -2,6 +2,7 @@ package com.example.cardtally.database
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import com.example.cardtally.model.Record
 import java.util.UUID
 
@@ -16,6 +17,7 @@ internal class RecordWriteRepository(
     private val undoValues: (Record, DatabaseHelper.RecordDeletionToken, Double) -> ContentValues,
     private val applyAssetEffect: (SQLiteDatabase, Record, Boolean) -> Unit,
     private val adjustAssetBalance: (SQLiteDatabase, Long, String?, Double, Boolean) -> Boolean,
+    private val assetAvailability: (SQLiteDatabase, Long) -> AssetAvailability,
     private val deleteRecordPhotos: (Record) -> Unit,
     private val columns: Columns
 ) {
@@ -71,43 +73,56 @@ internal class RecordWriteRepository(
                 "${columns.recordId} = ? AND ${columns.recordLedgerId} = ?",
                 arrayOf(record.id.toString(), currentLedgerId().toString())
             )
-            check(rowsAffected == 1)
+            if (rowsAffected != 1) return 0
             applyAssetEffect(db, record, false)
             db.setTransactionSuccessful()
             rowsAffected
+        } catch (_: RecordAssetBalanceRepository.AssetUnavailableException) {
+            // Reversing an old effect can fail even if all assets in the proposed record are active.
+            0
         } catch (_: IllegalArgumentException) {
+            0
+        } catch (_: SQLiteException) {
             0
         } finally {
             db.endTransaction()
         }
     }
 
-    fun delete(id: Long, deletedAtEpochMs: Long, undoWindowMs: Long): DatabaseHelper.RecordDeletionToken? {
+    fun delete(id: Long, deletedAtEpochMs: Long, undoWindowMs: Long): DatabaseHelper.RecordDeletionResult {
         val db = writableDatabase()
         db.beginTransaction()
         try {
+            val record = findRecord(db, id)
+                ?: run {
+                    db.setTransactionSuccessful()
+                    return DatabaseHelper.RecordDeletionResult.NotFound
+                }
+            RecordDeletionRules.blockReason(record) { assetId -> assetAvailability(db, assetId) }
+                ?.let { reason ->
+                    return DatabaseHelper.RecordDeletionResult.Blocked(reason)
+                }
             db.delete(
                 columns.undoTable,
                 "${columns.undoExpiresAt} <= ?",
                 arrayOf(deletedAtEpochMs.toString())
             )
-            val record = findRecord(db, id)
-            if (record == null) {
-                db.setTransactionSuccessful()
-                return null
-            }
             if (record.type == 2) {
                 applyAssetEffect(db, record, true)
                 check(db.delete(columns.recordsTable, "${columns.recordId} = ?", arrayOf(id.toString())) == 1)
                 db.setTransactionSuccessful()
-                return null
+                return DatabaseHelper.RecordDeletionResult.Deleted
             }
 
             val requestedBalanceDelta = if (record.type == 1) -record.amount else record.amount
-            val appliedBalanceDelta = if (
-                record.assetId == null ||
-                !adjustAssetBalance(db, record.assetId!!, record.assetSource, requestedBalanceDelta, true)
-            ) 0.0 else requestedBalanceDelta
+            val assetId = record.assetId
+            val appliedBalanceDelta = if (assetId == null) {
+                0.0
+            } else if (adjustAssetBalance(db, assetId, record.assetSource, requestedBalanceDelta, true)) {
+                requestedBalanceDelta
+            } else {
+                return DatabaseHelper.RecordDeletionResult.Failed
+            }
             val token = DatabaseHelper.RecordDeletionToken(
                 value = UUID.randomUUID().toString(),
                 expiresAtEpochMs = deletedAtEpochMs + undoWindowMs
@@ -116,7 +131,15 @@ internal class RecordWriteRepository(
             check(db.delete(columns.recordsTable, "${columns.recordId} = ?", arrayOf(id.toString())) == 1)
             deleteRecordPhotos(record)
             db.setTransactionSuccessful()
-            return token
+            return DatabaseHelper.RecordDeletionResult.Undoable(token)
+        } catch (_: RecordAssetBalanceRepository.AssetUnavailableException) {
+            return DatabaseHelper.RecordDeletionResult.Failed
+        } catch (_: IllegalArgumentException) {
+            return DatabaseHelper.RecordDeletionResult.Failed
+        } catch (_: IllegalStateException) {
+            return DatabaseHelper.RecordDeletionResult.Failed
+        } catch (_: SQLiteException) {
+            return DatabaseHelper.RecordDeletionResult.Failed
         } finally {
             db.endTransaction()
         }

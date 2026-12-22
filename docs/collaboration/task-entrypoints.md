@@ -100,6 +100,8 @@
 
 ### 改重复记账 / 转账资产选择
 
+重复记账改期先读 `business_rules.md` 第 13 节、`RecurringRecordRepository.save/processOccurrence`、`RecurringProgress`、`RecurringScheduleCalculator` 与 `RecurringRecordEditFragment.chooseStart`。v46 独立进度表无行代表未知；旧任务不得从游标推断已执行。完整/云备份通过 `DataTransferManager.exportTables` 同快照读取，在 `BackupArchiveManager` 用 ZIP v5 可选清单字段 `recurringProgress` 携带，按来源映射只写新任务。另核对 `DatabaseHelperRecurringRecordTest` 和 `BackupArchiveManagerTest`。
+
 账户详情入口见 `AssetRecordsFragment.openRecord` / `openTransfer` 与 `AddRecordFragment.newAssetRecordInstance` / `newTransferInstance`：两者以当前账本和当前可用资产 ID 初始化草稿。「记一笔」预选本资产为支出、收入账户及转账转出方，转入方为空；直接「转账」仍只预选本资产为转出方，转入方为空。仅初始化草稿，后续各类型用户选择（包括收支清空）及重建恢复优先，不修改全局默认资产；保存沿用原记账事务，返回详情重新读取余额及流水。共享资产可转账，不以管理所有权限制记账。
 
 先读：
@@ -192,7 +194,7 @@
 2. `skills/android-install-debug-apk.md`
 3. 如同时涉及测试或整轮验证，再读 `docs/collaboration/skills/android-gradle-serial-verification.md`
 
-注意：当前仓库内 Gradle 构建与测试默认串行；安装前先确认 `app/build/outputs/apk/debug/app-debug.apk` 已生成。
+注意：当前仓库内 Gradle 构建与测试默认串行；安装前先确认 `app/build/outputs/apk/debug/app-debug.apk` 已生成。临时 dev 交付与构建标识见 `skills/android-build-debug.md`：优先所有者认可渠道，新第三方或新服务商先确认，注明服务商、范围、过期时间和 dev/release 区别；成功构建后立即用 `scripts/write-build-info.ps1 -Capture` 采集与该 APK SHA-256 绑定的显式来源（提交、脏状态、构建时间），交付标识只读取匹配来源，缺失/不匹配写 `unknown`，不从当前仓库或文件时间反推；不改变固定输出路径，不扩展外发。
 
 注意：`verification` flavor 会把变体名拆开，日常命令写作 `:app:assembleDebug` / `:app:testDebugUnitTest` 仍可用（同 `:app:assembleEverydayDebug` / `:app:testEverydayUnitTest`）；会重置数据库的 device 测试只能跑 `:app:connectedVerificationDebugAndroidTest`，它以 `.verification` applicationId 安装并与日常数据隔离。项目只保留 `dev`、`verification` flavor，release 通过 build type 使用 `.release` applicationId。
 
@@ -256,7 +258,7 @@
 
 ## 关于页 / GitHub 更新
 
-先读 `docs/requirements/decisions/2026-10-07-about-github-updates.md`，再核对 `AboutFragment.kt`、`update/GitHubRelease.kt`、`update/AppUpdateViewModel.kt`、`fragment_about.xml`、`fragment_settings_v2.xml`、Manifest 与 FileProvider 路径。版本以 `app/build.gradle` 为准；云端发布输入须递增 versionCode，包名、签名及渠道资产命名须与已安装包一致。
+先读 `docs/requirements/decisions/2026-10-07-about-github-updates.md`，再核对 `AboutFragment.kt`、`update/GitHubRelease.kt`、`update/AppUpdateViewModel.kt`、`fragment_about.xml`、`fragment_settings_v2.xml`、Manifest 与 FileProvider 路径。版本以 `app/build.gradle` 为准；云端发布输入须递增 versionCode，包名、签名及渠道资产命名须与已安装包一致。发布 workflow 在构建前读取已发布正式版标签与发布体 `cardtally-release-metadata` 标记的显式 versionCode 做严格递增校验，仅 `v0.0.9/9` 为历史无显式版本码基线；新草稿自动保存该标记，后续发布不得从版本名推断版本码，历史元数据不可用或标签/草稿不匹配时停止。
 
 全应用诊断日志另读 `diagnostics/AppDiagnostics.kt`、`diagnostics/DiagnosticJournal.kt` 及 `CardTallyApplication.kt`。关于页仅提供开关、导出、清空；默认关闭，关闭后保留已有记录，通过系统文件选择器显式导出 `.txt`。日志结构只允许固定事件、结果、阶段、错误枚举、HTTP 方法/状态、安全代码位置、临时操作编号和阶段耗时；禁止接入 Logcat、异常原文、网址、凭据或业务内容。两个轮换文件存于 `noBackupFilesDir`，完整/云备份及旧 JSON 导入导出显式排除开关偏好。`CloudDiagnosticTrace` 串联单次云操作的阶段，重复阶段只采样前两次，末次失败仍记录；预检及确认合并分别发起，`BackupArchiveManager.importFrom` 的 `beforeMerge` 区分本地 ZIP 读取和数据预检/合并，不改变原预检、合并和加密验证行为。
 

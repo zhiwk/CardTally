@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.database.DefaultCategoryCatalog
+import com.example.cardtally.database.RecurringProgress
 import com.example.cardtally.model.AssetBalanceEvent
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +16,7 @@ import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
+import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
@@ -36,12 +38,23 @@ import javax.crypto.spec.SecretKeySpec
  */
 class BackupArchiveManager(private val context: Context) {
     class AssetBalanceConflictException : IllegalStateException("Asset balance conflict")
+    class RecordBalanceConflictException : IllegalStateException("Backup and retained records disagree on asset history")
+    class PreviewChangedException : IllegalStateException("Backup preview changed")
+    // Opaque, in-memory only. Never persist, log, or send preview details.
+    class PreviewApproval internal constructor(private val archive: ByteArray, private val conflicts: ByteArray) {
+        internal fun checkArchive(actual: ByteArray) {
+            if (!archive.contentEquals(actual)) throw PreviewChangedException()
+        }
+        internal fun checkConflicts(actual: ByteArray) {
+            if (!conflicts.contentEquals(actual)) throw PreviewChangedException()
+        }
+    }
     class BackupIntegrityException : IllegalArgumentException("Incorrect password or damaged backup")
     data class MergeResult(
         val ledgers: Int, val categories: Int, val assets: Int, val records: Int,
         val recurring: Int, val sessions: Int, val messages: Int,
         val legacy: Boolean = false, val skipped: Int = 0, val different: Int = 0,
-        val balanceConflicts: Int = 0, val balanceEvents: Int = 0
+        val balanceConflicts: Int = 0, val balanceEvents: Int = 0, val approval: PreviewApproval? = null
     )
 
     fun exportTo(output: OutputStream, password: CharArray) {
@@ -58,7 +71,9 @@ class BackupArchiveManager(private val context: Context) {
     }
 
     internal fun exportZipTo(output: OutputStream) {
-        val tables = DataTransferManager(context).use { it.exportTables() }
+        val tables = DataTransferManager(context).use { it.exportTables(includeRecurringProgress = true) }
+        // Keep v5's row shape and alias namespace intact for older readers.
+        val recurringProgress = tables.remove(RecurringProgress.TABLE)
         tables.remove("record_deletion_undo")
         normalizeExportedCategoryLedgers(tables)
         val source = sourceId()
@@ -68,6 +83,7 @@ class BackupArchiveManager(private val context: Context) {
             .put("sourceId", source)
             .put("exportedAt", System.currentTimeMillis())
             .put("tables", tables)
+            .put("recurringProgress", recurringProgress)
             .put("aliases", exportAliases(tables))
             .put("preferences", typedPreferences())
 
@@ -179,6 +195,19 @@ class BackupArchiveManager(private val context: Context) {
 
     private data class Identity(val source: String, val table: String, val rowId: Long)
 
+    private data class AssetAmountMerge(
+        val identities: List<Identity>, val localId: Long, val localAmount: Long,
+        val sourceAmount: Long, val previousAmount: Long?, val added: Boolean
+    ) {
+        val snapshotChanged: Boolean get() = previousAmount != sourceAmount
+        val updatesBalance: Boolean get() = !added && snapshotChanged && localAmount != sourceAmount
+        val conflict: Boolean get() = updatesBalance && localAmount != previousAmount
+    }
+
+    private data class RecordBalanceEffect(val assetId: Long, val amount: Long, val fee: Long = 0) {
+        val delta: BigInteger get() = BigInteger.valueOf(amount) - BigInteger.valueOf(fee)
+    }
+
     private fun exportAliases(tables: JSONObject): JSONArray {
         val included = ID_TABLES.associateWith { table ->
             rows(tables, table).mapTo(mutableSetOf()) { it.getLong("id") }
@@ -247,11 +276,44 @@ class BackupArchiveManager(private val context: Context) {
         return byRow
     }
 
+    internal sealed class LocalBackup {
+        object Encrypted : LocalBackup()
+        object Zip : LocalBackup()
+        class Legacy(val root: JSONObject) : LocalBackup()
+    }
+
+    internal fun inspectLocal(input: java.io.BufferedInputStream): LocalBackup {
+        input.mark(4)
+        val signature = ByteArray(4)
+        java.io.DataInputStream(input).readFully(signature)
+        input.reset()
+        if (signature.contentEquals(ENCRYPTED_MAGIC)) return LocalBackup.Encrypted
+        if (signature[0] == 'P'.code.toByte() && signature[1] == 'K'.code.toByte()) return LocalBackup.Zip
+        return readLegacy(input)
+    }
+
+    private fun readLegacy(input: InputStream): LocalBackup.Legacy {
+        val bytes = readLimited(input, MAX_MANIFEST_BYTES)
+        val json = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        return LocalBackup.Legacy(DataTransferManager.parseLegacyBackup(json))
+    }
+
+    internal fun mergeLegacy(backup: LocalBackup.Legacy): MergeResult {
+        val legacy = DataTransferManager(context).use { it.importLegacy(backup.root) }
+        return MergeResult(
+            legacy.ledgers, legacy.categories, legacy.assets, legacy.records,
+            legacy.recurring, legacy.sessions, 0, true
+        )
+    }
+
     fun importFrom(
         input: InputStream, password: CharArray? = null, dryRun: Boolean = false,
-        useBackupBalances: Boolean = false, beforeMerge: () -> Unit = {}
+        useBackupBalances: Boolean = false, approval: PreviewApproval? = null, beforeMerge: () -> Unit = {}
     ): MergeResult {
-        val stream = PushbackInputStream(input, 4)
+        require(!dryRun || approval == null)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val stream = PushbackInputStream(java.security.DigestInputStream(input, digest), 4)
+        fun archiveHash(): ByteArray = digest.digest().also { approval?.checkArchive(it) }
         val signature = ByteArray(4)
         var count = 0
         while (count < signature.size) {
@@ -286,6 +348,7 @@ class BackupArchiveManager(private val context: Context) {
                         output.write(buffer, 0, next)
                     }
                 }
+                val hash = archiveHash()
                 val keys = backupKeys(password, salt)
                 try {
                     verifyEncryptedFile(staged, keys, header)
@@ -294,7 +357,7 @@ class BackupArchiveManager(private val context: Context) {
                     val encrypted = FileInputStream(staged)
                     encrypted.skip(header.size.toLong())
                     return importZip(CipherInputStream(LimitedInputStream(encrypted, ciphertextLength), cipher),
-                        dryRun, useBackupBalances, beforeMerge)
+                        dryRun, useBackupBalances, approval, beforeMerge) { hash }
                 } finally {
                     keys.fill(0)
                 }
@@ -303,20 +366,28 @@ class BackupArchiveManager(private val context: Context) {
             }
         }
         if (count < 4 || signature[0] != 'P'.code.toByte() || signature[1] != 'K'.code.toByte()) {
+            if (approval != null) throw PreviewChangedException()
             require(!dryRun) { "Legacy JSON preview is unavailable" }
-            val legacy = DataTransferManager(context).use {
-                it.importJson(stream.reader(Charsets.UTF_8).readText())
-            }
-            return MergeResult(
-                legacy.ledgers, legacy.categories, legacy.assets, legacy.records,
-                legacy.recurring, legacy.sessions, 0, true
-            )
+            return mergeLegacy(readLegacy(stream))
         }
-        return importZip(stream, dryRun, useBackupBalances, beforeMerge)
+        return importZip(stream, dryRun, useBackupBalances, approval, beforeMerge) {
+            // ZipInputStream may stop at the start of the central directory. Include all raw
+            // bytes, including its read-ahead, without reopening a potentially mutable URI.
+            val buffer = ByteArray(8192)
+            var remaining = 0L
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                remaining += n
+                require(remaining <= MAX_MANIFEST_BYTES)
+            }
+            archiveHash()
+        }
     }
 
     private fun importZip(
-        input: InputStream, dryRun: Boolean, useBackupBalances: Boolean, beforeMerge: () -> Unit
+        input: InputStream, dryRun: Boolean, useBackupBalances: Boolean, approval: PreviewApproval?,
+        beforeMerge: () -> Unit, archiveHash: () -> ByteArray
     ): MergeResult {
         val newFiles = mutableListOf<File>()
         val wallpaperStages = mutableListOf<File>()
@@ -392,8 +463,9 @@ class BackupArchiveManager(private val context: Context) {
                 require(photoUris.keys == referencedPhotoUris(tables)) { "Incomplete record photos" }
                 val adoptWallpaper = !context.getSharedPreferences("theme_prefs", Context.MODE_PRIVATE).contains("theme_mode") &&
                     WallpaperHelper.backupFiles(context).isEmpty() && WallpaperHelper.currentImageId(context) == WallpaperHelper.DEFAULT_IMAGE_ID
+                val hash = archiveHash()
                 beforeMerge()
-                val result = merge(root, photoUris, dryRun, useBackupBalances)
+                val result = merge(root, photoUris, dryRun, useBackupBalances, approval, hash)
                 try {
                     if (!dryRun && root.has("wallpapers")) WallpaperHelper.restoreBackupFiles(context, wallpaperFiles,
                         root.optString("selectedWallpaper", WallpaperHelper.DEFAULT_IMAGE_ID), adoptWallpaper)
@@ -501,12 +573,14 @@ class BackupArchiveManager(private val context: Context) {
     }
 
     private fun merge(
-        root: JSONObject, photos: Map<String, String>, dryRun: Boolean, useBackupBalances: Boolean
+        root: JSONObject, photos: Map<String, String>, dryRun: Boolean, useBackupBalances: Boolean,
+        approval: PreviewApproval?, archiveHash: ByteArray
     ): MergeResult {
         if (!dryRun) replayPendingPreferences()
         val source = root.getString("sourceId")
         val tables = root.getJSONObject("tables")
         val aliases = readAliases(root)
+        val recurringProgress = readRecurringProgress(root, tables)
         val preferences = root.getJSONObject("preferences")
         validatePreferences(preferences)
         val ids = mutableMapOf<String, MutableMap<Long, Long>>()
@@ -521,6 +595,7 @@ class BackupArchiveManager(private val context: Context) {
         var skipped = 0
         var different = 0
         var balanceConflicts = 0
+        var previewApproval: PreviewApproval? = null
         var emptyTarget = false
         DatabaseHelper(context).use { helper ->
             val db = helper.writableDatabase
@@ -528,29 +603,34 @@ class BackupArchiveManager(private val context: Context) {
             try {
                 emptyTarget = removePristineSeed(db)
                 fun mapped(table: String, oldId: Long): Long? = ids[table]?.get(oldId)
-                fun insert(table: String, row: JSONObject, adjust: (ContentValues) -> Unit = {}): Boolean {
+                fun insert(
+                    table: String, row: JSONObject, beforeInsert: (hadMapping: Boolean) -> Unit = {},
+                    adjust: (ContentValues) -> Unit = {}
+                ): Boolean {
                     val oldId = row.getLong("id")
                     require(oldId > 0L) { "Invalid backup row ID" }
                     val map = ids.getOrPut(table) { mutableMapOf() }
                     val identities = (listOf(Identity(source, table, oldId)) +
                         aliases[table to oldId].orEmpty()).distinct()
-                    val existing = identities.mapNotNull { identity ->
+                    val candidates = identities.mapNotNull { identity ->
                         db.rawQuery(
                             "SELECT local_row_id FROM backup_import_map WHERE source_id = ? AND table_name = ? AND source_row_id = ?",
                             arrayOf(identity.source, identity.table, identity.rowId.toString())
                         ).use { if (it.moveToFirst()) it.getLong(0) else null }
-                    }.filter { candidate ->
+                    }.distinct()
+                    val existing = candidates.filter { candidate ->
                         val exists = db.rawQuery(
                             "SELECT 1 FROM " + table + " WHERE id = ? LIMIT 1",
                             arrayOf(candidate.toString())
                         ).use { it.moveToFirst() }
                         exists
-                    }.distinct()
+                    }
                     require(existing.size <= 1) { "Conflicting backup identities" }
                     val localId = if (existing.isNotEmpty()) existing.single() else {
                         val content = rowValues(row)
                         content.remove("id")
                         adjust(content)
+                        beforeInsert(candidates.isNotEmpty())
                         db.insertOrThrow(table, null, content)
                     }
                     if (existing.isNotEmpty()) {
@@ -598,26 +678,45 @@ class BackupArchiveManager(private val context: Context) {
                         arrayOf(parent, mapped("categories", row.getLong("id")))
                     )
                 }
-                rows(tables, "assets").forEach { row ->
+                val assetAmounts = rows(tables, "assets").map { row ->
                     val added = insert("assets", row) {
                             it.put("ledger_id", requiredId(mapped("ledgers", row.getLong("ledger_id"))))
                         }
                     val localId = requiredId(mapped("assets", row.getLong("id")))
-                    if (reconcileAssetAmount(db, source, row,
-                            aliases["assets" to row.getLong("id")].orEmpty(), localId, added,
-                            useBackupBalances)) balanceConflicts++
                     if (added) assets++
+                    planAssetAmount(db, source, row, aliases["assets" to row.getLong("id")].orEmpty(),
+                        localId, added)
                 }
+                val addedAssetIds = assetAmounts.filter { it.added }.mapTo(HashSet()) { it.localId }
+                val newBalanceEffects = mutableMapOf<Long, BigInteger>()
                 rows(tables, "asset_balance_events").forEach { row ->
                     val assetId = requiredId(mapped("assets", row.getLong("asset_id")))
                     // Validate the signed delta without applying it: the backup already contains the balance.
-                    AssetBalanceEvent(assetId = assetId, kind = row.getInt("kind"), date = row.getString("date"),
-                        createdAt = row.getLong("created_at"), balanceBeforeMinor = row.getLong("balance_before"),
-                        balanceAfterMinor = row.getLong("balance_after"))
-                    if (insert("asset_balance_events", row) { it.put("asset_id", assetId) }) balanceEvents++
+                    val event = AssetBalanceEvent(assetId = assetId, kind = row.getInt("kind"),
+                        date = row.getString("date"), createdAt = row.getLong("created_at"),
+                        balanceBeforeMinor = row.getLong("balance_before"), balanceAfterMinor = row.getLong("balance_after"))
+                    if (insert("asset_balance_events", row) { it.put("asset_id", assetId) }) {
+                        // An initial event describes the starting balance, including when backfilled
+                        // from a newer backup for an already restored asset.
+                        val delta = if (event.kind == AssetBalanceEvent.ADJUSTMENT) event.deltaMinor else 0L
+                        newBalanceEffects.addBalanceEffect(assetId, BigInteger.valueOf(delta))
+                        balanceEvents++
+                    }
                 }
-                rows(tables, "records").forEach { row ->
-                    val added = insert("records", row) { content ->
+                val backupRecords = rows(tables, "records")
+                val assetIds = ids["assets"].orEmpty()
+                backupRecords.forEach { row ->
+                    val added = insert("records", row, beforeInsert = { hadMapping ->
+                        val effects = recordBalanceEffects(row, assetIds)
+                        // A local deletion has already taken effect. An old mapped row cannot
+                        // be recreated on a retained account just by copying a source snapshot.
+                        if (hadMapping && effects.any { it.assetId !in addedAssetIds }) {
+                            throw RecordBalanceConflictException()
+                        }
+                        effects.forEach { effect ->
+                            newBalanceEffects.addBalanceEffect(effect.assetId, effect.delta)
+                        }
+                    }) { content ->
                         content.put("ledger_id", requiredId(mapped("ledgers", row.getLong("ledger_id"))))
                         remapOptional(content, "category_id", row, mapped("categories", row.optLong("category_id")))
                         remapOptional(content, "asset_id", row, mapped("assets", row.optLong("asset_id")))
@@ -643,13 +742,33 @@ class BackupArchiveManager(private val context: Context) {
                         db, requiredId(mapped("records", row.getLong("id"))), row, photos
                     )
                 }
+                validateRetainedRecordBalances(
+                    db, source, backupRecords, ids["records"].orEmpty(), assetIds, assetAmounts, newBalanceEffects
+                )
+                // Rebuild the exact authorized set inside this transaction, after the independent
+                // retained-record guard. Source installation and aliases are bound by archiveHash.
+                val digest = MessageDigest.getInstance("SHA-256")
+                assetAmounts.filter { it.conflict }.sortedBy { it.localId }.forEach { plan ->
+                    balanceConflicts++
+                    digest.update("${plan.identities.first().rowId}:${plan.localId}:${plan.localAmount}:${plan.sourceAmount}:${plan.previousAmount};".toByteArray())
+                }
+                val conflicts = digest.digest()
+                approval?.checkConflicts(conflicts)
+                if (balanceConflicts > 0 && !(dryRun && useBackupBalances) && approval == null)
+                    throw AssetBalanceConflictException()
+                if (dryRun) previewApproval = PreviewApproval(archiveHash, conflicts)
+                assetAmounts.forEach { reconcileAssetAmount(db, it) }
                 rows(tables, "recurring_records").forEach { row ->
                     if (insert("recurring_records", row) { content ->
                             content.put("ledger_id", requiredId(mapped("ledgers", row.getLong("ledger_id"))))
                             remapOptional(content, "category_id", row, mapped("categories", row.optLong("category_id")))
                             remapOptional(content, "asset_id", row, mapped("assets", row.optLong("asset_id")))
                             remapOptional(content, "destination_asset_id", row, mapped("assets", row.optLong("destination_asset_id")))
-                        }) recurring++
+                        }) {
+                        val sourceId = row.getLong("id")
+                        recurringProgress[sourceId]?.write(db, requiredId(mapped("recurring_records", sourceId)))
+                        recurring++
+                    }
                 }
                 rows(tables, "ai_chat_sessions").forEach { row ->
                     require(root.getInt("version") < 5 || row.has("ledger_id")) { "Missing session ledger scope" }
@@ -693,7 +812,8 @@ class BackupArchiveManager(private val context: Context) {
         }
         if (!dryRun) replayPendingPreferences()
         return MergeResult(ledgers, categories, assets, records, recurring, sessions, messages,
-            skipped = skipped, different = different, balanceConflicts = balanceConflicts, balanceEvents = balanceEvents)
+            skipped = skipped, different = different, balanceConflicts = balanceConflicts,
+            balanceEvents = balanceEvents, approval = previewApproval)
     }
 
     private fun rowDiffers(
@@ -717,10 +837,82 @@ class BackupArchiveManager(private val context: Context) {
         else content.put(column, requiredId(target))
     }
 
-    private fun reconcileAssetAmount(
+    private fun recordBalanceEffects(row: JSONObject, assetIds: Map<Long, Long>): Set<RecordBalanceEffect> =
+        recordBalanceEffects(
+            row.getInt("type"), row.getLong("amount"), row.optLong("fee"),
+            assetIds[row.optLong("asset_id")], assetIds[row.optLong("destination_asset_id")]
+        )
+
+    private fun recordBalanceEffects(
+        type: Int, amount: Long, fee: Long, assetId: Long?, destinationId: Long?
+    ): Set<RecordBalanceEffect> = buildSet {
+        if (assetId != null) add(RecordBalanceEffect(
+            assetId, if (type == 1) amount else -amount, if (type == 2) fee else 0
+        ))
+        if (type == 2 && destinationId != null) add(RecordBalanceEffect(destinationId, amount))
+    }
+
+    private fun MutableMap<Long, BigInteger>.addBalanceEffect(assetId: Long, delta: BigInteger) {
+        this[assetId] = getOrDefault(assetId, BigInteger.ZERO) + delta
+    }
+
+    private fun validateRetainedRecordBalances(
+        db: SQLiteDatabase, source: String, backupRecords: List<JSONObject>, recordIds: Map<Long, Long>,
+        assetIds: Map<Long, Long>, assetAmounts: List<AssetAmountMerge>, newBalanceEffects: Map<Long, BigInteger>
+    ) {
+        val sourceHistoryAssets = assetAmounts.filter { it.snapshotChanged || it.added }
+            .mapTo(newBalanceEffects.keys.toMutableSet()) { it.localId }
+        if (sourceHistoryAssets.isEmpty()) return
+        val localHistoryAssets = assetAmounts.filter { it.updatesBalance || it.added }
+            .mapTo(mutableSetOf()) { it.localId }
+        newBalanceEffects.forEach { (assetId, delta) ->
+            if (delta.signum() != 0) localHistoryAssets += assetId
+        }
+        val backupByLocalId = backupRecords.associateBy { recordIds.getValue(it.getLong("id")) }
+        // A missing record with this source's identity is a possible source deletion, not
+        // part of the local-only total, even if the deletion has a net-zero balance effect.
+        val missingSourceRecordIds = db.rawQuery(
+            "SELECT local_row_id FROM backup_import_map WHERE source_id = ? AND table_name = 'records'",
+            arrayOf(source)
+        ).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) {
+                    val localId = cursor.getLong(0)
+                    if (localId !in backupByLocalId) add(localId)
+                }
+            }
+        }
+        val localOnlyEffects = mutableMapOf<Long, BigInteger>()
+        db.rawQuery("SELECT id, type, amount, fee, asset_id, destination_asset_id FROM records", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val localId = cursor.getLong(0)
+                val backupRecord = backupByLocalId[localId]
+                val localEffects = recordBalanceEffects(
+                    cursor.getInt(1), cursor.getLong(2), cursor.getLong(3),
+                    cursor.getLong(4).takeIf { it > 0 }, cursor.getLong(5).takeIf { it > 0 }
+                )
+                if (backupRecord == null && localId !in missingSourceRecordIds) {
+                    localEffects.forEach { effect ->
+                        if (effect.assetId in localHistoryAssets) {
+                            localOnlyEffects.addBalanceEffect(effect.assetId, effect.delta)
+                        }
+                    }
+                    continue
+                }
+                val backupEffects = backupRecord?.let { recordBalanceEffects(it, assetIds) }.orEmpty()
+                if (localEffects.any { it.assetId in sourceHistoryAssets && it !in backupEffects } ||
+                    backupEffects.any { it.assetId in sourceHistoryAssets && it !in localEffects }) {
+                    throw RecordBalanceConflictException()
+                }
+            }
+        }
+        if (localOnlyEffects.values.any { it.signum() != 0 }) throw RecordBalanceConflictException()
+    }
+
+    private fun planAssetAmount(
         db: SQLiteDatabase, source: String, row: JSONObject, aliases: List<Identity>,
-        localId: Long, added: Boolean, useBackupBalance: Boolean
-    ): Boolean {
+        localId: Long, added: Boolean
+    ): AssetAmountMerge {
         val sourceAmount = row.getLong("amount")
         val identities = (listOf(Identity(source, "assets", row.getLong("id"))) + aliases).distinct()
         val previous = identities.firstNotNullOfOrNull { identity ->
@@ -732,19 +924,19 @@ class BackupArchiveManager(private val context: Context) {
         val localAmount = db.rawQuery(
             "SELECT amount FROM assets WHERE id = ?", arrayOf(localId.toString())
         ).use { check(it.moveToFirst()); it.getLong(0) }
-        val conflict = !added && localAmount != sourceAmount && previous != sourceAmount &&
-            (previous == null || localAmount != previous)
-        if (conflict && !useBackupBalance) throw AssetBalanceConflictException()
-        if (!added && localAmount != sourceAmount && previous != sourceAmount) {
-            db.execSQL("UPDATE assets SET amount = ? WHERE id = ?", arrayOf(sourceAmount, localId))
+        return AssetAmountMerge(identities, localId, localAmount, sourceAmount, previous, added)
+    }
+
+    private fun reconcileAssetAmount(db: SQLiteDatabase, plan: AssetAmountMerge) {
+        if (plan.updatesBalance) {
+            db.execSQL("UPDATE assets SET amount = ? WHERE id = ?", arrayOf(plan.sourceAmount, plan.localId))
         }
-        identities.forEach { identity ->
+        plan.identities.forEach { identity ->
             db.execSQL(
                 "INSERT OR REPLACE INTO backup_asset_snapshot(source_id, source_row_id, local_row_id, source_amount) VALUES (?, ?, ?, ?)",
-                arrayOf(identity.source, identity.rowId.toString(), localId, sourceAmount)
+                arrayOf(identity.source, identity.rowId.toString(), plan.localId, plan.sourceAmount)
             )
         }
-        return conflict
     }
 
     private fun removePristineSeed(db: SQLiteDatabase): Boolean {
@@ -859,6 +1051,34 @@ class BackupArchiveManager(private val context: Context) {
         return (0 until array.length()).map { array.getJSONObject(it) }
     }
 
+    private fun readRecurringProgress(root: JSONObject, tables: JSONObject): Map<Long, RecurringProgress> {
+        if (!root.has("recurringProgress")) return emptyMap()
+        val templates = rows(tables, "recurring_records").associateBy { it.getLong("id") }
+        val progress = root.getJSONArray("recurringProgress")
+        return buildMap {
+            for (index in 0 until progress.length()) {
+                val item = progress.getJSONObject(index)
+                val id = item.getLong("template_id")
+                val template = requireNotNull(templates[id]) { "Unknown recurring template" }
+                require(!containsKey(id) && item.get("template_id").toString() == id.toString())
+                fun date(key: String): String? {
+                    require(item.has(key))
+                    if (item.isNull(key)) return null
+                    val value = item.getString(key)
+                    RecurringScheduleCalculator.dayAfter(value) // Strict canonical date parsing.
+                    return value
+                }
+                val completed = date("last_completed")
+                val effective = date("effective_from")
+                val next = template.getString("next_due_date")
+                RecurringScheduleCalculator.dayAfter(next)
+                require(completed == null || (completed < next && (effective == null || completed < effective)))
+                require(effective == null || effective <= next)
+                put(id, RecurringProgress(completed, effective))
+            }
+        }
+    }
+
     private fun rowValues(row: JSONObject): ContentValues = ContentValues().apply {
         row.keys().forEach { key ->
             when (val value = row.get(key)) {
@@ -926,41 +1146,6 @@ class BackupArchiveManager(private val context: Context) {
                 ) { "Invalid preference value" }
             }
         }
-    }
-
-    private fun expectedPreferenceType(name: String, key: String): String? = when (name) {
-        "ai_assistant_settings_prefs" -> when (key) {
-            "ai_assistant_enabled", "explicit_api_config", "record_tools_enabled" -> "boolean"
-            "active_session_id" -> "long"
-            "ai_api_key", "minimax_model", "minimax_base_url" -> "string"
-            else -> null
-        }
-        "quick_add_prefs" -> if (key == "quick_add_enabled") "boolean" else null
-        "asset_display_prefs" -> if (key == "show_asset_enabled") "boolean" else null
-        "scroll_top_fab_prefs" -> if (key == "scroll_top_fab_enabled") "boolean" else null
-        "category_hierarchy_settings_prefs" ->
-            if (key == "category_hierarchy_max_depth") "int" else null
-        "record_photo_settings" -> if (key == "max_photos_per_record") "int" else null
-        "cardtally_preferences" -> if (key in setOf("income_expense_color_mode", "week_start_day")) "int" else null
-        "theme_prefs" -> if (key in setOf("theme_mode", "card_opacity", "wallpaper_palette", "launcher_icon_mode")) "int" else null
-        "ledger_ux_prefs" -> when (key) {
-            "ledger_ux_schema_version" -> "int"
-            "ledger_startup_behavior", "ledger_last_view" -> "string"
-            else -> null
-        }
-        "ledger_session" -> if (key == "current_ledger_id") "long" else null
-        "default_record_asset_prefs" -> if (key.endsWith("_asset_id")) "long" else null
-        "record_category_order_prefs" -> "string"
-        "record_entry_mode_prefs" -> if (key == "record_entry_mode") "string" else null
-        "bottom_navigation_prefs" -> if (key in setOf("style", "ai_entry_style", "ai_entry_position", "item_order")) "string" else null
-        "statistics_ranking_mode_prefs" ->
-            if (key == "statistics_ranking_mode") "string" else null
-        "language_prefs" -> when (key) {
-            "app_language" -> "string"
-            "pending_locale_transition" -> "boolean"
-            else -> null
-        }
-        else -> null
     }
 
     private fun writePreferences(

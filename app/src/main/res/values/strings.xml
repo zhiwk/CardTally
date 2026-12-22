@@ -232,6 +232,10 @@
     <string name="record_keypad_calculate">计算金额</string>
     <string name="record_keypad_complete_save">完成并保存</string>
     <string name="record_update">更新</string>
+    <string name="record_asset_archived_name">已归档 · %1$s</string>
+    <string name="record_edit_archived_asset">这笔账单涉及已归档账户。请先在账户所属账本取消归档，再修改账单。</string>
+    <string name="record_delete_archived_asset">这笔账单涉及已归档账户。请先在账户所属账本取消归档，再删除账单。</string>
+    <string name="record_delete_asset_unavailable">账单关联的账户已不可用，无法安全回滚余额，账单未删除。请检查账户状态后重试。</string>
     <string name="record_editor_prompt">“这一刻，值得被记下一笔。”</string>
     <string name="record_date_display">%1$d月%2$d日</string>
     <string name="record_category_unselected">请选择分类</string>
@@ -386,6 +390,7 @@
     <string name="agent_mic_content_description">语音输入</string>
     <string name="agent_send_content_description">发送消息</string>
     <string name="agent_stop_content_description">停止回复</string>
+    <string name="agent_stop_waiting_content_description">取消请求</string>
     <string name="agent_sessions_title">对话</string>
     <string name="agent_session_create_title">新建会话</string>
     <string name="agent_session_rename_title">重命名会话</string>
@@ -771,6 +776,14 @@
     <string name="recurring_save">保存</string>
     <string name="recurring_delete">删除重复记账</string>
     <string name="recurring_save_success">已保存</string>
+    <string name="recurring_save_failed">保存失败，请检查任务信息后重试。</string>
+    <string name="recurring_start_choice">新周期从哪天开始？</string>
+    <string name="recurring_start_date_changed">日期已变，本次修改未保存。请重新核对周期和结束日期后再保存。</string>
+    <string name="recurring_start_explanation">旧任务没有完整的执行记录，无法确认今天是否已经记账。不会补记今天之前的账单。\n\n今天起：首期 %1$s，保存后立即记账。请先确认今天尚未记过这笔。\n\n明天起：跳过今天。%2$s</string>
+    <string name="recurring_start_later">首期 %1$s。</string>
+    <string name="recurring_start_no_dates">结束日前（含）没有下一期，任务将停用。</string>
+    <string name="recurring_start_today_confirm">确认今天未记，今天起</string>
+    <string name="recurring_start_tomorrow">明天起</string>
     <string name="recurring_delete_confirm">确定删除这条重复记账吗？</string>
     <string name="recurring_save_accessibility">保存重复记账</string>
     <string name="recurring_delete_accessibility">删除重复记账</string>
@@ -924,12 +937,12 @@
     <string name="ai_record_options">查看账户与分类选项</string>
     <string name="ai_record_scope">账本：%1$s（编号 %2$d）</string>
     <string name="ai_record_id">账单编号：%1$d</string>
-    <string name="ai_record_start_date">开始日期：%1$s</string>
-    <string name="ai_record_end_date">结束日期：%1$s</string>
+    <string name="ai_record_date_range">查询日期（含首尾）：%1$s 至 %2$s</string>
+    <string name="ai_record_no_date_limit">不限</string>
     <string name="ai_record_keyword">关键词：%1$s</string>
     <string name="ai_record_category_id">分类编号：%1$s</string>
-    <string name="ai_record_next_page">查询下一页</string>
-    <string name="ai_record_read_fields">自动查询当前账本：账单每页最多 20 条，包含编号、日期、收支类型、金额、分类、账户、手续费及备注；账户和叶子分类选项各最多 100 项，不含余额和附件。</string>
+    <string name="ai_record_page_after">续查位置：%1$s · 顺序 %2$d · 账单 %3$d 之后</string>
+    <string name="ai_record_page_count">本页返回 %1$d 条账单（每页最多 20 条）</string>
     <string name="ai_record_before">修改前 / 当前内容</string>
     <string name="ai_record_after">拟保存内容</string>
     <string name="ai_record_balances">余额影响</string>
@@ -962,8 +975,17 @@
 %6$s
 类型：%7$s · 转入：%8$s · 手续费：¥%9$s</string>
     <string name="ai_record_no_results">没有符合条件的账单。</string>
-    <string name="ai_record_more_results">还有更多结果，可让 AI 继续查询下一页。</string>
+    <string name="ai_record_more_results">本页之后还有匹配账单。</string>
     <string name="ai_record_options_result">已读取 %1$d 个账户、%2$d 个叶子分类选项。</string>
+    <string name="ai_record_analyzing">正在分析…</string>
+    <string name="ai_record_preparing_advice">已查询账单，正在整理建议…</string>
+    <string name="ai_record_analysis_title">分析过程</string>
+    <string name="ai_record_analysis_expand">展开分析过程</string>
+    <string name="ai_record_analysis_collapse">收起分析过程</string>
+    <string name="ai_record_analysis_receipt">本机账单查询依据</string>
+    <string name="ai_record_analysis_partial">分页查询只覆盖部分匹配账单，不能代表整个查询期间的消费。</string>
+    <string name="ai_record_analysis_partial_scope">查询实际覆盖：%1$s。结果不完整，不能代表整个消费期间或整月情况。</string>
+    <string name="ai_record_analysis_incomplete">分析未完成。展开「分析过程」可核对已查到的明细。</string>
     <string name="ai_record_followup_failed">以上本机操作已完成；模型后续回复未完成或已停止，可在账单页核对结果。</string>
     <string name="ai_record_audit">查看 AI 账单操作日志</string>
     <string name="ai_record_audit_empty">暂无操作日志。日志仅保存在本机，不会发送给模型。</string>
@@ -979,6 +1001,7 @@
     <string name="ai_record_tool_failed">服务返回的响应格式无法解析。请检查服务是否兼容 OpenAI 账单工具调用；仅凭此次响应不能判断模型是否支持。本次响应未执行。</string>
     <string name="ai_record_tool_request_rejected">服务拒绝了账单工具请求（HTTP %1$d）。请检查服务 URL、所选模型和工具参数兼容性；这不一定表示模型不支持工具调用。</string>
     <string name="ai_record_tool_empty">服务没有返回回复内容或工具调用。本次响应未执行，请重试或检查所选模型。</string>
+    <string name="ai_record_tool_incomplete">服务在回复完成前停止了输出。可缩小查询范围后重试。</string>
     <string name="ai_record_tool_multiple">模型一次请求的工具数量过多，已拒绝本次响应中的全部调用。请缩小查询范围后重试。</string>
     <string name="ai_record_tool_unregistered">模型请求了应用未提供的工具，本次响应未执行。请让 AI 使用应用提供的账单工具。</string>
     <string name="ai_record_tool_arguments">模型返回的工具参数格式不正确，本次响应未执行。请让 AI 重新提出账单操作。</string>

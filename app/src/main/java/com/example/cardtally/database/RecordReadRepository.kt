@@ -135,7 +135,8 @@ internal class RecordReadRepository(
         if (categoryId != null) {
             clauses += "${columns.categoryId} = ?"
             args += categoryId.toString()
-        } else if (!keyword.isNullOrBlank()) {
+        }
+        if (!keyword.isNullOrBlank()) {
             clauses += "(instr(lower(COALESCE(${columns.categoryPathSnapshot}, ${columns.category}, '')), lower(?)) > 0 " +
                 "OR instr(lower(COALESCE(${columns.description}, '')), lower(?)) > 0 " +
                 "OR instr(printf('%d.%02d', ${columns.amount} / 100, ABS(${columns.amount} % 100)), ?) > 0 " +

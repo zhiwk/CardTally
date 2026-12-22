@@ -27,6 +27,9 @@ import com.example.cardtally.model.DateGroup
 import com.example.cardtally.model.Record
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecordAssetDisplay
+import com.example.cardtally.util.deleteRecordSafely
+import com.example.cardtally.util.isSuccessfulDeletion
+import com.example.cardtally.util.recordDeletionFailureMessage
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.text.SimpleDateFormat
@@ -463,9 +466,17 @@ class SearchFragment : Fragment() {
             .setTitle("删除记录")
             .setMessage("确定要删除这条记录吗？")
             .setPositiveButton("确定") { _, _ ->
-                databaseHelper.deleteRecord(record.id)
-                Toast.makeText(requireContext(), "删除成功", Toast.LENGTH_SHORT).show()
-                searchRecords()
+                val result = databaseHelper.deleteRecordSafely(record.id)
+                if (result.isSuccessfulDeletion) {
+                    Toast.makeText(requireContext(), "删除成功", Toast.LENGTH_SHORT).show()
+                    searchRecords()
+                } else {
+                    Toast.makeText(
+                        requireContext(),
+                        requireContext().recordDeletionFailureMessage(result),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             .setNegativeButton("取消", null)
             .show()

@@ -303,7 +303,13 @@ class QuickRecordLayoutTest {
             val scroll = accounts as androidx.core.widget.NestedScrollView
             assertTrue("scroll content must contain the complete destination account",
                 destination.bottom <= scroll.getChildAt(0).height)
-            assertTrue("account content must stay vertically scrollable", scroll.isScrollContainer)
+            // This layout test is detached from a window. On Android 14+ View.isScrollContainer()
+            // only reflects the attached scroll-container registration flag, so assert the real
+            // laid-out vertical scroll range instead of that attach-dependent flag.
+            assertTrue(
+                "account content must stay vertically scrollable",
+                scroll.canScrollVertically(1) || scroll.canScrollVertically(-1)
+            )
             assertEquals("account divider must retain a stable size", fullFlowHeight, flow.height)
             listOf(R.id.text_asset_value to R.id.image_source_asset_icon,
                 R.id.text_destination_asset_value to R.id.image_destination_asset_icon).forEach { (nameId, iconId) ->

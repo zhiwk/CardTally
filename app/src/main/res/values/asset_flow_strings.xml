@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="asset_flow_transfer_out_breakdown">本金 %1$s + 手续费 %2$s</string>
+    <string name="asset_flow_transfer_out_principal">本金 %1$s</string>
+    <string name="asset_flow_transfer_in_fee_note">手续费 %1$s 由转出账户承担</string>
+</resources>

@@ -1,0 +1,9 @@
+<resources>
+    <string name="record_category_reselect">原分类不可用，请重新选择无子分类的分类</string>
+    <string name="record_category_leaf_required">请选择没有子分类的分类</string>
+    <string name="record_leaf_action">%1$s，第 %2$d 级，可选分类</string>
+    <string name="record_group_expand">%1$s，一级分组，已收起，点按展开</string>
+    <string name="record_group_collapse">%1$s，一级分组，已展开，点按收起</string>
+    <string name="record_group_selection">%1$s，一级分组，已收起，已选分类：%2$s，点按展开</string>
+    <string name="record_branch_path">L%1$d 分类 · %2$s</string>
+</resources>

@@ -221,6 +221,10 @@
     <string name="record_keypad_calculate">Calculate amount</string>
     <string name="record_keypad_complete_save">Complete and save</string>
     <string name="record_update">UPDATE</string>
+    <string name="record_asset_archived_name">Archived · %1$s</string>
+    <string name="record_edit_archived_asset">This record involves an archived account. Unarchive it in its owning ledger before editing the record.</string>
+    <string name="record_delete_archived_asset">This record involves an archived account. Unarchive it in its owning ledger before deleting the record.</string>
+    <string name="record_delete_asset_unavailable">An account linked to this record is unavailable, so its balance cannot be safely reversed. The record was not deleted. Check the account status and try again.</string>
     <string name="record_editor_prompt">&quot;A small moment is still worth recording.&quot;</string>
     <string name="record_date_display">%1$d/%2$d</string>
     <string name="record_category_unselected">Choose a category</string>
@@ -418,6 +422,7 @@
     <string name="agent_mic_content_description">Voice input</string>
     <string name="agent_send_content_description">Send message</string>
     <string name="agent_stop_content_description">Stop response</string>
+    <string name="agent_stop_waiting_content_description">Cancel request</string>
     <string name="agent_sessions_title">Sessions</string>
     <string name="agent_session_create_title">New session</string>
     <string name="agent_session_rename_title">Rename session</string>
@@ -749,6 +754,14 @@
     <string name="recurring_save">Save</string>
     <string name="recurring_delete">Delete recurring record</string>
     <string name="recurring_save_success">Saved</string>
+    <string name="recurring_save_failed">Could not save. Check the task details and try again.</string>
+    <string name="recurring_start_choice">When should the new schedule start?</string>
+    <string name="recurring_start_date_changed">The date has changed. Your changes have not been saved. Review the schedule and end date before saving again.</string>
+    <string name="recurring_start_explanation">This older task has incomplete history. We cannot tell whether today’s entry was recorded. No earlier entries will be added.\n\nStart today: the first entry (%1$s) will be added when you save. Confirm it has not already been recorded today.\n\nStart tomorrow: skip today. %2$s</string>
+    <string name="recurring_start_later">First entry: %1$s.</string>
+    <string name="recurring_start_no_dates">No dates remain through the end date. The task will be disabled.</string>
+    <string name="recurring_start_today_confirm">Not recorded — start today</string>
+    <string name="recurring_start_tomorrow">Start tomorrow</string>
     <string name="recurring_delete_confirm">Delete this recurring record?</string>
     <string name="recurring_save_accessibility">Save recurring record</string>
     <string name="recurring_delete_accessibility">Delete recurring record</string>
@@ -838,12 +851,12 @@
     <string name="ai_record_options">Read account and category options</string>
     <string name="ai_record_scope">Ledger: %1$s (ID %2$d)</string>
     <string name="ai_record_id">Record ID: %1$d</string>
-    <string name="ai_record_start_date">Start date: %1$s</string>
-    <string name="ai_record_end_date">End date: %1$s</string>
+    <string name="ai_record_date_range">Date range (inclusive): %1$s to %2$s</string>
+    <string name="ai_record_no_date_limit">No limit</string>
     <string name="ai_record_keyword">Keyword: %1$s</string>
     <string name="ai_record_category_id">Category ID: %1$s</string>
-    <string name="ai_record_next_page">Read the next page</string>
-    <string name="ai_record_read_fields">Automatically query this ledger: up to 20 records per page, including IDs, dates, types, amounts, categories, accounts, fees and notes. Up to 100 account and leaf category options each; no balances or attachments.</string>
+    <string name="ai_record_page_after">Continued after: %1$s · Sort order %2$d · Record %3$d</string>
+    <string name="ai_record_page_count">This page returned %1$d records (up to 20 per page)</string>
     <string name="ai_record_before">Before / Current values</string>
     <string name="ai_record_after">Proposed values</string>
     <string name="ai_record_balances">Balance effects</string>
@@ -876,8 +889,17 @@ Note: %8$s</string>
 %6$s
 Type: %7$s · Destination: %8$s · Fee: ¥%9$s</string>
     <string name="ai_record_no_results">No matching records.</string>
-    <string name="ai_record_more_results">More results are available. Ask the AI to query the next page.</string>
+    <string name="ai_record_more_results">There are matching records after this page.</string>
     <string name="ai_record_options_result">Read %1$d account and %2$d leaf category options.</string>
+    <string name="ai_record_analyzing">Analyzing…</string>
+    <string name="ai_record_preparing_advice">Query complete. Preparing advice…</string>
+    <string name="ai_record_analysis_title">Analysis process</string>
+    <string name="ai_record_analysis_expand">Expand analysis process</string>
+    <string name="ai_record_analysis_collapse">Collapse analysis process</string>
+    <string name="ai_record_analysis_receipt">Local record query evidence</string>
+    <string name="ai_record_analysis_partial">Paging covered only some matching records. These results do not represent all spending in the selected period.</string>
+    <string name="ai_record_analysis_partial_scope">Queries actually covered: %1$s. Results are incomplete and do not represent the full spending period or month.</string>
+    <string name="ai_record_analysis_incomplete">The analysis did not finish. Expand Analysis process to check the records already retrieved.</string>
     <string name="ai_record_followup_failed">The local operations above completed. The model follow-up failed or was stopped. You can check the results on the ledger page.</string>
     <string name="ai_record_audit">View AI record operation log</string>
     <string name="ai_record_audit_empty">No operations logged. Logs stay on this device and are never sent to the model.</string>
@@ -893,6 +915,7 @@ Type: %7$s · Destination: %8$s · Fee: ¥%9$s</string>
     <string name="ai_record_tool_failed">The service response could not be parsed. Check OpenAI tool calling compatibility; this response alone does not establish whether the model supports it. Nothing from this response was executed.</string>
     <string name="ai_record_tool_request_rejected">The service rejected the record tool request (HTTP %1$d). Check the service URL, selected model and tool parameter compatibility. This does not necessarily mean the model lacks tool calling support.</string>
     <string name="ai_record_tool_empty">The service returned neither reply text nor a tool call. Nothing from this response was executed. Retry or check the selected model.</string>
+    <string name="ai_record_tool_incomplete">The service stopped before completing its reply. Try again with a narrower query.</string>
     <string name="ai_record_tool_multiple">The model requested too many tools at once. Every call in this response was rejected. Narrow the query and retry.</string>
     <string name="ai_record_tool_unregistered">The model requested a tool the app does not provide. Nothing from this response was executed. Ask the AI to use the provided record tools.</string>
     <string name="ai_record_tool_arguments">The model returned incorrectly formatted tool arguments. Nothing from this response was executed. Ask the AI to propose the record operation again.</string>

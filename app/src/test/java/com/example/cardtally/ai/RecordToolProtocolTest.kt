@@ -78,6 +78,10 @@ class RecordToolProtocolTest {
     @Test fun malformedAndEmptyResponses_haveDistinctSafeReasons() {
         val empty = assertThrows(RecordToolProtocol.ParseException::class.java) { RecordToolProtocol.parse(response(null)) }
         assertEquals(RecordToolProtocol.FailureReason.EMPTY_MESSAGE, empty.reason)
+        val incomplete = assertThrows(RecordToolProtocol.ParseException::class.java) {
+            RecordToolProtocol.parse("""{"choices":[{"finish_reason":"length","message":{"content":"partial advice"}}]}""")
+        }
+        assertEquals(RecordToolProtocol.FailureReason.INCOMPLETE_REPLY, incomplete.reason)
         val malformed = assertThrows(RecordToolProtocol.ParseException::class.java) { RecordToolProtocol.parse("<html>gateway error</html>") }
         assertEquals(RecordToolProtocol.FailureReason.MALFORMED_RESPONSE, malformed.reason)
         val wrongCalls = assertThrows(RecordToolProtocol.ParseException::class.java) {
@@ -107,6 +111,29 @@ class RecordToolProtocolTest {
         val tools = RecordToolProtocol.tools()
         val names = (0 until tools.length()).map { tools.getJSONObject(it).getJSONObject("function").getString("name") }.toSet()
         assertEquals(RecordToolProtocol.names, names)
+    }
+    @Test fun systemPrompt_pinsRequestedDatesFilterIntersectionAndCoverageRules() {
+        val prompt = RecordToolProtocol.systemMessage("2026-12-15", "2026-12-01", "2026-12-15")
+            .getString("content")
+        assertTrue(prompt.contains("Today is 2026-12-15"))
+        assertTrue(prompt.contains("2026-12-01 through 2026-12-15, inclusive"))
+        assertTrue(prompt.contains("intersection (AND)"))
+        assertTrue(prompt.contains("effective_query"))
+        assertTrue(prompt.contains("page_complete"))
+        assertTrue(prompt.contains("does not cover an explicit spending period"))
+        assertTrue(prompt.contains("covering one period never completes the others"))
+        assertTrue(prompt.contains("never call it full-month"))
+        val multiple = RecordToolProtocol.systemMessage("2026-12-15", requestedRanges = listOf(
+            "2026-11-01 through 2026-11-30", "2026-12-01 through 2026-12-31"
+        )).getString("content")
+        assertTrue(multiple.contains("explicit spending periods are"))
+        assertTrue(multiple.contains("2026-11-01 through 2026-11-30; 2026-12-01 through 2026-12-31"))
+        val query = (0 until RecordToolProtocol.tools().length())
+            .map { RecordToolProtocol.tools().getJSONObject(it).getJSONObject("function") }
+            .first { it.getString("name") == "query_records" }
+        assertTrue(query.getString("description").contains("combine as AND"))
+        assertTrue(query.getJSONObject("parameters").getJSONObject("properties")
+            .getJSONObject("keyword").getString("description").contains("AND"))
     }
     @Test fun onlyFinalWrites_requireConfirmationAndCanBeDisabledAfterSuccess() {
         RecordToolProtocol.readNames.forEach { assertFalse(RecordToolProtocol.requiresConfirmation(it)) }

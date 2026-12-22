@@ -19,6 +19,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.ai.AiRecordAssistant
 import com.example.cardtally.ai.AiRecordEngine
+import com.example.cardtally.ai.OkHttpRecordToolTransport
+import com.example.cardtally.ai.RecordToolTransport
 import com.example.cardtally.adapter.AgentChatAdapter
 import com.example.cardtally.adapter.AgentSessionAdapter
 import com.example.cardtally.adapter.AgentSessionListItem
@@ -288,9 +290,7 @@ class AgentFragment : Fragment() {
         if (com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId ||
             databaseHelper.getAiChatSessionById(currentSessionId)?.ledgerId != pageLedgerId) return
         if (isSending) {
-            if (hasActiveStream) {
-                stopActiveStreamByUser()
-            }
+            stopActiveStreamByUser()
             return
         }
 
@@ -361,10 +361,23 @@ class AgentFragment : Fragment() {
             recordAssistant = AiRecordAssistant(
                 requireContext(), config,
                 ledgerId, requestSessionId,
-                onPending = { plan -> showRecordAction(plan) },
-                onLocalResult = { receipt -> deliverAiResult(requestId, requestSessionId,
-                    MiniMaxChatResult.StreamingChunk(receipt)) },
-                onComplete = { result -> deliverAiResult(requestId, requestSessionId, result) }
+                onPending = { plan ->
+                    if (isAdded && isCurrentRequest(requestId, requestSessionId)) showRecordAction(plan)
+                },
+                onLocalResult = { text ->
+                    deliverAiResult(requestId, requestSessionId, MiniMaxChatResult.StreamingChunk(text))
+                },
+                errorText = ::getErrorMessage,
+                onComplete = { result ->
+                    // AiRecordAssistant delivers on main, including synchronous startup failures.
+                    if (isAdded && isCurrentRequest(requestId, requestSessionId)) {
+                        completeCurrentRequest(requestId, requestSessionId)
+                        recordAssistant = null
+                        persistRecordCompletion(requestSessionId, result)
+                        updateSendingState(isSending, hasActiveStream)
+                    }
+                },
+                transport = recordTransportFactory.invoke()
             )
             recordAssistant!!.start(content, history = chatMessages.filter { it !== userMessage })
         } else {
@@ -376,12 +389,32 @@ class AgentFragment : Fragment() {
         requestLifecycle.markStarted(handle)
     }
 
+    private fun persistRecordCompletion(sessionId: Long, result: AiRecordAssistant.Completion) {
+        val message = AiChatMessage(
+            sessionId = sessionId,
+            role = AiChatRole.ASSISTANT,
+            content = result.content,
+            isError = result.isError,
+            createdAt = System.currentTimeMillis(),
+            isLocalOnly = true,
+            analysis = result.analysis
+        )
+        databaseHelper.addAiChatMessage(message)
+        chatMessages[chatMessages.lastIndex] = message
+        chatAdapter.finalizeStreamingMessage(message.content, isError = message.isError, analysis = message.analysis)
+        refreshSessionList()
+    }
+
     private fun showRecordAction(plan: AiRecordEngine.Plan?) {
-        recordActionPanel.visibility = if (plan == null) View.GONE else View.VISIBLE
-        if (plan != null && isSending) {
+        if (plan == null) {
+            recordActionPanel.visibility = View.GONE
+            if (isSending) updateSendingState(isSending, hasActiveStream)
+            return
+        }
+        recordActionPanel.visibility = View.VISIBLE
+        if (isSending) {
             recordActionText.text = getString(R.string.ai_record_pending, plan.title)
-            hasActiveStream = true // Keep the existing stop action available while awaiting approval.
-            updateSendingState(true, true)
+            updateSendingState(isSending, hasActiveStream)
             textStatus.setText(R.string.ai_record_waiting)
         }
     }
@@ -561,15 +594,15 @@ class AgentFragment : Fragment() {
         buttonMenu.alpha = if (idle) 1f else 0.4f
         buttonNewSession.alpha = if (idle) 1f else 0.4f
 
-        val sendEnabled = configComplete && (idle || streamingActive)
+        val sendEnabled = sending || (configComplete && idle)
         buttonSend.isEnabled = sendEnabled
-        buttonSend.alpha = if (configComplete) 1f else 0.4f
+        buttonSend.alpha = if (sendEnabled) 1f else 0.4f
         progressSending.visibility = if (establishing) View.VISIBLE else View.GONE
         imageSend.visibility = if (idle) View.VISIBLE else View.INVISIBLE
-        imageStop.visibility = if (streamingActive) View.VISIBLE else View.GONE
+        imageStop.visibility = if (sending) View.VISIBLE else View.GONE
         buttonSend.contentDescription = when {
             streamingActive -> getString(R.string.agent_stop_content_description)
-            establishing -> getString(R.string.agent_status_sending)
+            establishing -> getString(R.string.agent_stop_waiting_content_description)
             else -> getString(R.string.agent_send_content_description)
         }
 
@@ -660,7 +693,7 @@ class AgentFragment : Fragment() {
             AgentSessionListItem(
                 sessionId = session.id,
                 title = if (session.ledgerId == null) getString(R.string.agent_session_unassigned, session.title) else session.title,
-                preview = sessionMessages.lastOrNull()?.content?.replace("\n", " ")
+                preview = sessionMessages.lastOrNull()?.visibleContent?.replace("\n", " ")
                     ?.takeIf { it.isNotBlank() }
                     ?: getString(R.string.agent_session_empty_state),
                 timestamp = formatSessionTimestamp(session.updatedAt),
@@ -803,11 +836,26 @@ class AgentFragment : Fragment() {
         if (!isSending) {
             return
         }
-        persistCurrentAssistantDraftBeforeForcedStop()
+        if (recordTurn) {
+            val result = recordAssistant?.stoppedResult()
+            if (result != null && databaseHelper.getAiChatSessionById(currentSessionId)?.ledgerId == pageLedgerId) {
+                persistRecordCompletion(currentSessionId, result)
+            } else {
+                // No receipt to save here: drop the status bubble without creating a history message.
+                if (chatMessages.isNotEmpty() && chatMessages.last().role == AiChatRole.ASSISTANT) {
+                    chatMessages.removeAt(chatMessages.lastIndex)
+                }
+                chatAdapter.discardStreamingPlaceholder()
+            }
+            recordActionPanel.visibility = View.GONE
+        } else {
+            persistCurrentAssistantDraftBeforeForcedStop()
+        }
         invalidateCurrentRequest()
         hasActiveStream = false
         isSending = false
         requestLifecycle.cancelAndReset()
+        recordAssistant = null
         updateSendingState(sending = false, streaming = false)
     }
 
@@ -821,7 +869,9 @@ class AgentFragment : Fragment() {
             return
         }
 
-        if (lastMessage.content.isBlank()) {
+        val partialContent = lastMessage.content
+        val partialReasoning = lastMessage.reasoning.orEmpty()
+        if (partialContent.isBlank() && partialReasoning.isBlank()) {
             // Still only an empty placeholder: drop it from the adapter and the
             // in-memory draft rather than persisting a blank error message.
             chatMessages.removeAt(chatMessages.size - 1)
@@ -829,11 +879,15 @@ class AgentFragment : Fragment() {
             return
         }
 
-        val persistedContent = getString(
-            R.string.agent_error_with_partial_content,
-            lastMessage.content,
+        val persistedContent = if (partialContent.isBlank()) {
             getString(R.string.agent_error_cancelled)
-        )
+        } else {
+            getString(
+                R.string.agent_error_with_partial_content,
+                partialContent,
+                getString(R.string.agent_error_cancelled)
+            )
+        }
         val finalMessage = lastMessage.copy(
             sessionId = currentSessionId,
             content = persistedContent,
@@ -844,7 +898,7 @@ class AgentFragment : Fragment() {
         chatMessages[chatMessages.size - 1] = finalMessage
         // Keep the adapter bubble and the persisted message in sync so the stop
         // state is visible immediately and consistent after a re-entry.
-        chatAdapter.finalizeStreamingMessage(persistedContent, isError = true)
+        chatAdapter.finalizeStreamingMessage(persistedContent, partialReasoning, isError = true)
         databaseHelper.addAiChatMessage(finalMessage)
         refreshSessionList()
     }
@@ -1006,6 +1060,9 @@ class AgentFragment : Fragment() {
         // orchestration deterministically in tests. Production uses MiniMaxClient.
         @Volatile
         internal var senderFactory: () -> AiChatSender = { MiniMaxClient() }
+
+        @Volatile
+        internal var recordTransportFactory: () -> RecordToolTransport = { OkHttpRecordToolTransport() }
 
         internal fun createDefaultSender(): AiChatSender = senderFactory.invoke()
     }

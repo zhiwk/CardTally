@@ -12,6 +12,12 @@ import com.example.cardtally.R
 import com.example.cardtally.model.AssetBalanceEvent
 import com.example.cardtally.model.AssetHistoryEntry
 import com.example.cardtally.model.DateGroup
+import com.example.cardtally.model.Record
+import com.example.cardtally.util.AssetFlowChange
+import com.example.cardtally.util.AssetFlowDisplay
+import com.example.cardtally.util.AssetHistoryRefresh
+import com.example.cardtally.util.IncomeExpenseColorScheme
+import com.example.cardtally.util.Money
 import com.example.cardtally.util.ThemeColorHelper
 import java.math.BigDecimal
 
@@ -28,14 +34,17 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
     private var categoryIcons: Map<Long, String> = emptyMap()
     private var categoryPaths: Map<Long, String> = emptyMap()
     private var assetNames: Map<Long, String> = emptyMap()
+    private var currentAssetId: Long? = null
 
     fun submit(
         entries: List<AssetHistoryEntry>, categoryIcons: Map<Long, String>,
-        categoryPaths: Map<Long, String>, assetNames: Map<Long, String>
+        categoryPaths: Map<Long, String>, assetNames: Map<Long, String>,
+        currentAssetId: Long? = null
     ) {
         this.categoryIcons = categoryIcons
         this.categoryPaths = categoryPaths
         this.assetNames = assetNames
+        this.currentAssetId = currentAssetId?.takeIf { it > 0L }
         rows = buildList {
             entries.groupBy { it.date }.toSortedMap(compareByDescending { it }).forEach { (date, items) ->
                 // Initializations/adjustments never contribute to the date's income/expense totals.
@@ -47,6 +56,13 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
     }
 
     override fun getItemCount(): Int = rows.size
+
+    fun entryKeyAtRow(position: Int): String? =
+        (rows.getOrNull(position) as? Row.Item)?.let { AssetHistoryRefresh.entryKey(it.entry) }
+
+    fun rowEntryKeys(): List<String?> = rows.map { row ->
+        (row as? Row.Item)?.let { AssetHistoryRefresh.entryKey(it.entry) }
+    }
 
     override fun getItemViewType(position: Int): Int = when (val row = rows[position]) {
         is Row.Header -> 0
@@ -67,11 +83,83 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
         when (val row = rows[position]) {
             is Row.Header -> (holder as DateGroupAdapter.DateHeaderViewHolder).bind(row.group)
             is Row.Item -> when (val entry = row.entry) {
-                is AssetHistoryEntry.Bill -> (holder as DateGroupAdapter.RecordViewHolder).bind(
-                    entry.record, listener, false, false, categoryIconsById = categoryIcons,
-                    showAssetRoute = false, roundTopCorners = row.first, roundBottomCorners = row.last,
-                    categoryPathsById = categoryPaths, assetNamesById = assetNames)
+                is AssetHistoryEntry.Bill -> {
+                    val recordHolder = holder as DateGroupAdapter.RecordViewHolder
+                    recordHolder.bind(
+                        entry.record, listener, false, false, categoryIconsById = categoryIcons,
+                        showAssetRoute = false, roundTopCorners = row.first, roundBottomCorners = row.last,
+                        categoryPathsById = categoryPaths, assetNamesById = assetNames)
+                    bindAssetFlow(recordHolder.itemView, entry.record)
+                }
                 is AssetHistoryEntry.Balance -> (holder as BalanceViewHolder).bind(entry.event, row.first, row.last)
+            }
+        }
+    }
+
+    private fun bindAssetFlow(itemView: View, record: Record) {
+        val context = itemView.context
+        val amountView = itemView.findViewById<TextView>(R.id.text_amount)
+        val feeView = itemView.findViewById<TextView>(R.id.text_fee)
+        val neutralColor = ThemeColorHelper.resolveThemeAwareResource(context, R.color.onSurface_light)
+        fun yuan(minor: Long) = "¥${Money.formatYuan(minor)}"
+        feeView.maxLines = 2
+        when (val change = AssetFlowDisplay.resolve(record, currentAssetId)) {
+            is AssetFlowChange.Expense -> {
+                amountView.text = "-${yuan(change.principalMinor)}"
+                amountView.setTextColor(IncomeExpenseColorScheme.expensePrimary(context))
+                feeView.visibility = View.GONE
+            }
+            is AssetFlowChange.Income -> {
+                amountView.text = "+${yuan(change.principalMinor)}"
+                amountView.setTextColor(IncomeExpenseColorScheme.incomePrimary(context))
+                feeView.visibility = View.GONE
+            }
+            is AssetFlowChange.TransferOut -> {
+                amountView.text = "-${yuan(change.totalDebitMinor)}"
+                amountView.setTextColor(neutralColor)
+                feeView.text = if (change.feeMinor > 0L) {
+                    context.getString(
+                        R.string.asset_flow_transfer_out_breakdown,
+                        yuan(change.principalMinor),
+                        yuan(change.feeMinor)
+                    )
+                } else {
+                    context.getString(R.string.asset_flow_transfer_out_principal, yuan(change.principalMinor))
+                }
+                feeView.visibility = View.VISIBLE
+            }
+            is AssetFlowChange.TransferIn -> {
+                amountView.text = "+${yuan(change.principalMinor)}"
+                amountView.setTextColor(neutralColor)
+                if (change.feeMinor > 0L) {
+                    feeView.text = context.getString(
+                        R.string.asset_flow_transfer_in_fee_note,
+                        yuan(change.feeMinor)
+                    )
+                    feeView.visibility = View.VISIBLE
+                } else {
+                    feeView.visibility = View.GONE
+                }
+            }
+            is AssetFlowChange.Unknown -> {
+                amountView.text = yuan(change.principalMinor)
+                if (record.type == 2) {
+                    amountView.setTextColor(neutralColor)
+                    if (change.feeMinor > 0L) {
+                        feeView.text = context.getString(R.string.record_fee_included, yuan(change.feeMinor))
+                        feeView.visibility = View.VISIBLE
+                    } else {
+                        feeView.visibility = View.GONE
+                    }
+                } else {
+                    amountView.setTextColor(
+                        ThemeColorHelper.resolveColor(
+                            context,
+                            com.google.android.material.R.attr.colorOnSurface
+                        )
+                    )
+                    feeView.visibility = View.GONE
+                }
             }
         }
     }

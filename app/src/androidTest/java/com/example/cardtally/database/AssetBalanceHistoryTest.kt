@@ -108,10 +108,18 @@ class AssetBalanceHistoryTest {
         assertEquals(6, complete.size)
         val paged = mutableListOf<AssetHistoryEntry>()
         var cursor: DatabaseHelper.AssetHistoryCursor? = null
+        val seenCursors = HashSet<DatabaseHelper.AssetHistoryCursor>()
+        var pageCount = 0
         do {
             val page = helper.getAssetHistoryPage(id, "Wallet", cursor, limit = 2)
             paged.addAll(page.entries)
-            cursor = page.nextCursor
+            pageCount++
+            val next = page.nextCursor
+            if (next != null) {
+                assertTrue("pagination cursor must strictly advance: $next", seenCursors.add(next))
+                assertTrue("pagination must terminate instead of repeating pages", pageCount <= complete.size + 2)
+            }
+            cursor = next
         } while (cursor != null)
         assertEquals(complete, paged)
         assertEquals(6, paged.map { when (it) {
@@ -119,6 +127,24 @@ class AssetBalanceHistoryTest {
             is AssetHistoryEntry.Balance -> "balance:${it.event.id}"
         } }.distinct().size)
         DatabaseHelper(context, shared).use { assertEquals(complete, it.getAssetHistoryPage(id, "Wallet").entries) }
+    }
+
+    @Test fun multiPageBatchRestoreUsesRequestedLimitAndContinuesWithoutGaps() {
+        val id = helper.addAsset(Asset(name = "Batch Wallet", amount = 500.0))
+        val category = helper.getLeafCategoriesByType(0).first()
+        repeat(7) { index ->
+            helper.addRecord(Record(date = "2026-08-0${index + 1}", amount = 1.0,
+                category = category.name, categoryId = category.id, assetId = id))
+        }
+        val complete = helper.getAssetHistoryPage(id, "Batch Wallet").entries
+        assertEquals(8, complete.size)
+        val firstTwo = helper.getAssetHistoryPages(id, "Batch Wallet", maxPages = 2, limit = 3)
+        assertEquals(2, firstTwo.pagesLoaded)
+        assertEquals(6, firstTwo.entries.size)
+        assertNotNull(firstTwo.nextCursor)
+        val remainder = helper.getAssetHistoryPage(id, "Batch Wallet", firstTwo.nextCursor, limit = 3)
+        assertNull(remainder.nextCursor)
+        assertEquals(complete, firstTwo.entries + remainder.entries)
     }
 
     @Test fun legacyAssetHasNoInventedInitializationAndStartsRecordingItsNextAdjustment() {

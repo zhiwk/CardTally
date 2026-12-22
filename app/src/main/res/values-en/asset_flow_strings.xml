@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="asset_flow_transfer_out_breakdown">Principal %1$s + fee %2$s</string>
+    <string name="asset_flow_transfer_out_principal">Principal %1$s</string>
+    <string name="asset_flow_transfer_in_fee_note">Fee %1$s paid by the source account</string>
+</resources>

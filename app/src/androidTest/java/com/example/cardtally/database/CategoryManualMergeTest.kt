@@ -44,8 +44,8 @@ class CategoryManualMergeTest {
             arrayOf(old, moved))
         db.execSQL("INSERT INTO recurring_records (ledger_id, type, name, amount, category_id, category_name, frequency, start_date, next_due_date) " +
             "VALUES (1, 0, '重复任务', 500, ?, '旧显示', 'daily', '2026-10-23', '2026-10-24')", arrayOf(old))
-        db.execSQL("INSERT INTO record_deletion_undo (undo_token, expires_at, balance_delta, id, date, amount, category, category_id, type) " +
-            "VALUES ('merge-test', 9999999999999, 0, 999, '2026-10-23', 300, '旧显示', ?, 0)", arrayOf(old))
+        db.execSQL("INSERT INTO record_deletion_undo (undo_token, expires_at, balance_delta, id, date, amount, category, category_id, type, ledger_id, fee, sort_order) " +
+            "VALUES ('merge-test', 9999999999999, 0, 999, '2026-10-23', 300, '旧显示', ?, 0, 1, 0, 5)", arrayOf(old))
         db.execSQL("INSERT INTO backup_import_map VALUES ('merge-test', 'categories', 123, ?)", arrayOf(old))
         val preview = helper.previewCategoryMerge(a, b)
         assertEquals(2L, preview.records)
@@ -61,8 +61,9 @@ class CategoryManualMergeTest {
             assertTrue(c.moveToFirst()); assertEquals(target, c.getLong(0)); assertEquals("同名", c.getString(1))
             assertEquals("合并目标 / 同名", c.getString(2)); assertEquals(500L, c.getLong(3)); assertEquals("2026-10-24", c.getString(4))
         }
-        db.rawQuery("SELECT category_id, category, amount FROM record_deletion_undo", null).use { c ->
+        db.rawQuery("SELECT category_id, category, amount, ledger_id, fee, sort_order FROM record_deletion_undo", null).use { c ->
             assertTrue(c.moveToFirst()); assertEquals(target, c.getLong(0)); assertEquals("同名", c.getString(1)); assertEquals(300L, c.getLong(2))
+            assertEquals(1L, c.getLong(3)); assertEquals(0L, c.getLong(4)); assertEquals(5L, c.getLong(5))
         }
         db.rawQuery("SELECT local_row_id FROM backup_import_map WHERE source_id = 'merge-test'", null).use { c ->
             assertTrue(c.moveToFirst()); assertEquals(target, c.getLong(0))

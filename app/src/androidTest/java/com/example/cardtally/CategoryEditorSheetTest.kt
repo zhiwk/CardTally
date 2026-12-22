@@ -89,7 +89,8 @@ class CategoryEditorSheetTest {
                 DatabaseHelper(activity).use { db ->
                     assertFalse(db.getAllCategories().any { it.name == "弹层一级草稿" || it.name == "弹层子分类草稿" })
                 }
-                quick.dismissNow()
+                quick.dismiss()
+                activity.supportFragmentManager.executePendingTransactions()
                 DatabaseHelper(activity).use { db ->
                     assertFalse(db.getAllCategories().any { it.name == "弹层一级草稿" || it.name == "弹层子分类草稿" })
                 }

@@ -1,0 +1,3 @@
+<resources>
+    <string name="backup_record_balance_conflict">备份中的余额与本机保留的账单不一致，无法安全合并。请核对账单和资产余额后重新预检。</string>
+</resources>

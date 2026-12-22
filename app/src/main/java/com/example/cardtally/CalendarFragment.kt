@@ -23,6 +23,9 @@ import com.example.cardtally.util.LedgerDateRange
 import com.example.cardtally.util.LedgerPeriodHelper
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecordAssetDisplay
+import com.example.cardtally.util.deleteRecordSafely
+import com.example.cardtally.util.isSuccessfulDeletion
+import com.example.cardtally.util.recordDeletionFailureMessage
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -172,9 +175,17 @@ class CalendarFragment : Fragment() {
                 }
 
                 override fun onDelete(record: Record) {
-                    databaseHelper.deleteRecord(record.id)
-                    Toast.makeText(requireContext(), R.string.toast_delete_success, Toast.LENGTH_SHORT).show()
-                    renderMonth()
+                    val result = databaseHelper.deleteRecordSafely(record.id)
+                    if (result.isSuccessfulDeletion) {
+                        Toast.makeText(requireContext(), R.string.toast_delete_success, Toast.LENGTH_SHORT).show()
+                        renderMonth()
+                    } else {
+                        Toast.makeText(
+                            requireContext(),
+                            requireContext().recordDeletionFailureMessage(result),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
 
                 override fun onMultiSelectChanged(selectedCount: Int) = Unit

@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import com.example.cardtally.R
 import com.example.cardtally.model.Category
+import com.example.cardtally.util.RecordCategoryDisplay
 import com.example.cardtally.util.TablerIconCatalog
 import com.example.cardtally.util.ThemeColorHelper
 
@@ -23,17 +24,22 @@ class RecordCategoryGroupAdapter(
     private val onCategorySelected: (Category) -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-    private var categories = categories
-    private var selectedCategoryId = selectedCategoryId
+    private val roots = mutableListOf<Category>()
+    private val leavesByRoot = mutableMapOf<Long, MutableList<Category>>()
+    private val rootByLeaf = mutableMapOf<Long, Long>()
+    private val levels = mutableMapOf<Long, Int>()
+    private var paths = emptyMap<Long, String>()
+    private var selectedCategoryId: Long? = selectedCategoryId
     private val expandedIds = mutableSetOf<Long>()
     var onAddCategory: (() -> Unit)? = null
     var showAddCategory = true
         set(value) { field = value; notifyDataSetChanged() }
-    fun isCategoryPosition(position: Int) = position in 0 until categories.count { it.parentId == null }
+    fun isCategoryPosition(position: Int) = position in roots.indices
     override fun getItemViewType(position: Int) = if (isCategoryPosition(position)) 0 else 1
 
     init {
-        selectedCategoryId?.let(::expandAncestors)
+        updateCategories(categories)
+        setSelectedCategoryId(this.selectedCategoryId, expandParent = true)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
@@ -55,9 +61,11 @@ class RecordCategoryGroupAdapter(
             return
         }
         (holder as CategoryGroupViewHolder).bind(
-            categories.filter { it.parentId == null }[position],
-            categories,
-            expandedIds.contains(categories.filter { it.parentId == null }[position].id),
+            roots[position],
+            leavesByRoot[roots[position].id].orEmpty(),
+            paths,
+            levels,
+            roots[position].id in expandedIds,
             selectedCategoryId,
             onToggle = { toggle(it) },
             onSelect = {
@@ -68,51 +76,58 @@ class RecordCategoryGroupAdapter(
         )
     }
 
-    override fun getItemCount(): Int = categories.count { it.parentId == null } + if (showAddCategory && onAddCategory != null) 1 else 0
+    override fun getItemCount(): Int = roots.size + if (showAddCategory && onAddCategory != null) 1 else 0
 
     fun updateCategories(newCategories: List<Category>) {
-        categories = newCategories
-        val validIds = categories.filter { it.parentId == null }.map { it.id }.toSet()
-        expandedIds.retainAll(validIds)
+        roots.clear()
+        leavesByRoot.clear()
+        rootByLeaf.clear()
+        levels.clear()
+        paths = RecordCategoryDisplay.paths(newCategories)
+        val children = newCategories.groupBy { it.parentId }
+        fun visit(node: Category, rootId: Long, level: Int) {
+            if (node.id in levels) return
+            levels[node.id] = level
+            val descendants = children[node.id].orEmpty()
+            if (descendants.isEmpty()) {
+                rootByLeaf[node.id] = rootId
+                if (level > 1) leavesByRoot.getOrPut(rootId) { mutableListOf() }.add(node)
+            } else {
+                descendants.forEach { visit(it, rootId, level + 1) }
+            }
+        }
+        roots.addAll(children[null].orEmpty())
+        roots.forEach { visit(it, it.id, 1) }
+        expandedIds.retainAll(leavesByRoot.keys)
+        selectedCategoryId = selectedCategoryId?.takeIf { it in rootByLeaf }
         notifyDataSetChanged()
     }
 
     fun setSelectedCategoryId(categoryId: Long?, expandParent: Boolean = false) {
-        selectedCategoryId = categoryId
-        if (expandParent && categoryId != null) expandAncestors(categoryId)
+        selectedCategoryId = categoryId?.takeIf { it in rootByLeaf }
+        if (expandParent) categoryId?.let(rootByLeaf::get)?.takeIf { it in leavesByRoot }?.let(expandedIds::add)
         notifyDataSetChanged()
     }
 
     fun getSelectedCategoryId(): Long? = selectedCategoryId
 
     fun moveParent(fromPosition: Int, toPosition: Int) {
-        val parents = categories.filter { it.parentId == null }.toMutableList()
-        if (fromPosition !in parents.indices || toPosition !in parents.indices) return
-        val moved = parents.removeAt(fromPosition)
-        parents.add(toPosition, moved)
-        val childrenByParent = categories.filter { it.parentId != null }.groupBy { it.parentId }
-        categories = parents.flatMap { parent ->
-            listOf(parent) + childrenByParent[parent.id].orEmpty()
-        }
+        if (fromPosition !in roots.indices || toPosition !in roots.indices) return
+        roots.add(toPosition, roots.removeAt(fromPosition))
         notifyItemMoved(fromPosition, toPosition)
     }
 
-    fun parentIdsInOrder(): List<Long> = categories.filter { it.parentId == null }.map { it.id }
+    fun parentIdsInOrder(): List<Long> = roots.map { it.id }
+
+    fun rootIdForLeaf(id: Long): Long? = rootByLeaf[id]
 
     private fun toggle(categoryId: Long) {
         if (!expandedIds.add(categoryId)) expandedIds.remove(categoryId)
         notifyDataSetChanged()
     }
 
-    private fun expandAncestors(categoryId: Long) {
-        var current = categories.firstOrNull { it.id == categoryId }
-        while (current?.parentId != null) {
-            expandedIds.add(current.parentId!!)
-            current = categories.firstOrNull { it.id == current.parentId }
-        }
-    }
-
     class CategoryGroupViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val header: View = itemView.findViewById(R.id.record_category_group_header)
         private val parentIcon: ImageView = itemView.findViewById(R.id.image_parent_icon)
         private val parentName: TextView = itemView.findViewById(R.id.text_parent_name)
         private val selectedChild: TextView = itemView.findViewById(R.id.text_selected_child)
@@ -121,7 +136,9 @@ class RecordCategoryGroupAdapter(
 
         fun bind(
             parent: Category,
-            allCategories: List<Category>,
+            children: List<Category>,
+            paths: Map<Long, String>,
+            levels: Map<Long, Int>,
             expanded: Boolean,
             selectedCategoryId: Long?,
             onToggle: (Long) -> Unit,
@@ -133,26 +150,48 @@ class RecordCategoryGroupAdapter(
                 setCardForegroundColor(ColorStateList.valueOf(Color.TRANSPARENT))
                 foreground = null
             }
-            val children = allCategories.filter { it.parentId == parent.id }
             val selectedChildCategory = children.firstOrNull { it.id == selectedCategoryId }
             parentName.text = parent.name
             parentIcon.setImageResource(resolveIcon(context, parent.icon))
-            expandIcon.setImageResource(if (expanded) R.drawable.ic_expand_less else R.drawable.ic_expand_more)
-            expandIcon.visibility = if (children.isEmpty()) View.GONE else View.VISIBLE
-            selectedChild.text = selectedChildCategory?.name
+            val rootSelected = children.isEmpty() && selectedCategoryId == parent.id
+            header.isSelected = rootSelected
+            expandIcon.setImageResource(when {
+                rootSelected -> R.drawable.tabler_check
+                expanded -> R.drawable.ic_expand_less
+                else -> R.drawable.ic_expand_more
+            })
+            expandIcon.visibility = if (children.isEmpty() && !rootSelected) View.GONE else View.VISIBLE
+            selectedChild.text = selectedChildCategory?.let { paths[it.id] }
             selectedChild.visibility = if (!expanded && selectedChildCategory != null) View.VISIBLE else View.GONE
             childrenContainer.visibility = if (expanded) View.VISIBLE else View.GONE
-            itemView.setOnClickListener {
+            header.contentDescription = when {
+                children.isEmpty() -> context.getString(R.string.record_leaf_action, parent.name, 1)
+                expanded -> context.getString(R.string.record_group_collapse, parent.name)
+                selectedChildCategory != null -> context.getString(R.string.record_group_selection, parent.name, selectedChild.text)
+                else -> context.getString(R.string.record_group_expand, parent.name)
+            }
+            header.setOnClickListener {
                 if (children.isEmpty()) onSelect(parent) else onToggle(parent.id)
             }
+            selectedChild.setOnClickListener { onToggle(parent.id) }
             childrenContainer.removeAllViews()
             if (!expanded) return
 
+            val mixedDepth = children.any { it.parentId != parent.id }
             var row = createChildRow(context)
-            childrenContainer.addView(row)
             children.forEachIndexed { index, child ->
-                if (index > 0 && index % CHILDREN_PER_ROW == 0) {
-                    row = createChildRow(context)
+                val newBranch = index == 0 || children[index - 1].parentId != child.parentId
+                if (newBranch || row.childCount == CHILDREN_PER_ROW) {
+                    if (index > 0) fillRow(row)
+                    if (mixedDepth && newBranch) {
+                        val label = LayoutInflater.from(context)
+                            .inflate(R.layout.item_record_branch_path, childrenContainer, false) as TextView
+                        label.text = context.getString(
+                            R.string.record_branch_path, levels.getValue(child.id), child.parentId?.let(paths::get)
+                        )
+                        childrenContainer.addView(label)
+                    }
+                    if (index > 0) row = createChildRow(context)
                     childrenContainer.addView(row)
                 }
                 val childView = LayoutInflater.from(context)
@@ -162,6 +201,9 @@ class RecordCategoryGroupAdapter(
                 childView.findViewById<ImageView>(R.id.image_child_icon)
                     .setImageResource(resolveIcon(context, child.icon))
                 val selected = child.id == selectedCategoryId
+                childView.isSelected = selected
+                childView.isFocusable = true
+                childView.contentDescription = context.getString(R.string.record_leaf_action, paths[child.id], levels.getValue(child.id))
                 childView.findViewById<View>(R.id.child_icon_container).backgroundTintList =
                     ColorStateList.valueOf(
                         ThemeColorHelper.resolveColor(
@@ -190,8 +232,12 @@ class RecordCategoryGroupAdapter(
                 childView.setOnClickListener { onSelect(child) }
                 row.addView(childView)
             }
+            fillRow(row)
+        }
+
+        private fun fillRow(row: LinearLayout) {
             while (row.childCount < CHILDREN_PER_ROW) {
-                row.addView(LayoutInflater.from(context).inflate(R.layout.item_category_child, row, false).apply {
+                row.addView(LayoutInflater.from(row.context).inflate(R.layout.item_category_child, row, false).apply {
                     visibility = View.INVISIBLE
                     isClickable = false
                 })

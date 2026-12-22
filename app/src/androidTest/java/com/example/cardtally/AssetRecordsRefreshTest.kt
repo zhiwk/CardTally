@@ -1,0 +1,451 @@
+package com.example.cardtally
+
+import android.content.Context
+import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.cardtally.adapter.AssetHistoryAdapter
+import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.model.Asset
+import com.example.cardtally.model.Record
+import com.example.cardtally.testing.IsolatedTestGuard
+import com.example.cardtally.testing.TestLifecycleDiagnostics
+import com.example.cardtally.testing.TestLifecycleDiagnosticsRule
+import com.example.cardtally.util.AssetHistoryRefresh
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.Locale
+
+@RunWith(AndroidJUnit4::class)
+class AssetRecordsRefreshTest {
+    @get:Rule
+    val diagnosticsRule = TestLifecycleDiagnosticsRule()
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private lateinit var context: Context
+    private lateinit var databaseHelper: DatabaseHelper
+    private var assetId = 0L
+    private lateinit var categoryName: String
+    private var categoryId = 0L
+
+    @Before
+    fun setUp() {
+        mark("before:start")
+        IsolatedTestGuard.requireIsolatedBuild()
+        context = instrumentation.targetContext
+        mark("before:delete-db-start")
+        context.deleteDatabase("CardTally.db")
+        mark("before:delete-db-done")
+        mark("before:open-db-start")
+        databaseHelper = DatabaseHelper(context)
+        mark("before:add-asset-start")
+        assetId = databaseHelper.addAsset(Asset(name = "Flow fixture wallet", amount = 1_000.0))
+        mark("before:add-asset-done")
+        mark("before:categories-start")
+        val category = databaseHelper.getLeafCategoriesByType(0).first()
+        categoryName = category.name
+        categoryId = category.id
+        mark("before:done")
+    }
+
+    @After
+    fun tearDown() {
+        mark("after:start")
+        if (::databaseHelper.isInitialized) {
+            mark("after:close-db-start")
+            databaseHelper.close()
+            mark("after:close-db-done")
+        }
+        if (::context.isInitialized) {
+            mark("after:delete-db-start")
+            context.deleteDatabase("CardTally.db")
+            mark("after:delete-db-done")
+        }
+        mark("after:done")
+    }
+
+    @Test
+    fun multiPageRefreshRestoresLoadedRangeAndScrollAfterEditAndDelete() {
+        mark("setup-records:start")
+        val recordIds = addRecords(19)
+        mark("setup-records:done")
+        mark("launch:start")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            mark("launch:done")
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            mark("load-initial-pages:start")
+            onActivity(scenario, "load-initial-pages") { activity ->
+                val fragment = currentAssetFragment(activity)
+                val adapter = currentAdapter(activity)
+                assertEquals("initial load must use the injected page limit",
+                    TEST_PAGE_LIMIT, adapter.rowEntryKeys().filterNotNull().size)
+                assertEquals(1, fragment.loadedPageCountForTest)
+                assertTrue(fragment.loadNextPageForTest())
+                assertTrue(fragment.loadNextPageForTest())
+                assertEquals(3, fragment.loadedPageCountForTest)
+            }
+            mark("load-initial-pages:done")
+            waitIdle("idle-after-load-pages")
+            mark("scroll-list:start")
+            onActivity(scenario, "scroll-list") { activity ->
+                assertEquals(3 * TEST_PAGE_LIMIT, currentAdapter(activity).rowEntryKeys().filterNotNull().size)
+                val recycler = currentRecycler(activity)
+                (recycler.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(10, -7)
+            }
+            mark("scroll-list:done")
+            waitIdle("idle-after-scroll")
+
+            var anchor: CapturedAnchor? = null
+            var deletedId = 0L
+            var editedId = 0L
+            mark("capture-anchor-and-open-detail:start")
+            onActivity(scenario, "capture-anchor-and-open-detail") { activity ->
+                mark("capture-anchor:start")
+                val captured = captureAnchor(activity)
+                anchor = captured
+                val loadedBillIds = currentAdapter(activity).rowEntryKeys().filterNotNull()
+                    .filter { it.startsWith("bill:") }
+                    .map { it.removePrefix("bill:").toLong() }
+                deletedId = loadedBillIds.first { "bill:$it" != captured.key }
+                editedId = loadedBillIds.last { it != deletedId && "bill:$it" != captured.key }
+                mark("detail-commit:start")
+                activity.supportFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, RecordDetailFragment.newInstance(deletedId))
+                    .addToBackStack(null)
+                    .commit()
+                mark("detail-commit:queued")
+            }
+            mark("capture-anchor-and-open-detail:done")
+            waitIdle("idle-after-open-detail")
+            mark("update-delete-and-pop:start")
+            onActivity(scenario, "update-delete-and-pop") { activity ->
+                mark("db-delete:start")
+                databaseHelper.deleteRecord(deletedId)
+                mark("db-delete:done")
+                val edited = requireNotNull(databaseHelper.getRecordById(editedId))
+                mark("db-update:start")
+                assertEquals(1, databaseHelper.updateRecord(edited.copy(amount = 123.45)))
+                mark("db-update:done")
+                mark("pop-back-stack:start")
+                activity.supportFragmentManager.popBackStack()
+                mark("pop-back-stack:queued")
+            }
+            mark("update-delete-and-pop:done")
+            waitIdle("idle-after-refresh")
+            mark("assert-restored-range:start")
+            onActivity(scenario, "assert-restored-range") { activity ->
+                val captured = requireNotNull(anchor)
+                val fragment = currentAssetFragment(activity)
+                assertEquals("restore must reload the original page count", 3, fragment.loadedPageCountForTest)
+                val recycler = currentRecycler(activity)
+                val adapter = currentAdapter(activity)
+                val keys = adapter.rowEntryKeys().filterNotNull()
+                assertEquals(expectedKeysByPaging(3), keys)
+                assertEquals("refresh must not duplicate rows", keys.size, keys.toSet().size)
+                assertFalse(keys.contains("bill:$deletedId"))
+                assertTrue(keys.contains("bill:$editedId"))
+                assertTrue(keys.contains(captured.key))
+
+                val editedRow = adapter.rowEntryKeys().indexOf("bill:$editedId")
+                val holder = adapter.onCreateViewHolder(recycler, adapter.getItemViewType(editedRow))
+                adapter.onBindViewHolder(holder, editedRow)
+                assertEquals("-¥123.45",
+                    holder.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
+
+                val manager = recycler.layoutManager as LinearLayoutManager
+                val target = adapter.rowEntryKeys().indexOf(captured.key)
+                assertTrue(manager.findViewByPosition(target) != null)
+                assertTrue(manager.findFirstVisibleItemPosition() <= target)
+                assertTrue(manager.findLastVisibleItemPosition() >= target)
+            }
+            mark("assert-restored-range:done")
+            mark("scenario:closing")
+        }
+        mark("scenario:closed")
+        mark("finished")
+    }
+
+    @Test
+    fun deletedAnchorFallsBackToNearbyRowAndRefreshHasNoDuplicates() {
+        mark("setup-records:start")
+        val recordIds = addRecords(12)
+        mark("setup-records:done")
+        mark("launch:start")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            mark("launch:done")
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            mark("load-pages-and-scroll:start")
+            onActivity(scenario, "load-pages-and-scroll") { activity ->
+                val fragment = currentAssetFragment(activity)
+                assertTrue(fragment.loadNextPageForTest())
+                assertTrue(fragment.loadNextPageForTest())
+                assertEquals(3, fragment.loadedPageCountForTest)
+                scrollToBillRow(activity, minRow = 8)
+            }
+            mark("load-pages-and-scroll:done")
+            waitIdle("idle-after-scroll")
+
+            var anchor: CapturedAnchor? = null
+            var deletedId = 0L
+            mark("capture-anchor-and-open-detail:start")
+            onActivity(scenario, "capture-anchor-and-open-detail") { activity ->
+                mark("capture-anchor:start")
+                val captured = captureAnchor(activity)
+                anchor = captured
+                assertTrue("fixture anchor must be a bill", captured.key.startsWith("bill:"))
+                deletedId = captured.key.removePrefix("bill:").toLong()
+                assertTrue(recordIds.contains(deletedId))
+                mark("detail-commit:start")
+                activity.supportFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, RecordDetailFragment.newInstance(deletedId))
+                    .addToBackStack(null)
+                    .commit()
+                mark("detail-commit:queued")
+            }
+            mark("capture-anchor-and-open-detail:done")
+            waitIdle("idle-after-open-detail")
+            mark("delete-and-pop:start")
+            onActivity(scenario, "delete-and-pop") { activity ->
+                mark("db-delete:start")
+                databaseHelper.deleteRecord(deletedId)
+                mark("db-delete:done")
+                mark("pop-back-stack:start")
+                activity.supportFragmentManager.popBackStack()
+                mark("pop-back-stack:queued")
+            }
+            mark("delete-and-pop:done")
+            waitIdle("idle-after-refresh")
+            mark("assert-fallback-row:start")
+            onActivity(scenario, "assert-fallback-row") { activity ->
+                val captured = requireNotNull(anchor)
+                val fragment = currentAssetFragment(activity)
+                assertEquals(3, fragment.loadedPageCountForTest)
+                val recycler = currentRecycler(activity)
+                val adapter = currentAdapter(activity)
+                val keys = adapter.rowEntryKeys().filterNotNull()
+                assertEquals(expectedKeysByPaging(3), keys)
+                assertEquals(keys.size, keys.toSet().size)
+                assertFalse(keys.contains(captured.key))
+
+                val manager = recycler.layoutManager as LinearLayoutManager
+                val fallbackRow = captured.row.coerceIn(0, adapter.itemCount - 1)
+                assertNotNull("fallback row must still be rendered",
+                    manager.findViewByPosition(fallbackRow))
+                assertTrue(manager.findFirstVisibleItemPosition() <= fallbackRow)
+                assertTrue(manager.findLastVisibleItemPosition() >= fallbackRow)
+            }
+            mark("assert-fallback-row:done")
+            mark("scenario:closing")
+        }
+        mark("scenario:closed")
+        mark("finished")
+    }
+
+    @Test
+    fun editedAnchorMovedOutOfRestoredRangeFallsBackAndRemainsReachableOnce() {
+        mark("setup-records:start")
+        addRecords(25)
+        mark("setup-records:done")
+        mark("launch:start")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            mark("launch:done")
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            mark("load-pages-and-scroll:start")
+            onActivity(scenario, "load-pages-and-scroll") { activity ->
+                val fragment = currentAssetFragment(activity)
+                assertTrue(fragment.loadNextPageForTest())
+                assertEquals(2, fragment.loadedPageCountForTest)
+                scrollToBillRow(activity, minRow = 6)
+            }
+            mark("load-pages-and-scroll:done")
+            waitIdle("idle-after-scroll")
+
+            var anchor: CapturedAnchor? = null
+            var movedId = 0L
+            mark("capture-anchor-and-open-detail:start")
+            onActivity(scenario, "capture-anchor-and-open-detail") { activity ->
+                mark("capture-anchor:start")
+                val captured = captureAnchor(activity)
+                anchor = captured
+                assertTrue(captured.key.startsWith("bill:"))
+                movedId = captured.key.removePrefix("bill:").toLong()
+                mark("detail-commit:start")
+                activity.supportFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, RecordDetailFragment.newInstance(movedId))
+                    .addToBackStack(null)
+                    .commit()
+                mark("detail-commit:queued")
+            }
+            mark("capture-anchor-and-open-detail:done")
+            waitIdle("idle-after-open-detail")
+            mark("move-anchor-and-pop:start")
+            onActivity(scenario, "move-anchor-and-pop") { activity ->
+                mark("db-get-record:start")
+                val record = requireNotNull(databaseHelper.getRecordById(movedId))
+                mark("db-get-record:done")
+                mark("db-update-anchor:start")
+                assertEquals(1, databaseHelper.updateRecord(record.copy(date = "2020-01-01")))
+                mark("db-update-anchor:done")
+                mark("pop-back-stack:start")
+                activity.supportFragmentManager.popBackStack()
+                mark("pop-back-stack:queued")
+            }
+            mark("move-anchor-and-pop:done")
+            waitIdle("idle-after-refresh")
+            mark("assert-restored-pages-and-load-rest:start")
+            onActivity(scenario, "assert-restored-pages-and-load-rest") { activity ->
+                val captured = requireNotNull(anchor)
+                val fragment = currentAssetFragment(activity)
+                assertEquals(2, fragment.loadedPageCountForTest)
+                val recycler = currentRecycler(activity)
+                val adapter = currentAdapter(activity)
+                val keys = adapter.rowEntryKeys().filterNotNull()
+                assertEquals(2 * TEST_PAGE_LIMIT, keys.size)
+                assertEquals(expectedKeysByPaging(2), keys)
+                assertFalse("moved anchor is outside the restored page range", keys.contains(captured.key))
+                assertEquals(keys.size, keys.toSet().size)
+                val manager = recycler.layoutManager as LinearLayoutManager
+                val fallbackRow = captured.row.coerceIn(0, adapter.itemCount - 1)
+                assertNotNull(manager.findViewByPosition(fallbackRow))
+
+                mark("pages-load-rest:start")
+                var loadedExtraPages = 0
+                while (fragment.loadNextPageForTest()) {
+                    loadedExtraPages++
+                    assertTrue("pagination must make strict progress", loadedExtraPages <= 20)
+                }
+                mark("pages-load-rest:done")
+            }
+            mark("assert-restored-pages-and-load-rest:done")
+            waitIdle("idle-after-load-rest")
+            mark("assert-all-pages:start")
+            onActivity(scenario, "assert-all-pages") { activity ->
+                val captured = requireNotNull(anchor)
+                val adapter = currentAdapter(activity)
+                val keys = adapter.rowEntryKeys().filterNotNull()
+                assertEquals("all pages eventually contain the moved bill exactly once",
+                    26, keys.size)
+                assertEquals(keys.size, keys.toSet().size)
+                assertEquals(1, keys.count { it == captured.key })
+            }
+            mark("assert-all-pages:done")
+            mark("scenario:closing")
+        }
+        mark("scenario:closed")
+        mark("finished")
+    }
+
+    private fun mark(stage: String) = TestLifecycleDiagnostics.stage(stage)
+
+    private fun onActivity(
+        scenario: ActivityScenario<MainActivity>,
+        stage: String,
+        block: (MainActivity) -> Unit
+    ) {
+        mark("$stage:posted")
+        scenario.onActivity { activity ->
+            mark("$stage:main-start")
+            block(activity)
+            mark("$stage:main-done")
+        }
+        mark("$stage:returned")
+    }
+
+    private fun addRecords(count: Int): List<Long> =
+        (0 until count).map { index ->
+            databaseHelper.addRecord(Record(
+                date = String.format(Locale.US, "2026-08-%02d", index + 1),
+                amount = 1.0 + index,
+                type = 0,
+                category = categoryName,
+                categoryId = categoryId,
+                assetId = assetId,
+                assetSource = "Flow fixture wallet"
+            ))
+        }
+
+    private fun waitIdle(stage: String) {
+        mark("$stage:start")
+        instrumentation.waitForIdleSync()
+        mark("$stage:done")
+    }
+
+    private fun openAssetRecords(scenario: ActivityScenario<MainActivity>, pageLimit: Int) {
+        waitIdle("idle-before-open-fragment")
+        onActivity(scenario, "open-fragment") { activity ->
+            val fm = activity.supportFragmentManager
+            mark("fragment-ledger-commit-now:start")
+            fm.beginTransaction().replace(R.id.fragment_container, LedgerFragment()).commitNow()
+            mark("fragment-ledger-commit-now:done")
+            val fragment = AssetRecordsFragment.newInstance(
+                "Flow fixture wallet", 1_000.0, 0, assetId
+            )
+            fragment.setHistoryPageLimitForTest(pageLimit)
+            mark("fragment-asset-commit:start")
+            fm.beginTransaction().replace(R.id.fragment_container, fragment)
+                .addToBackStack(null).commit()
+            mark("fragment-asset-commit:queued")
+        }
+        waitIdle("idle-after-open-fragment")
+    }
+
+    private fun scrollToBillRow(activity: MainActivity, minRow: Int) {
+        val recycler = currentRecycler(activity)
+        val adapter = currentAdapter(activity)
+        val row = (minRow until adapter.itemCount).firstOrNull {
+            adapter.entryKeyAtRow(it)?.startsWith("bill:") == true
+        } ?: error("No bill row at or after $minRow")
+        (recycler.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(row, 0)
+    }
+
+    private data class CapturedAnchor(val key: String, val row: Int, val offset: Int)
+
+    private fun captureAnchor(activity: MainActivity): CapturedAnchor {
+        val recycler = currentRecycler(activity)
+        val adapter = currentAdapter(activity)
+        val manager = recycler.layoutManager as LinearLayoutManager
+        val first = manager.findFirstVisibleItemPosition()
+        var row = first.coerceAtLeast(0)
+        while (row < adapter.itemCount && adapter.entryKeyAtRow(row) == null) row++
+        val key = requireNotNull(adapter.entryKeyAtRow(row))
+        val offset = manager.findViewByPosition(row)?.let { it.top - recycler.paddingTop } ?: 0
+        return CapturedAnchor(key, row, offset)
+    }
+
+    private fun expectedKeysByPaging(maxPages: Int): List<String> {
+        val keys = mutableListOf<String>()
+        var cursor: DatabaseHelper.AssetHistoryCursor? = null
+        for (pageIndex in 0 until maxPages) {
+            val page = databaseHelper.getAssetHistoryPage(
+                assetId, "Flow fixture wallet", cursor, limit = TEST_PAGE_LIMIT
+            )
+            keys += page.entries.map { AssetHistoryRefresh.entryKey(it) }
+            cursor = page.nextCursor
+            if (cursor == null) return keys
+        }
+        return keys
+    }
+
+    private fun currentAssetFragment(activity: MainActivity): AssetRecordsFragment =
+        activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as AssetRecordsFragment
+
+    private fun currentRecycler(activity: MainActivity): RecyclerView =
+        currentAssetFragment(activity).requireView().findViewById(R.id.recycler_records)
+
+    private fun currentAdapter(activity: MainActivity): AssetHistoryAdapter =
+        currentRecycler(activity).adapter as AssetHistoryAdapter
+
+    private companion object {
+        const val TEST_PAGE_LIMIT = 4
+    }
+}

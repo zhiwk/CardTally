@@ -1,0 +1,3 @@
+<resources>
+    <string name="backup_record_balance_conflict">Backup balances are inconsistent with records kept on this device. The merge was stopped. Review the records and account balances, then preview the backup again.</string>
+</resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="backup_preview_changed">备份内容或冲突余额已变化，未执行合并。请重新预检并确认。</string>
+    <string name="legacy_merge_title">合并旧版 JSON 备份？</string>
+    <string name="legacy_merge_details">旧版备份不含照片文件，无法恢复照片，也无法预览新增条目数量。确认后将按旧版规则合并到本机，备份中的同名设置可能覆盖本机设置。</string>
+    <string name="local_backup_unreadable">无法读取或识别该备份。请选择卡片记账导出的加密备份、ZIP 或旧版 JSON 文件。</string>
+    <string name="backup_merge_estimate">预计新增：账本 %1$d，分类 %2$d，资产 %3$d，记录 %4$d，重复记账 %5$d，会话 %6$d，消息 %7$d\n跳过已有条目：%8$d\n其中有非余额差异：%9$d（这些字段保留本机值）\n已有数据时，同名设置保留本机值；备份中的删除不会同步。</string>
+    <string name="cloud_merge_confirmation">确认将云备份与本机数据合并？不会替换整个数据库。</string>
+    <plurals name="backup_overwrite_notice">
+        <item quantity="other">将用备份余额覆盖 %1$d 个冲突资产的本机余额。</item>
+    </plurals>
+</resources>

@@ -4,6 +4,7 @@ import android.view.ContextThemeWrapper
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.adapter.AssetHistoryAdapter
@@ -51,17 +52,91 @@ class AssetHistoryAdapterTest {
             var opened = 0L
             val adapter = AssetHistoryAdapter(listener { opened = it.id })
             adapter.submit(listOf(balance(AssetBalanceEvent.ADJUSTMENT, 50_000, 60_000),
-                AssetHistoryEntry.Bill(Record(id = 42, date = "2026-11-01", category = "餐饮", amount = 20.0,
+                AssetHistoryEntry.Bill(Record(id = 42, date = "2026-11-01", category = "餐饮", type = 0, amount = 20.0,
                     ledgerName = "Fixture ledger"))), emptyMap(), emptyMap(), emptyMap())
             val header = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
             adapter.onBindViewHolder(header, 0)
-            assertEquals(context.getString(R.string.ledger_day_income_expense, 0.0, 20.0),
+            assertEquals(context.getString(R.string.ledger_day_income_expense, 20.0, 0.0),
                 header.itemView.findViewById<TextView>(R.id.text_date_total).text)
             val bill = adapter.onCreateViewHolder(parent, adapter.getItemViewType(2))
             adapter.onBindViewHolder(bill, 2)
             assertEquals("Fixture ledger", bill.itemView.findViewById<TextView>(R.id.text_ledger).text)
             bill.itemView.findViewById<View>(R.id.card_content).performClick()
             assertEquals(42L, opened)
+        }
+    }
+
+    @Test fun transferRowsShowActualAssetChangeWithFeeCompositionAndNeutralUnknownFallback() {
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_CardTally_Light)
+            val parent = FrameLayout(context)
+            val adapter = AssetHistoryAdapter(listener { })
+            val record = Record(id = 71, date = "2026-11-01", type = 2, amount = 20.0, fee = 2.0,
+                assetId = 11, destinationAssetId = 22,
+                assetSource = "旧转出", destinationAssetSource = "旧转入",
+                ledgerName = "Fixture ledger")
+            val names = mapOf(11L to "转出账户", 22L to "转入账户")
+            val bill = AssetHistoryEntry.Bill(record)
+            val row = adapter.onCreateViewHolder(parent, 1)
+            val neutral = ContextCompat.getColor(context, R.color.onSurface_light)
+
+            adapter.submit(listOf(bill), emptyMap(), emptyMap(), names, currentAssetId = 11L)
+            adapter.onBindViewHolder(row, 1)
+            assertEquals("转出账户 → 转入账户",
+                row.itemView.findViewById<TextView>(R.id.text_category).text.toString())
+            assertEquals("-¥22.00", row.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
+            assertEquals(neutral, row.itemView.findViewById<TextView>(R.id.text_amount).currentTextColor)
+            assertEquals(
+                context.getString(R.string.asset_flow_transfer_out_breakdown, "¥20.00", "¥2.00"),
+                row.itemView.findViewById<TextView>(R.id.text_fee).text.toString()
+            )
+            assertEquals(View.VISIBLE, row.itemView.findViewById<View>(R.id.text_fee).visibility)
+            assertEquals("Fixture ledger", row.itemView.findViewById<TextView>(R.id.text_ledger).text.toString())
+
+            adapter.submit(listOf(bill), emptyMap(), emptyMap(), names, currentAssetId = 22L)
+            adapter.onBindViewHolder(row, 1)
+            assertEquals("+¥20.00", row.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
+            assertEquals(neutral, row.itemView.findViewById<TextView>(R.id.text_amount).currentTextColor)
+            assertEquals(
+                context.getString(R.string.asset_flow_transfer_in_fee_note, "¥2.00"),
+                row.itemView.findViewById<TextView>(R.id.text_fee).text.toString()
+            )
+            assertEquals("Fixture ledger", row.itemView.findViewById<TextView>(R.id.text_ledger).text.toString())
+
+            adapter.submit(listOf(bill), emptyMap(), emptyMap(), names, currentAssetId = 99L)
+            adapter.onBindViewHolder(row, 1)
+            assertEquals("¥20.00", row.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
+            assertEquals(
+                context.getString(R.string.record_fee_included, "¥2.00"),
+                row.itemView.findViewById<TextView>(R.id.text_fee).text.toString()
+            )
+            assertEquals("Fixture ledger", row.itemView.findViewById<TextView>(R.id.text_ledger).text.toString())
+
+            adapter.submit(listOf(bill), emptyMap(), emptyMap(), names, currentAssetId = null)
+            adapter.onBindViewHolder(row, 1)
+            assertEquals("¥20.00", row.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
+        }
+    }
+
+    @Test fun expenseAndIncomeRowsKeepSignedChangeAndLedgerPathForCurrentAsset() {
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_CardTally_Light)
+            val parent = FrameLayout(context)
+            val adapter = AssetHistoryAdapter(listener { })
+            val expense = AssetHistoryEntry.Bill(Record(id = 81, date = "2026-11-01", type = 0,
+                amount = 12.3, assetId = 11, assetSource = "Wallet", ledgerName = "Ledger A"))
+            val income = AssetHistoryEntry.Bill(Record(id = 82, date = "2026-11-01", type = 1,
+                amount = 8.0, assetId = 11, assetSource = "Wallet", ledgerName = "Ledger B"))
+            adapter.submit(listOf(expense, income), emptyMap(), emptyMap(),
+                mapOf(11L to "Wallet"), currentAssetId = 11L)
+            val row = adapter.onCreateViewHolder(parent, 1)
+            adapter.onBindViewHolder(row, 1)
+            assertEquals("-¥12.30", row.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
+            assertEquals("Ledger A", row.itemView.findViewById<TextView>(R.id.text_ledger).text.toString())
+
+            adapter.onBindViewHolder(row, 2)
+            assertEquals("+¥8.00", row.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
+            assertEquals("Ledger B", row.itemView.findViewById<TextView>(R.id.text_ledger).text.toString())
         }
     }
 

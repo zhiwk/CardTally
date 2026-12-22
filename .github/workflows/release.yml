@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: '版本名称，例如 0.0.4'
+        description: '正式版本名称（X.Y.Z），须严格大于上一已发布正式版'
         required: true
-        default: '0.0.4'
         type: string
       version_code:
-        description: '递增版本号，须大于已发布版本，例如 4'
+        description: '严格递增的整数版本码，须大于上一已发布正式版；不能由版本名称推断'
         required: true
-        default: '4'
         type: string
 
 permissions:
@@ -55,30 +53,135 @@ jobs:
           validate-wrappers: true
 
       - name: Validate version and prepare cloud build
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, re
+          import json, os, re, subprocess
           from pathlib import Path
+
+          # Future releases store their explicit versionCode in this release-body
+          # marker. v0.0.9 predates the marker and is the only legacy baseline.
+          MARKER = re.compile(r'<!--\s*cardtally-release-metadata:\s*(\{.*?\})\s*-->', re.S)
+          LEGACY_VERSION_CODES = {'v0.0.9': 9}
+
           name = os.environ['VERSION_NAME']
-          code = os.environ['VERSION_CODE']
+          code_text = os.environ['VERSION_CODE']
           if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', name):
               raise SystemExit('Version name must use X.Y.Z, for example 0.0.1')
-          if not re.fullmatch(r'[1-9][0-9]*', code) or not 1 <= int(code) <= 2100000000:
+          if not re.fullmatch(r'[1-9][0-9]*', code_text) or not 1 <= int(code_text) <= 2100000000:
               raise SystemExit('Version code must be an integer between 1 and 2100000000')
+          code = int(code_text)
+          version = tuple(int(part) for part in name.split('.'))
+          repo = os.environ['GITHUB_REPOSITORY']
+          sha = os.environ['GITHUB_SHA']
+
+          def gh_api(path):
+              proc = subprocess.run(['gh', 'api', path], env=os.environ, text=True, capture_output=True)
+              if proc.returncode != 0:
+                  detail = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else 'unknown error'
+                  raise SystemExit('Unable to read GitHub releases metadata: ' + detail)
+              return json.loads(proc.stdout)
+
+          releases = []
+          page = 1
+          while True:
+              batch = gh_api(f'repos/{repo}/releases?per_page=100&page={page}')
+              if not isinstance(batch, list):
+                  raise SystemExit('GitHub releases metadata has unexpected format')
+              releases.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+              if page > 20:
+                  raise SystemExit('Too many releases to validate safely')
+
+          official = [r for r in releases if not r.get('draft') and not r.get('prerelease')]
+          if not official:
+              raise SystemExit('No published official release found; cannot verify previous version')
+
+          def release_version(release):
+              match = re.fullmatch(r'v([0-9]+\.[0-9]+\.[0-9]+)', release.get('tag_name', ''))
+              return None if match is None else tuple(int(part) for part in match.group(1).split('.'))
+
+          parsed_official = [(release_version(r), r) for r in official]
+          if any(version_tuple is None for version_tuple, _ in parsed_official):
+              raise SystemExit('Published official release has an invalid tag; refusing release')
+          prev_version, prev_release = max(parsed_official, key=lambda item: item[0])
+          prev_tag = prev_release['tag_name']
+          markers = MARKER.findall(prev_release.get('body') or '')
+          if len(markers) > 1:
+              raise SystemExit(f'Published release {prev_tag} has duplicate version metadata')
+          if markers:
+              try:
+                  metadata = json.loads(markers[0])
+              except json.JSONDecodeError:
+                  raise SystemExit(f'Published release {prev_tag} has invalid version metadata')
+              if not isinstance(metadata, dict) or set(metadata) != {'versionName', 'versionCode'}:
+                  raise SystemExit(f'Published release {prev_tag} has invalid version metadata fields')
+              if not isinstance(metadata['versionName'], str) or not re.fullmatch(
+                  r'[0-9]+\.[0-9]+\.[0-9]+', metadata['versionName']
+              ):
+                  raise SystemExit(f'Published release {prev_tag} has invalid versionName metadata')
+              if metadata['versionName'] != prev_tag[1:]:
+                  raise SystemExit(f'Published release {prev_tag} metadata versionName does not match tag')
+              if type(metadata['versionCode']) is not int or not 1 <= metadata['versionCode'] <= 2100000000:
+                  raise SystemExit(f'Published release {prev_tag} has invalid versionCode metadata')
+              prev_code = metadata['versionCode']
+          elif prev_tag in LEGACY_VERSION_CODES:
+              prev_code = LEGACY_VERSION_CODES[prev_tag]
+          else:
+              raise SystemExit(
+                  f'Published release {prev_tag} has no explicit versionCode metadata; '
+                  'historical metadata is unavailable, refusing to infer it from the version name'
+              )
+          if version <= prev_version:
+              raise SystemExit(f'Version name {name} must be greater than latest published {prev_tag[1:]}')
+          if code <= prev_code:
+              raise SystemExit(f'Version code {code} must be greater than latest published {prev_code}')
+
+          tag = 'v' + name
+          existing = [r for r in releases if r.get('tag_name') == tag]
+          if len(existing) > 1:
+              raise SystemExit(f'Multiple releases already use {tag}')
+          if existing:
+              release = existing[0]
+              if not release.get('draft'):
+                  raise SystemExit(f'{tag} already has a published release')
+              if release.get('target_commitish') != sha:
+                  raise SystemExit(f'Existing draft release {tag} targets a different commit')
+              existing_markers = MARKER.findall(release.get('body') or '')
+              if len(existing_markers) > 1:
+                  raise SystemExit(f'Existing draft release {tag} has duplicate version metadata')
+              if existing_markers:
+                  try:
+                      existing_metadata = json.loads(existing_markers[0])
+                  except json.JSONDecodeError:
+                      raise SystemExit(f'Existing draft release {tag} has invalid version metadata')
+                  if not isinstance(existing_metadata, dict) or set(existing_metadata) != {'versionName', 'versionCode'}:
+                      raise SystemExit(f'Existing draft release {tag} has invalid version metadata fields')
+                  if type(existing_metadata['versionCode']) is not int or existing_metadata != {
+                      'versionName': name, 'versionCode': code
+                  }:
+                      raise SystemExit(f'Existing draft release {tag} has different version metadata')
+
+          tag_ref = subprocess.run(
+              ['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'],
+              text=True, capture_output=True
+          )
+          if tag_ref.returncode == 0 and tag_ref.stdout.strip() != sha:
+              raise SystemExit(f'Tag {tag} already points to a different commit')
+
           path = Path('app/build.gradle')
           text = path.read_text()
-          text, codes = re.subn(r'(?m)^(\s*versionCode\s*=\s*)[0-9]+\s*$', lambda m: m[1] + code, text)
+          text, codes = re.subn(r'(?m)^(\s*versionCode\s*=\s*)[0-9]+\s*$', lambda m: m[1] + code_text, text)
           text, names = re.subn(r'(?m)^(\s*versionName\s*=\s*)"[^"]*"\s*$', lambda m: m[1] + '"' + name + '"', text)
           if codes != 1 or names != 1:
               raise SystemExit('Gradle version configuration changed; update the workflow')
           path.write_text(text)
           Path('local.properties').write_text('sdk.dir=' + os.environ['ANDROID_HOME'] + '\n')
           PY
-          tag="v$VERSION_NAME"
-          if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
-            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
-          fi
 
       - name: Install Android SDK 34
         run: |
@@ -137,9 +240,104 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "v$VERSION_NAME" dist/*.apk dist/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "卡片记账 $VERSION_NAME" --draft --generate-notes
+          python3 - <<'PY'
+          import json, os, re, subprocess, time
+          from pathlib import Path
+
+          MARKER = re.compile(r'<!--\s*cardtally-release-metadata:\s*(\{.*?\})\s*-->', re.S)
+          name = os.environ['VERSION_NAME']
+          code_text = os.environ['VERSION_CODE']
+          if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', name) or not re.fullmatch(r'[1-9][0-9]*', code_text):
+              raise SystemExit('Release version inputs are invalid')
+          code = int(code_text)
+          repo = os.environ['GITHUB_REPOSITORY']
+          sha = os.environ['GITHUB_SHA']
+          tag = 'v' + name
+
+          def run(args, *, input_text=None):
+              proc = subprocess.run(args, env=os.environ, text=True, capture_output=True, input=input_text)
+              if proc.returncode != 0:
+                  detail = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else 'unknown error'
+                  raise SystemExit(f'Command failed: {args[0]}: {detail}')
+              return proc.stdout
+
+          def gh_api(path, method=None, payload=None):
+              args = ['gh', 'api']
+              if method:
+                  args += ['--method', method]
+              if payload is not None:
+                  args += ['--input', '-']
+              args.append(path)
+              out = run(args, input_text=json.dumps(payload) if payload is not None else None)
+              return json.loads(out) if out.strip() else None
+
+          def releases_for_tag():
+              releases = []
+              page = 1
+              while True:
+                  batch = gh_api(f'repos/{repo}/releases?per_page=100&page={page}')
+                  if not isinstance(batch, list):
+                      raise SystemExit('GitHub releases metadata has unexpected format')
+                  releases.extend(r for r in batch if r.get('tag_name') == tag)
+                  if len(batch) < 100:
+                      break
+                  page += 1
+                  if page > 20:
+                      raise SystemExit('Too many releases to inspect safely')
+              return releases
+
+          apk = Path('dist') / f'cardtally-{name}.apk'
+          sums = Path('dist') / 'SHA256SUMS.txt'
+          if not apk.is_file() or not sums.is_file():
+              raise SystemExit('Prepared release assets are missing')
+
+          existing = releases_for_tag()
+          if len(existing) > 1:
+              raise SystemExit(f'Multiple releases already use {tag}')
+          if existing:
+              release = existing[0]
+              if not release.get('draft'):
+                  raise SystemExit(f'{tag} already has a published release')
+              if release.get('target_commitish') != sha:
+                  raise SystemExit(f'Existing draft release {tag} targets a different commit')
+              run(['gh', 'release', 'upload', tag, str(apk), str(sums), '--clobber', '--repo', repo])
+          else:
+              run([
+                  'gh', 'release', 'create', tag, str(apk), str(sums),
+                  '--repo', repo, '--target', sha,
+                  '--title', f'卡片记账 {name}', '--draft', '--generate-notes'
+              ])
+              for attempt in range(5):
+                  created = releases_for_tag()
+                  if len(created) == 1:
+                      release = created[0]
+                      break
+                  if len(created) > 1:
+                      raise SystemExit(f'Multiple releases already use {tag}')
+                  if attempt == 4:
+                      raise SystemExit(f'Draft release {tag} could not be read after creation')
+                  time.sleep(1)
+
+          body = release.get('body') or ''
+          markers = MARKER.findall(body)
+          expected_metadata = {'versionName': name, 'versionCode': code}
+          if len(markers) > 1:
+              raise SystemExit(f'Release {tag} has duplicate version metadata')
+          if markers:
+              try:
+                  metadata = json.loads(markers[0])
+              except json.JSONDecodeError:
+                  raise SystemExit(f'Release {tag} has invalid version metadata')
+              if not isinstance(metadata, dict) or set(metadata) != {'versionName', 'versionCode'} or \
+                      type(metadata['versionCode']) is not int or metadata != expected_metadata:
+                  raise SystemExit(f'Release {tag} has different version metadata')
+          else:
+              marker = '<!-- cardtally-release-metadata: ' + json.dumps(
+                  expected_metadata, separators=(',', ':')
+              ) + ' -->'
+              updated_body = (body.rstrip() + '\n\n' + marker) if body.strip() else marker
+              gh_api(f'repos/{repo}/releases/{release["id"]}', method='PATCH', payload={'body': updated_body})
+          PY
 
       - name: Remove signing files
         if: always()

@@ -28,6 +28,8 @@ import com.example.cardtally.util.RecordPhotoSettingsHelper
 import com.example.cardtally.util.ScrollTopFabHelper
 import com.example.cardtally.util.IncomeExpenseColorScheme
 import com.example.cardtally.util.BackupArchiveManager
+import com.example.cardtally.util.BackupArchiveManager.LocalBackup
+import com.example.cardtally.util.backupPreviewText
 import com.example.cardtally.util.DefaultRecordAssetPreferences
 import com.example.cardtally.util.ThemeHelper
 import java.util.concurrent.Executors
@@ -95,17 +97,32 @@ class SettingsFragment : Fragment() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        val encrypted = requireContext().contentResolver.openInputStream(uri)?.use { input ->
-            val header = ByteArray(4)
-            input.read(header) == 4 && header.contentEquals(byteArrayOf(67, 84, 66, 51))
-        } ?: false
-        if (encrypted) {
-            passwordDialog(confirm = false) { password -> previewImport(uri, password) }
-        } else {
-            val zip = requireContext().contentResolver.openInputStream(uri)?.use { input ->
-                input.read() == 'P'.code && input.read() == 'K'.code
-            } ?: false
-            if (zip) previewImport(uri, null) else runImport(uri, null)
+        val context = requireContext().applicationContext
+        val host = requireActivity()
+        val sourceView = view ?: return@registerForActivityResult
+        transferExecutor.execute {
+            val backup = runCatching {
+                context.contentResolver.openInputStream(uri)?.buffered()?.use {
+                    BackupArchiveManager(context).inspectLocal(it)
+                }
+            }.getOrNull()
+            host.runOnUiThread {
+                if (!isAdded || view !== sourceView) return@runOnUiThread
+                when (backup) {
+                    LocalBackup.Encrypted -> passwordDialog(confirm = false) { password -> previewImport(uri, password) }
+                    LocalBackup.Zip -> previewImport(uri, null)
+                    is LocalBackup.Legacy -> androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                        .setTitle(R.string.legacy_merge_title)
+                        .setMessage(R.string.legacy_merge_details)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.settings_backup_merge_confirm) { _, _ ->
+                            if (view === sourceView) runImport(uri, null, legacy = backup)
+                        }.show()
+                    null -> androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                        .setMessage(R.string.local_backup_unreadable)
+                        .setPositiveButton(android.R.string.ok, null).show()
+                }
+            }
         }
     }
 
@@ -121,7 +138,11 @@ class SettingsFragment : Fragment() {
                 } ?: error("Unable to open import file")
             }
             AppDiagnostics.event(DiagnosticEvent.LOCAL_PREVIEW,
-                if (preview.isSuccess) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED,
+                when {
+                    preview.isSuccess -> DiagnosticOutcome.SUCCEEDED
+                    preview.exceptionOrNull() is BackupArchiveManager.RecordBalanceConflictException -> DiagnosticOutcome.REJECTED
+                    else -> DiagnosticOutcome.FAILED
+                },
                 error = preview.exceptionOrNull())
             hostActivity?.runOnUiThread {
                 if (!isAdded) {
@@ -130,20 +151,13 @@ class SettingsFragment : Fragment() {
                 }
                 preview.fold(
                     onSuccess = { result ->
-                        val details = getString(R.string.settings_backup_preview,
-                            result.ledgers, result.categories, result.assets, result.records,
-                            result.recurring, result.sessions, result.messages,
-                            result.skipped, result.different) + "\n" +
-                            getString(R.string.settings_backup_balance_events, result.balanceEvents) +
-                            if (result.balanceConflicts > 0) "\n" +
-                                getString(R.string.settings_backup_balance_overwrite_count, result.balanceConflicts)
-                            else ""
+                        val details = requireContext().backupPreviewText(result)
                         androidx.appcompat.app.AlertDialog.Builder(requireContext())
                             .setTitle(R.string.settings_backup_preview_title)
                             .setMessage(details)
                             .setNegativeButton(android.R.string.cancel) { _, _ -> password?.fill('\u0000') }
                             .setPositiveButton(R.string.settings_backup_merge_confirm) { _, _ ->
-                                runImport(uri, password, useBackupBalances)
+                                runImport(uri, password, approval = result.approval)
                             }
                             .setOnCancelListener { password?.fill('\u0000') }
                             .show()
@@ -165,6 +179,7 @@ class SettingsFragment : Fragment() {
                             password?.fill('\u0000')
                             val message = when (error) {
                                 is BackupArchiveManager.AssetBalanceConflictException -> R.string.settings_backup_asset_conflict
+                                is BackupArchiveManager.RecordBalanceConflictException -> R.string.backup_record_balance_conflict
                                 is BackupArchiveManager.BackupIntegrityException -> R.string.settings_backup_integrity_failed
                                 else -> R.string.settings_import_failed
                             }
@@ -177,20 +192,29 @@ class SettingsFragment : Fragment() {
         }
     }
 
-    private fun runImport(uri: Uri, password: CharArray?, useBackupBalances: Boolean = false) {
+    private fun runImport(uri: Uri, password: CharArray?, approval: BackupArchiveManager.PreviewApproval? = null,
+                          legacy: LocalBackup.Legacy? = null) {
         val context = requireContext().applicationContext
         val hostActivity = activity
         transferExecutor.execute {
             AppDiagnostics.event(DiagnosticEvent.LOCAL_RESTORE, DiagnosticOutcome.STARTED)
             val result = runCatching {
-                context.contentResolver.openInputStream(uri)?.use {
-                    BackupArchiveManager(context).importFrom(it, password,
-                        useBackupBalances = useBackupBalances)
-                }
-                    ?: error("Unable to open import file")
+                val manager = BackupArchiveManager(context)
+                // Merge exactly the JSON the user approved. A reopened archive must still be an archive.
+                if (legacy != null) manager.mergeLegacy(legacy)
+                else context.contentResolver.openInputStream(uri)?.buffered()?.use {
+                    val expected = if (password == null) LocalBackup.Zip else LocalBackup.Encrypted
+                    if (manager.inspectLocal(it) != expected) throw BackupArchiveManager.PreviewChangedException()
+                    manager.importFrom(it, password, approval = requireNotNull(approval))
+                } ?: error("Unable to open import file")
             }
             AppDiagnostics.event(DiagnosticEvent.LOCAL_RESTORE,
-                if (result.isSuccess) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED,
+                when {
+                    result.isSuccess -> DiagnosticOutcome.SUCCEEDED
+                    result.exceptionOrNull() is BackupArchiveManager.RecordBalanceConflictException ||
+                        result.exceptionOrNull() is BackupArchiveManager.PreviewChangedException -> DiagnosticOutcome.REJECTED
+                    else -> DiagnosticOutcome.FAILED
+                },
                 error = result.exceptionOrNull())
             password?.fill('\u0000')
             hostActivity?.runOnUiThread {
@@ -207,8 +231,12 @@ class SettingsFragment : Fragment() {
                     },
                     onFailure = { error ->
                         when (error) {
+                            is BackupArchiveManager.PreviewChangedException ->
+                                getString(R.string.backup_preview_changed)
                             is BackupArchiveManager.AssetBalanceConflictException ->
                                 getString(R.string.settings_backup_asset_conflict)
+                            is BackupArchiveManager.RecordBalanceConflictException ->
+                                getString(R.string.backup_record_balance_conflict)
                             is BackupArchiveManager.BackupIntegrityException ->
                                 getString(R.string.settings_backup_integrity_failed)
                             else -> getString(R.string.settings_import_failed)

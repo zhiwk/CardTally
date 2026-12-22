@@ -6,61 +6,71 @@ import android.os.Looper
 import androidx.appcompat.app.AlertDialog
 import com.example.cardtally.R
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.model.AiChatAnalysis
+import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.network.MiniMaxChatResult
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.network.MiniMaxErrorType
 import com.example.cardtally.network.MiniMaxRequestHandle
 import com.example.cardtally.util.AiAssistantSettingsHelper
 import com.example.cardtally.util.LedgerSession
-import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.util.recordDeletionBlockedMessage
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 
 /** Enabling tools allows scoped reads/context reuse; each final write still needs native confirmation. */
-class AiRecordAssistant(
+internal class AiRecordAssistant(
     private val context: Context,
     private val config: MiniMaxConfig,
     private val ledgerId: Long,
     private val sessionId: Long,
     private val onPending: (AiRecordEngine.Plan?) -> Unit,
     private val onLocalResult: (String) -> Unit,
-    private val onComplete: (MiniMaxChatResult) -> Unit
+    private val errorText: (MiniMaxChatResult.Failure) -> String,
+    private val onComplete: (Completion) -> Unit,
+    private val transport: RecordToolTransport = OkHttpRecordToolTransport()
 ) {
+    data class Completion(val content: String, val isError: Boolean, val analysis: AiChatAnalysis? = null)
+
     private val db = DatabaseHelper(context, ledgerId)
     private val engine = AiRecordEngine(context, db)
     private val audit get() = AiRecordAuditStore(db.writableDatabase)
-    private val client = RecordToolClient()
     private val main = Handler(Looper.getMainLooper())
     private val messages = JSONArray()
     private var active = true
-    private var call: Call? = null
+    private var call: RecordToolCallHandle? = null
     private var pending: AiRecordEngine.Plan? = null
     private var operationId: String? = null
     private var dialog: AlertDialog? = null
     private var steps = 0
     private var toolCalls = 0
     private var writeCount = 0
-    private val receipts = mutableListOf<String>()
+    private var adviceRequested = false
+    private var requestedPeriods: List<AiRecordCoverage.Period> = emptyList()
+    private val receipts = mutableListOf<AiRecordEngine.Receipt>()
     private val origin = config.requestUrl.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty()
 
     fun start(content: String, history: List<AiChatMessage> = emptyList()): MiniMaxRequestHandle {
         audit.expireUnfinished()
         val handle = MiniMaxRequestHandle { cancel() }
         if (!validScope()) { cancel(); return handle }
-        messages.put(RecordToolProtocol.systemMessage(SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())))
+        val today = db.getCurrentDate()
+        adviceRequested = AiRecordAdvice.matches(content)
+        requestedPeriods = if (adviceRequested) AiRecordCoverage.requestedPeriods(content, today) else emptyList()
+        messages.put(RecordToolProtocol.systemMessage(
+            today,
+            requestedRanges = requestedPeriods.map { "${it.start} through ${it.end}" }
+        ))
         AiSessionContext.history(history, sessionId,
             (AiSessionContext.MAX_CHARACTERS - content.length).coerceAtLeast(0),
             AiSessionContext.MAX_MESSAGES - 1).forEach {
             messages.put(JSONObject().put("role", it.role.apiValue).put("content", it.content))
         }
         messages.put(JSONObject().put("role", "user").put("content", content))
+        if (adviceRequested) onLocalResult(context.getString(R.string.ai_record_analyzing))
         request()
         return handle
     }
@@ -74,21 +84,20 @@ class AiRecordAssistant(
 
     private fun request() {
         if (!validScope()) { cancel(); return }
-        if (++steps > 12) { finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_step_limit))); return }
+        if (++steps > 12) { finish(context.getString(R.string.ai_record_step_limit), isError = true); return }
         try {
-            call = client.send(config, messages, allowWrites = writeCount == 0) { result -> main.post {
+            call = transport.send(config, messages, allowWrites = writeCount == 0) { result -> main.post {
                 if (!active) return@post
                 call = null
                 if (!validScope()) { cancel(); return@post }
                 when (result) {
-                    is RecordToolClient.Result.Failure -> finish(toolFailure(result))
+                    is RecordToolClient.Result.Failure -> finish(toolFailure(result), isError = true)
                     is RecordToolClient.Result.Success -> {
                         val tools = result.reply.calls
                         if (tools.isEmpty()) {
-                            messages.put(JSONObject().put("role", "assistant").put("content", result.reply.text))
-                            finish(MiniMaxChatResult.Success(result.reply.text))
+                            finish(result.reply.text)
                         } else if (toolCalls + tools.size > 12) {
-                            finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_step_limit)))
+                            finish(context.getString(R.string.ai_record_step_limit), isError = true)
                         } else {
                             toolCalls += tools.size
                             if (tools.size == 1) propose(tools.single()) else processBatch(tools)
@@ -97,24 +106,25 @@ class AiRecordAssistant(
                 }
             } }
         } catch (_: IllegalArgumentException) {
-            finish(MiniMaxChatResult.Failure(MiniMaxErrorType.INVALID_CONFIG))
+            finish(errorText(MiniMaxChatResult.Failure(MiniMaxErrorType.INVALID_CONFIG)), isError = true)
         }
     }
 
-    private fun toolFailure(result: RecordToolClient.Result.Failure): MiniMaxChatResult {
+    private fun toolFailure(result: RecordToolClient.Result.Failure): String {
         val reasonText = result.protocolReason?.let { reason -> context.getString(when (reason) {
             RecordToolProtocol.FailureReason.EMPTY_MESSAGE -> R.string.ai_record_tool_empty
+            RecordToolProtocol.FailureReason.INCOMPLETE_REPLY -> R.string.ai_record_tool_incomplete
             RecordToolProtocol.FailureReason.TOO_MANY_CALLS -> R.string.ai_record_tool_multiple
             RecordToolProtocol.FailureReason.UNREGISTERED_TOOL -> R.string.ai_record_tool_unregistered
             RecordToolProtocol.FailureReason.INVALID_ARGUMENTS -> R.string.ai_record_tool_arguments
             RecordToolProtocol.FailureReason.MALFORMED_RESPONSE -> R.string.ai_record_tool_failed
         }) }
-        if (reasonText != null) return MiniMaxChatResult.Success(reasonText)
+        if (reasonText != null) return reasonText
         if (result.type == MiniMaxErrorType.INVALID_REQUEST && result.statusCode != null)
-            return MiniMaxChatResult.Success(context.getString(R.string.ai_record_tool_request_rejected, result.statusCode))
+            return context.getString(R.string.ai_record_tool_request_rejected, result.statusCode)
         if (result.type == MiniMaxErrorType.PARSE)
-            return MiniMaxChatResult.Success(context.getString(R.string.ai_record_tool_failed))
-        return MiniMaxChatResult.Failure(result.type, statusCode = result.statusCode)
+            return context.getString(R.string.ai_record_tool_failed)
+        return errorText(MiniMaxChatResult.Failure(result.type, statusCode = result.statusCode))
     }
 
     /** Serial reads; batched writes get a negative result and must be proposed separately. */
@@ -131,9 +141,9 @@ class AiRecordAssistant(
                     plan.call.name, plan.targetId, plan.fingerprint)
                 val result = engine.execute(plan, op)
                 results[plan.call.id] = result
-                receipts.add(engine.localResult(plan, result))
+                val receipt = engine.receipt(plan, result)
                 operationId = null
-                onLocalResult(receipts.joinToString("\n\n"))
+                recordReceipt(receipt)
                 if (!active) return
             }
             for (tool in tools.filter { it.name in RecordToolProtocol.writeNames }) {
@@ -153,13 +163,13 @@ class AiRecordAssistant(
             request()
         } catch (_: Exception) {
             try { operationId?.let { audit.finish(it, "failed") } } catch (_: Exception) { }
-            finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_invalid)))
+            finish(context.getString(R.string.ai_record_invalid), isError = true)
         }
     }
 
     private fun propose(tool: RecordToolProtocol.Call) {
         if (RecordToolProtocol.requiresConfirmation(tool.name) && writeCount > 0) {
-            finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_write_finished)))
+            finish(context.getString(R.string.ai_record_write_finished), isError = true)
             return
         }
         val op = UUID.randomUUID().toString()
@@ -175,13 +185,19 @@ class AiRecordAssistant(
                 val result = engine.execute(plan, op)
                 continueAfterExecution(plan, result)
             }
-        } catch (_: Exception) {
-            // A malformed suggestion never reaches a write or a provider continuation.
+        } catch (error: Exception) {
+            // A rejected suggestion never reaches a write or a provider continuation.
             try {
                 if (audit.state(op) == null) audit.propose(op, sessionId, ledgerId, origin, config.model, tool.name, null, "")
                 audit.finish(op, "failed")
             } catch (_: Exception) { /* Failure text contains no database/provider details. */ }
-            finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_invalid)))
+            val message = when (error) {
+                is AiRecordEngine.ArchivedEditAssetException -> context.getString(R.string.record_edit_archived_asset)
+                is AiRecordEngine.RecordDeleteBlockedException ->
+                    context.recordDeletionBlockedMessage(error.reason)
+                else -> context.getString(R.string.ai_record_invalid)
+            }
+            finish(message, isError = true)
         }
     }
 
@@ -204,45 +220,70 @@ class AiRecordAssistant(
         if (!validScope() || engine.isExpired(plan)) { expire(); return }
         val op = operationId ?: return
         pending = null // Consume before any SQLite operation: double clicks cannot execute twice.
+        dialog?.dismiss()
+        dialog = null
         onPending(null)
         try {
             check(audit.recordConfirmation(op))
             val result = engine.execute(plan, op)
             writeCount++
             continueAfterExecution(plan, result)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             audit.finish(op, "failed")
-            finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_changed_or_failed)))
+            val message = when (error) {
+                is AiRecordEngine.ArchivedEditAssetException -> context.getString(R.string.record_edit_archived_asset)
+                is AiRecordEngine.RecordDeleteBlockedException ->
+                    context.recordDeletionBlockedMessage(error.reason)
+                else -> context.getString(R.string.ai_record_changed_or_failed)
+            }
+            finish(message, isError = true)
         }
     }
 
     private fun continueAfterExecution(plan: AiRecordEngine.Plan, result: JSONObject) {
-        receipts.add(engine.localResult(plan, result))
-        onLocalResult(receipts.joinToString("\n\n"))
+        val receipt = engine.receipt(plan, result)
+        operationId = null
+        recordReceipt(receipt)
         messages.put(RecordToolProtocol.assistantCall(plan.call))
         messages.put(RecordToolProtocol.toolResult(plan.call, result))
-        operationId = null
         request()
+    }
+
+    private fun recordReceipt(receipt: AiRecordEngine.Receipt) {
+        val firstBillRead = receipt.billScope != null && receipts.none { it.billScope != null }
+        receipts.add(receipt)
+        if (!adviceRequested || writeCount > 0) {
+            onLocalResult(receipts.joinToString("\n\n") { it.text })
+        } else if (firstBillRead) {
+            onLocalResult(context.getString(R.string.ai_record_preparing_advice))
+        }
     }
 
     fun reject() {
         if (!active) return
         operationId?.let { audit.finish(it, "rejected") }
-        finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_rejected)))
+        finish(context.getString(R.string.ai_record_rejected), isError = true)
     }
 
     private fun expire() {
         operationId?.let { audit.finish(it, "expired") }
-        finish(MiniMaxChatResult.Success(context.getString(R.string.ai_record_expired)))
+        finish(context.getString(R.string.ai_record_expired), isError = true)
     }
 
     fun cancel() {
         if (!active) return
-        operationId?.let { audit.finish(it, "cancelled") }
-        finish(MiniMaxChatResult.Failure(MiniMaxErrorType.CANCELLED))
+        try {
+            operationId?.let { audit.finish(it, "cancelled") }
+        } finally {
+            finish(context.getString(R.string.agent_error_cancelled), isError = true)
+        }
     }
 
-    private fun finish(result: MiniMaxChatResult) {
+    /** Save completed local work before invalidating callbacks, including when the ledger has just changed. */
+    fun stoppedResult(): Completion? = if (receipts.isEmpty()) null else
+        completion(context.getString(R.string.agent_error_cancelled), isError = true)
+
+    private fun finish(reply: String, isError: Boolean = false) {
         if (!active) return
         active = false
         call?.cancel()
@@ -252,15 +293,37 @@ class AiRecordAssistant(
         dialog = null
         onPending(null)
         db.close()
-        val safeResult = if (result is MiniMaxChatResult.Success && writeCount == 0)
-            result.copy(reply = context.getString(R.string.ai_record_no_writes) + "\n\n" + result.reply) else result
-        val finalResult = if (receipts.isEmpty()) safeResult else {
-            val tail = when (safeResult) {
-                is MiniMaxChatResult.Success -> safeResult.reply
-                else -> context.getString(R.string.ai_record_followup_failed)
-            }
-            MiniMaxChatResult.Success(receipts.joinToString("\n\n") + "\n\n" + tail)
+        onComplete(completion(reply, isError))
+    }
+
+    private fun completion(reply: String, isError: Boolean): Completion {
+        val receiptText = receipts.joinToString("\n\n") { it.text }
+        val pages = receipts.mapNotNull { it.page }
+        val analysis = if (adviceRequested && writeCount == 0 && pages.isNotEmpty()) {
+            val coverage = AiRecordCoverage.assess(requestedPeriods, pages.map { it.coveragePage() })
+            val scopes = receipts.mapNotNull { it.billScope }.joinToString("\n\n")
+            val partialScope = if (coverage.partial) coverageScope(pages) else null
+            AiChatAnalysis(receiptText.length, scopes, coverage.partial, partialScope)
+        } else null
+        val body = when {
+            isError && analysis != null -> context.getString(R.string.ai_record_analysis_incomplete) + "\n\n" + reply
+            isError && receiptText.isNotEmpty() -> context.getString(R.string.ai_record_followup_failed) + "\n\n" + reply
+            !isError && !adviceRequested && writeCount == 0 -> context.getString(R.string.ai_record_no_writes) + "\n\n" + reply
+            else -> reply
         }
-        onComplete(finalResult)
+        val content = if (receiptText.isEmpty()) body else "$receiptText\n\n$body"
+        return Completion(content, isError, analysis)
+    }
+
+    /** Concise actual effective date/filter scope; not a period total or any account data. */
+    private fun coverageScope(pages: List<AiRecordEngine.QueryPage>): String {
+        val noLimit = context.getString(R.string.ai_record_no_date_limit)
+        return pages.map { it.key.copy(after = null) }.distinct().joinToString("\n") { key ->
+            buildList {
+                add(context.getString(R.string.ai_record_date_range, key.start ?: noLimit, key.end ?: noLimit))
+                key.keyword?.let { add(context.getString(R.string.ai_record_keyword, it)) }
+                key.categoryId?.let { add(context.getString(R.string.ai_record_category_id, it)) }
+            }.joinToString(" · ")
+        }
     }
 }

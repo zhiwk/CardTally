@@ -3,6 +3,7 @@ package com.example.cardtally.util
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.database.RecurringProgress
 import com.example.cardtally.model.AssetBalanceEvent
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,12 +33,15 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         return root.toString(2)
     }
 
-    internal fun exportTables(): JSONObject {
+    internal fun exportTables(includeRecurringProgress: Boolean = false): JSONObject {
         val db = databaseHelper.readableDatabase
         val tables = JSONObject()
         db.beginTransaction()
         try {
             TABLES.forEach { table -> tables.put(table, readRows(db, table)) }
+            if (includeRecurringProgress) {
+                tables.put(RecurringProgress.TABLE, readRows(db, RecurringProgress.TABLE))
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -45,10 +49,11 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         return tables
     }
 
-    fun importJson(json: String): ImportResult {
-        val root = JSONObject(json)
-        require(root.optString("format") == "cardtally-json") { "Unsupported JSON format" }
-        val tables = root.optJSONObject("tables") ?: throw IllegalArgumentException("Missing tables")
+    fun importJson(json: String): ImportResult = importLegacy(parseLegacyBackup(json))
+
+    internal fun importLegacy(root: JSONObject): ImportResult {
+        validateLegacyPreferences(root)
+        val tables = root.getJSONObject("tables")
         val db = databaseHelper.writableDatabase
         val ledgerMap = mutableMapOf<Long, Long>()
         val categoryMap = mutableMapOf<Long, Long>()
@@ -306,7 +311,8 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 when (value) {
                     is Boolean -> editor.putBoolean(key, value)
                     is Number -> {
-                        if (prefs.all[key] is Int || (name to key) in LEGACY_INT_PREFERENCES) {
+                        val type = expectedPreferenceType(name, key)
+                        if (type == "int" || (type == null && prefs.all[key] is Int)) {
                             editor.putInt(key, value.toInt())
                         } else {
                             editor.putLong(key, value.toLong())
@@ -324,18 +330,48 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
     }
 
     companion object {
+        // Format recognition only. Never construct a database helper or apply preferences here.
+        internal fun parseLegacyBackup(json: String): JSONObject {
+            // JSONObject alone tolerates non-JSON syntax and ignores trailing data.
+            android.util.JsonReader(json.removePrefix("\uFEFF").reader()).use {
+                it.skipValue()
+                require(it.peek() == android.util.JsonToken.END_DOCUMENT)
+            }
+            val root = JSONObject(json)
+            require(root.opt("format") == "cardtally-json" && root.opt("version") == 1)
+            val tables = root.getJSONObject("tables")
+            require(TABLES.any { tables.has(it) })
+            tables.keys().forEach { name ->
+                val rows = tables.getJSONArray(name)
+                for (index in 0 until rows.length()) rows.getJSONObject(index)
+            }
+            validateLegacyPreferences(root)
+            return root
+        }
+
+        private fun validateLegacyPreferences(root: JSONObject) {
+            if (!root.has("preferences")) return
+            val preferences = root.getJSONObject("preferences")
+            preferences.keys().forEach { name ->
+                require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name)
+                val values = preferences.getJSONObject(name)
+                values.keys().forEach { key ->
+                    val value = values.get(key)
+                    // Legacy null means remove. Untyped integer literals can represent either Int or Long.
+                    require(value === JSONObject.NULL || when (expectedPreferenceType(name, key)) {
+                        "boolean" -> value is Boolean
+                        "string" -> value is String
+                        "int" -> value is Int || (value is Long && value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
+                        "long" -> value is Int || value is Long
+                        else -> value is String || value is Boolean || value is Number ||
+                            (value is JSONArray && (0 until value.length()).all { value.get(it) is String })
+                    }) { "Invalid legacy preference value" }
+                }
+            }
+        }
+
         private val EXCLUDED_PREFERENCES = setOf("beta_reset_control", "backup_internal",
             com.example.cardtally.diagnostics.AppDiagnostics.PREFERENCE_FILE)
-        private val LEGACY_INT_PREFERENCES = setOf(
-            "category_hierarchy_settings_prefs" to "category_hierarchy_max_depth",
-            "cardtally_preferences" to "income_expense_color_mode",
-            "record_photo_settings" to "max_photos_per_record",
-            "theme_prefs" to "theme_mode",
-            "theme_prefs" to "card_opacity",
-            "theme_prefs" to "wallpaper_palette",
-            "theme_prefs" to "launcher_icon_mode",
-            "ledger_ux_prefs" to "ledger_ux_schema_version"
-        )
         private val TABLES = listOf(
             "ledgers", "ledger_shared_assets", "ledger_shared_ledgers", "categories", "assets",
             "records", "record_deletion_undo", "recurring_records", "ai_chat_sessions", "ai_chat_messages", "asset_balance_events"

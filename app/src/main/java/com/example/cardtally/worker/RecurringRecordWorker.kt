@@ -13,17 +13,23 @@ class RecurringRecordWorker(
     workerParams: WorkerParameters
 ) : Worker(appContext, workerParams) {
     override fun doWork(): Result {
-        val database = DatabaseHelper(applicationContext)
         return try {
-            AppDiagnostics.operation(DiagnosticEvent.RECURRING_RUN, { true }) {
-                database.processDueRecurringRecordsForAllLedgers()
+            val run = AppDiagnostics.operation(
+                DiagnosticEvent.RECURRING_RUN,
+                { it.failedTemplateIds.isEmpty() }
+            ) {
+                DatabaseHelper(applicationContext).use { it.processDueRecurringRecordsForWorker() }
             }
-            Result.success()
+            // Local task failures keep their due dates and are retried by a delayed successor;
+            // healthy tasks retain their own schedule. Only global/enqueue failures use WorkManager retry.
+            val scheduled = !isStopped &&
+                RecurringRecordScheduler.scheduleAfterCurrentRun(applicationContext, run.failedTemplateIds)
+            when (recurringWorkerOutcome(processed = true, stopped = isStopped, successorScheduled = scheduled)) {
+                RecurringWorkerOutcome.SUCCESS -> Result.success()
+                RecurringWorkerOutcome.RETRY -> Result.retry()
+            }
         } catch (_: Exception) {
             Result.retry()
-        } finally {
-            database.close()
-            RecurringRecordScheduler.schedule(applicationContext)
         }
     }
 }

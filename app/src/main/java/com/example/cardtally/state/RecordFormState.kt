@@ -24,7 +24,9 @@ data class RecordFormState(
     val transferDestinationAssetId: Long? = null,
     val hasEnteredExpense: Boolean = false,
     val hasEnteredIncome: Boolean = false,
-    val hasEnteredTransfer: Boolean = false
+    val hasEnteredTransfer: Boolean = false,
+    val expenseCategoryId: Long? = null,
+    val incomeCategoryId: Long? = null
 ) {
     fun writeTo(bundle: Bundle) {
         bundle.putString(KEY_AMOUNT_BUFFER, amountBuffer)
@@ -33,6 +35,8 @@ data class RecordFormState(
         bundle.putNullableLong(KEY_SELECTED_ASSET_ID, selectedAssetId)
         bundle.putNullableLong(KEY_SELECTED_DESTINATION_ASSET_ID, selectedDestinationAssetId)
         bundle.putNullableLong(KEY_SELECTED_CATEGORY_ID, selectedCategoryId)
+        bundle.putNullableLong(KEY_EXPENSE_CATEGORY_ID, expenseCategoryId)
+        bundle.putNullableLong(KEY_INCOME_CATEGORY_ID, incomeCategoryId)
         bundle.putString(KEY_DESCRIPTION, description)
         bundle.putString(KEY_FEE_BUFFER, feeBuffer)
         bundle.putString(KEY_PHOTO_URI, photoUri)
@@ -56,6 +60,8 @@ data class RecordFormState(
         private const val KEY_SELECTED_ASSET_ID = "state_selected_asset_id"
         private const val KEY_SELECTED_DESTINATION_ASSET_ID = "state_selected_destination_asset_id"
         private const val KEY_SELECTED_CATEGORY_ID = "state_selected_category_id"
+        private const val KEY_EXPENSE_CATEGORY_ID = "state_expense_category_id"
+        private const val KEY_INCOME_CATEGORY_ID = "state_income_category_id"
         private const val KEY_DESCRIPTION = "state_description"
         private const val KEY_FEE_BUFFER = "state_fee_buffer"
         private const val KEY_PHOTO_URI = "state_photo_uri"
@@ -79,6 +85,8 @@ data class RecordFormState(
                 selectedAssetId = bundle.getNullableLong(KEY_SELECTED_ASSET_ID),
                 selectedDestinationAssetId = bundle.getNullableLong(KEY_SELECTED_DESTINATION_ASSET_ID),
                 selectedCategoryId = bundle.getNullableLong(KEY_SELECTED_CATEGORY_ID),
+                expenseCategoryId = bundle.getNullableLong(KEY_EXPENSE_CATEGORY_ID),
+                incomeCategoryId = bundle.getNullableLong(KEY_INCOME_CATEGORY_ID),
                 description = bundle.getString(KEY_DESCRIPTION, defaults.description),
                 feeBuffer = bundle.getString(KEY_FEE_BUFFER, defaults.feeBuffer),
                 photoUri = bundle.getString(KEY_PHOTO_URI, defaults.photoUri),

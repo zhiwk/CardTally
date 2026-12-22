@@ -3,7 +3,9 @@ package com.example.cardtally.ai
 import android.content.Context
 import android.os.SystemClock
 import com.example.cardtally.R
+import com.example.cardtally.database.AssetAvailability
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.database.RecordDeletionRules
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Record
 import com.example.cardtally.util.Money
@@ -21,6 +23,17 @@ class AiRecordEngine(
 ) {
     data class Plan(val call: RecordToolProtocol.Call, val title: String, val details: String,
                     val fingerprint: String, val createdAt: Long, val targetId: Long?)
+    data class QueryKey(
+        val start: String?, val end: String?, val keyword: String?, val categoryId: Long?,
+        val after: DatabaseHelper.RecordListCursor?
+    )
+    data class QueryPage(val key: QueryKey, val next: QueryKey?)
+    data class Receipt(val text: String, val billScope: String? = null, val page: QueryPage? = null)
+    internal class ArchivedEditAssetException : IllegalArgumentException()
+    internal class RecordDeleteBlockedException(
+        val reason: DatabaseHelper.RecordDeletionBlockReason
+    ) : IllegalArgumentException()
+
     private val writeFields = setOf("date", "amount", "type", "category_id", "asset_id", "destination_asset_id", "fee", "description")
     private fun text(id: Int, vararg args: Any) = context.getString(id, *args)
 
@@ -50,21 +63,37 @@ class AiRecordEngine(
         val scope = text(R.string.ai_record_scope, ledger.name, ledger.id)
         if (call.name in setOf("record_options", "query_records", "get_record")) {
             validateQuery(call.name, args)
+            val query = if (call.name == "query_records") queryKey(args) else null
             val filters = buildList {
+                add(scope)
                 target?.let { add(text(R.string.ai_record_id, it)) }
-                listOf("start_date", "end_date", "keyword", "category_id").forEach { key ->
-                    if (args.has(key)) add(text(when (key) {
-                        "start_date" -> R.string.ai_record_start_date
-                        "end_date" -> R.string.ai_record_end_date
-                        "keyword" -> R.string.ai_record_keyword
-                        else -> R.string.ai_record_category_id
-                    }, args.get(key).toString()))
+                if (query != null) {
+                    val unbounded = text(R.string.ai_record_no_date_limit)
+                    add(text(R.string.ai_record_date_range, query.start ?: unbounded, query.end ?: unbounded))
+                    query.keyword?.let { add(text(R.string.ai_record_keyword, it)) }
+                    query.categoryId?.let { add(text(R.string.ai_record_category_id, it)) }
+                    query.after?.let {
+                        add(text(R.string.ai_record_page_after, it.date, it.sortOrder, it.recordId))
+                    }
                 }
-                if (args.has("after")) add(text(R.string.ai_record_next_page))
             }.joinToString("\n")
-            return Plan(call, title, "$scope\n$filters\n${text(R.string.ai_record_read_fields)}", "", clock(), target)
+            return Plan(call, title, filters, "", clock(), target)
         }
         val assets = (db.getAllAssets() + db.getArchivedAssets()).associateBy { it.id }
+        // Replacing or clearing an account still requires reversing the original balance effect.
+        if (call.name == "update_record" &&
+            listOfNotNull(old?.assetId, old?.destinationAssetId).any { assets[it]?.isArchived == true }
+        ) {
+            throw ArchivedEditAssetException()
+        }
+        if (call.name == "delete_record" && old != null) {
+            RecordDeletionRules.blockReason(old) { assetId ->
+                when (val asset = assets[assetId]) {
+                    null -> AssetAvailability.UNAVAILABLE
+                    else -> if (asset.isArchived) AssetAvailability.ARCHIVED else AssetAvailability.ACTIVE
+                }
+            }?.let { throw RecordDeleteBlockedException(it) }
+        }
         val next = if (call.name == "delete_record") null else proposedRecord(args, old, assets)
         val effects = balanceEffects(old, next)
         val impact = effects.entries.joinToString("\n") { (assetId, delta) ->
@@ -127,7 +156,13 @@ class AiRecordEngine(
                 "delete_record" -> {
                     val recordId = id(args, "record_id")
                     requireNotNull(db.getRecordById(recordId))
-                    db.deleteRecord(recordId)
+                    when (val deleted = db.deleteRecord(recordId)) {
+                        is DatabaseHelper.RecordDeletionResult.Undoable,
+                        is DatabaseHelper.RecordDeletionResult.Deleted -> Unit
+                        is DatabaseHelper.RecordDeletionResult.Blocked ->
+                            throw RecordDeleteBlockedException(deleted.reason)
+                        else -> error("Delete failed")
+                    }
                     check(db.getRecordById(recordId) == null)
                     JSONObject().put("record_id", recordId)
                 }
@@ -173,16 +208,38 @@ class AiRecordEngine(
     }
 
     private fun query(args: JSONObject): JSONObject {
-        val after = args.optJSONObject("after")?.let {
-            DatabaseHelper.RecordListCursor(it.getString("date"), integer(it, "sort_order").toInt(), id(it, "record_id"))
-        }
-        val page = db.getRecordsPage(args.opt("start_date") as? String, args.opt("end_date") as? String,
-            args.opt("keyword") as? String, if (args.has("category_id")) id(args, "category_id") else null, after, limit = 20)
+        val query = queryKey(args)
+        val page = db.getRecordsPage(query.start, query.end, query.keyword, query.categoryId, query.after, limit = 20)
         val next = page.nextCursor?.let {
             JSONObject().put("date", it.date).put("sort_order", it.sortOrder).put("record_id", it.recordId)
         }
+        val effective = JSONObject()
+            .put("start_date", query.start ?: JSONObject.NULL)
+            .put("end_date", query.end ?: JSONObject.NULL)
+            .put("keyword", query.keyword ?: JSONObject.NULL)
+            .put("category_id", query.categoryId ?: JSONObject.NULL)
+            .put("after", query.after?.let {
+                JSONObject().put("date", it.date).put("sort_order", it.sortOrder).put("record_id", it.recordId)
+            } ?: JSONObject.NULL)
         return JSONObject().put("records", JSONArray(page.records.map(::recordJson)))
             .put("next_cursor", next ?: JSONObject.NULL)
+            .put("returned_count", page.records.size)
+            .put("page_complete", page.nextCursor == null)
+            .put("effective_query", effective)
+    }
+
+    private fun queryKey(args: JSONObject): QueryKey {
+        val category = if (args.has("category_id")) id(args, "category_id") else null
+        // Category, keyword and date conditions are applied as an intersection, including on later pages.
+        return QueryKey(
+            args.opt("start_date") as? String, args.opt("end_date") as? String,
+            (args.opt("keyword") as? String)?.takeUnless(String::isBlank),
+            category, queryCursor(args.optJSONObject("after"))
+        )
+    }
+
+    private fun queryCursor(cursor: JSONObject?): DatabaseHelper.RecordListCursor? = cursor?.let {
+        DatabaseHelper.RecordListCursor(it.getString("date"), integer(it, "sort_order").toInt(), id(it, "record_id"))
     }
 
     private fun proposedRecord(args: JSONObject, old: Record?, assets: Map<Long, Asset>): Record {
@@ -247,7 +304,21 @@ class AiRecordEngine(
         return result
     }
 
-    fun localResult(plan: Plan, result: JSONObject): String {
+    fun receipt(plan: Plan, result: JSONObject): Receipt {
+        val receiptText = localResult(plan, result)
+        return when (plan.call.name) {
+            "query_records" -> {
+                val key = queryKey(JSONObject(plan.call.arguments))
+                val next = queryCursor(result.optJSONObject("next_cursor"))?.let { key.copy(after = it) }
+                val scope = plan.details + "\n" + text(R.string.ai_record_page_count, result.getJSONArray("records").length())
+                Receipt(receiptText, scope, QueryPage(key, next))
+            }
+            "get_record" -> Receipt(receiptText, plan.details)
+            else -> Receipt(receiptText)
+        }
+    }
+
+    private fun localResult(plan: Plan, result: JSONObject): String {
         val summary = text(R.string.ai_record_done, plan.title)
         val records = result.optJSONArray("records")
         return when {
@@ -311,3 +382,11 @@ class AiRecordEngine(
             .joinToString("") { "%02x".format(it) }
     }
 }
+
+internal fun AiRecordEngine.QueryKey.coverageScope(): AiRecordCoverage.Scope = AiRecordCoverage.Scope(
+    start, end, keyword, categoryId,
+    after?.let { "${it.date}|${it.sortOrder}|${it.recordId}" }
+)
+
+internal fun AiRecordEngine.QueryPage.coveragePage(): AiRecordCoverage.Page =
+    AiRecordCoverage.Page(key.coverageScope(), next?.coverageScope())

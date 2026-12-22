@@ -2,17 +2,28 @@ package com.example.cardtally.util
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.cardtally.R
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.database.RecurringProgress
+import com.example.cardtally.database.RecurringSaveResult
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
+import com.example.cardtally.model.RecurringRecord
 import org.json.JSONObject
+import com.example.cardtally.testing.ForegroundHostRule
 import com.example.cardtally.testing.IsolatedTestGuard
+import com.example.cardtally.testing.StageDiagnosticInputStream
+import com.example.cardtally.testing.StageDiagnosticOutputStream
+import com.example.cardtally.testing.TestLifecycleDiagnostics
+import com.example.cardtally.testing.TestLifecycleDiagnosticsRule
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.RuleChain
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
@@ -23,16 +34,148 @@ import java.util.zip.ZipEntry
 
 @RunWith(AndroidJUnit4::class)
 class BackupArchiveManagerTest {
+    private val diagnosticsRule = TestLifecycleDiagnosticsRule("backup-archive-manager.log")
+    private val foregroundHostRule = ForegroundHostRule()
+
+    @get:Rule
+    val ruleChain: RuleChain = RuleChain.outerRule(diagnosticsRule).around(foregroundHostRule)
+
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val password = "test-backup-password".toCharArray()
 
     @Before fun setUp() {
+        mark("before:start")
         IsolatedTestGuard.requireIsolatedBuild()
         resetInstallation()
+        mark("before:done")
     }
 
     @After fun tearDown() {
+        mark("after:start")
         if (IsolatedTestGuard.isIsolatedBuild) resetInstallation()
+        mark("after:done")
+    }
+
+    @Test fun legacyInspectionCanBeDiscardedWithoutApplyingDataOrSettings() {
+        val manager = BackupArchiveManager(context)
+        val prefs = context.getSharedPreferences("legacy_inspection_test", 0)
+        prefs.edit().putBoolean("enabled", false).commit()
+        try {
+            val json = """{"format":"cardtally-json","version":1,
+                "tables":{"assets":[{"id":1,"name":"Legacy wallet","amount":1234,"type":0}]},
+                "preferences":{"legacy_inspection_test":{"enabled":true}}}"""
+            fun inspect() = json.byteInputStream().buffered().use { manager.inspectLocal(it) }
+            assertTrue(inspect() is BackupArchiveManager.LocalBackup.Legacy)
+            assertTrue(!context.getDatabasePath("CardTally.db").exists())
+            assertEquals(0, count("assets"))
+            assertTrue(!prefs.getBoolean("enabled", false))
+            val approved = inspect() as BackupArchiveManager.LocalBackup.Legacy
+            assertEquals(1, manager.mergeLegacy(approved).assets)
+            assertEquals(1, count("assets"))
+            assertTrue(prefs.getBoolean("enabled", false))
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
+    @Test fun unrelatedOrMalformedFilesNeverBecomeLegacyMergeCandidates() {
+        val manager = BackupArchiveManager(context)
+        val header = """"format":"cardtally-json","version":1"""
+        listOf("", "not a backup", "{}", """{"tables":{"assets":[]}}""",
+            """{"format":"cardtally-json","version":2,"tables":{"assets":[]}}""",
+            """{$header,"tables":{}}""", """{$header,"tables":{"unknown":[]}}""",
+            """{$header,"tables":{"assets":{}}}""", """{$header,"tables":{"assets":[1]}}""",
+            """{$header,"tables":{"assets":[]}} trailing""").forEach { input ->
+            assertThrows(Exception::class.java) {
+                input.byteInputStream().buffered().use { manager.inspectLocal(it) }
+            }
+        }
+    }
+
+    @Test fun cloudPreviewAndConfirmationOnlyWarnForActualBalanceConflicts() {
+        for (count in listOf(0, 1, 3)) {
+            val result = BackupArchiveManager.MergeResult(0, 0, 5, 0, 0, 0, 0,
+                skipped = 7, different = 2, balanceConflicts = count)
+            val confirmation = context.getString(R.string.cloud_merge_confirmation)
+            val notice = if (count == 0) "" else "\n" + context.resources.getQuantityString(
+                R.plurals.backup_overwrite_notice, count, count)
+            assertEquals(confirmation + notice, context.cloudRestoreText(result))
+            val events = context.getString(R.string.settings_backup_balance_events, 0)
+            assertTrue(context.backupPreviewText(result).endsWith(events + notice))
+        }
+    }
+
+    @Test fun legacyPreferenceTypesAreCheckedBeforeInspectionAndBeforeAnyWrites() {
+        val manager = BackupArchiveManager(context)
+        val root = JSONObject("""{"format":"cardtally-json","version":1,
+            "tables":{"assets":[{"id":1,"name":"Wallet","amount":1234,"type":0}]}}""")
+        val invalid = listOf(
+            Triple("ai_assistant_settings_prefs", "ai_assistant_enabled", "false"),
+            Triple("ai_assistant_settings_prefs", "active_session_id", "1"),
+            Triple("ledger_session", "current_ledger_id", 1.5),
+            Triple("theme_prefs", "theme_mode", 2147483648L),
+            Triple("language_prefs", "app_language", false),
+            Triple("quick_add_prefs", "quick_add_enabled", 1),
+            Triple("record_category_order_prefs", "order", org.json.JSONArray())
+        )
+        val approved = root.toString().byteInputStream().buffered().use {
+            manager.inspectLocal(it) as BackupArchiveManager.LocalBackup.Legacy
+        }
+        invalid.forEach { (name, key, value) ->
+            val preferences = JSONObject().put(name, JSONObject().put(key, value))
+            root.put("preferences", preferences)
+            assertThrows(IllegalArgumentException::class.java) {
+                root.toString().byteInputStream().buffered().use { manager.inspectLocal(it) }
+            }
+            approved.root.put("preferences", preferences)
+            assertThrows(IllegalArgumentException::class.java) { manager.mergeLegacy(approved) }
+        }
+        assertEquals(0, count("assets"))
+    }
+
+    @Test fun legacyIntegerLiteralsRestoreKnownIntAndLongTypesEvenOnFreshInstall() {
+        val settings = context.getSharedPreferences("cardtally_preferences", 0)
+        val ledger = context.getSharedPreferences("ledger_session", 0)
+        val oldWeek = settings.all["week_start_day"] as? Int
+        val oldLedger = ledger.all["current_ledger_id"] as? Long
+        try {
+            settings.edit().remove("week_start_day").commit()
+            ledger.edit().remove("current_ledger_id").commit()
+            DataTransferManager(context).use {
+                it.importJson("""{"format":"cardtally-json","version":1,"tables":{"assets":[]},
+                    "preferences":{"cardtally_preferences":{"week_start_day":2},
+                    "ledger_session":{"current_ledger_id":7}}}""")
+            }
+            assertEquals(2, settings.getInt("week_start_day", 0))
+            assertEquals(7L, ledger.getLong("current_ledger_id", 0))
+        } finally {
+            settings.edit().apply {
+                if (oldWeek == null) remove("week_start_day") else putInt("week_start_day", oldWeek)
+            }.commit()
+            ledger.edit().apply {
+                if (oldLedger == null) remove("current_ledger_id") else putLong("current_ledger_id", oldLedger)
+            }.commit()
+        }
+    }
+
+    @Test fun swappedArchiveCannotUseZeroConflictApprovalForZipOrEncryptedBackup() {
+        val manager = BackupArchiveManager(context)
+        DatabaseHelper(context).use { it.addAsset(Asset(name = "Wallet", amount = 100.0)) }
+        val zip = zipManifest { }
+        val encrypted = backup()
+        DatabaseHelper(context).use { it.addAsset(Asset(name = "Extra", amount = 5.0)) }
+        val replacements = listOf(zip to zipManifest { }, encrypted to backup())
+        replacements.forEach { (original, replacement) ->
+            resetInstallation()
+            val preview = manager.importFrom(original.inputStream(), password, dryRun = true)
+            assertEquals(0, preview.balanceConflicts)
+            val approval = requireNotNull(preview.approval)
+            assertThrows(BackupArchiveManager.PreviewChangedException::class.java) {
+                manager.importFrom(replacement.inputStream(), password, approval = approval)
+            }
+            assertEquals(0, count("assets"))
+            assertEquals(1, manager.importFrom(original.inputStream(), password, approval = approval).assets)
+        }
     }
 
     @Test fun freshRestoreAndIncrementalMergeKeepOneMasterLedgerAndCorrectBalance() {
@@ -97,8 +240,13 @@ class BackupArchiveManagerTest {
     }
 
     @Test fun changedLocalAndBackupBalancesRequireAnExplicitChoice() {
+        mark("test:add-asset:start")
         DatabaseHelper(context).use { it.addAsset(Asset(name = "Wallet", amount = 1000.0)) }
+        mark("test:add-asset:done")
+        mark("test:first-backup:start")
         val first = backup()
+        mark("test:first-backup:done")
+        mark("test:add-record:start")
         DatabaseHelper(context).use { helper ->
             val asset = helper.readableDatabase.rawQuery("SELECT id FROM assets", null).use {
                 it.moveToFirst(); it.getLong(0)
@@ -106,27 +254,44 @@ class BackupArchiveManagerTest {
             helper.addRecord(Record(date = "2026-09-28", amount = 50.0,
                 category = "餐饮", type = 0, assetId = asset, assetSource = "Wallet"))
         }
+        mark("test:add-record:done")
+        mark("test:second-backup:start")
         val second = backup()
+        mark("test:second-backup:done")
+        mark("test:reset-before-restore:start")
         resetInstallation()
+        mark("test:reset-before-restore:done")
+        mark("test:restore-first:start")
         restore(first)
+        mark("test:restore-first:done")
+        mark("test:update-asset:start")
         DatabaseHelper(context).use { helper ->
             val asset = helper.readableDatabase.rawQuery("SELECT id FROM assets", null).use {
                 it.moveToFirst(); it.getLong(0)
             }
             helper.updateAsset(Asset(id = asset, name = "Wallet", amount = 800.0))
         }
+        mark("test:update-asset:done")
+        mark("test:conflict-import:start")
         assertThrows(BackupArchiveManager.AssetBalanceConflictException::class.java) {
-            BackupArchiveManager(context).importFrom(ByteArrayInputStream(second), password)
+            importArchive(second)
         }
+        mark("test:conflict-import:done")
+        mark("test:verify-conflict:start")
         assertEquals(0, count("records"))
         assertEquals(80_000L, balance())
-        val preview = BackupArchiveManager(context).importFrom(
-            ByteArrayInputStream(second), password, dryRun = true, useBackupBalances = true)
+        mark("test:verify-conflict:done")
+        mark("test:preview-import:start")
+        val preview = importArchive(second, dryRun = true, useBackupBalances = true)
+        mark("test:preview-import:done")
         assertEquals(1, preview.balanceConflicts)
-        BackupArchiveManager(context).importFrom(ByteArrayInputStream(second), password,
-            useBackupBalances = true)
+        mark("test:approval-import:start")
+        importArchive(second, approval = requireNotNull(preview.approval))
+        mark("test:approval-import:done")
+        mark("test:verify-final:start")
         assertEquals(1, count("records"))
         assertEquals(95_000L, balance())
+        mark("test:verify-final:done")
     }
 
     @Test fun balanceEventsRoundTripIncrementallyWithoutReapplyingAmountsOrDuplicatingRows() {
@@ -211,6 +376,72 @@ class BackupArchiveManagerTest {
         assertEquals(0, count("asset_balance_events"))
     }
 
+    @Test fun optionalProgressUsesRemappedTemplateIdsAndNeverRewindsExistingLocalTasks() {
+        val sourceId = DatabaseHelper(context).use { db ->
+            val id = db.saveRecurringRecord(recurring("Imported"))
+            assertEquals(1, db.processDueRecurringRecordsForAllLedgers("2026-12-14"))
+            db.saveRecurringRecord(recurring("Future").copy(startDate = "2027-01-01"))
+            id
+        }
+        val archive = zipManifest { root ->
+            assertEquals(5, root.getInt("version"))
+            val tables = root.getJSONObject("tables")
+            assertTrue(!tables.has("recurring_progress"))
+            assertTrue(!tables.getJSONArray("recurring_records").getJSONObject(0).has("last_completed"))
+            assertEquals(2, root.getJSONArray("recurringProgress").length())
+        }
+        resetInstallation()
+        DatabaseHelper(context).use { it.saveRecurringRecord(recurring("Local").copy(enabled = false)) }
+        BackupArchiveManager(context).importFrom(ByteArrayInputStream(archive), password, dryRun = true)
+        assertEquals(1, count("recurring_progress"))
+        restore(archive)
+        DatabaseHelper(context).use { db ->
+            val imported = db.getAllRecurringRecords().single { it.name == "Imported" }
+            assertTrue(imported.id != sourceId)
+            assertEquals(RecurringProgress(lastCompleted = "2026-12-14"), RecurringProgress.read(db.readableDatabase, imported.id))
+            val future = db.getAllRecurringRecords().single { it.name == "Future" }
+            assertEquals(RecurringProgress(), RecurringProgress.read(db.readableDatabase, future.id))
+            assertEquals(1, db.processDueRecurringRecordsForAllLedgers("2026-12-15"))
+        }
+        BackupArchiveManager(context).importFrom(ByteArrayInputStream(archive), password)
+        DatabaseHelper(context).use { db ->
+            val imported = db.getAllRecurringRecords().single { it.name == "Imported" }
+            assertEquals("2026-12-16", imported.nextDueDate)
+            assertEquals("2026-12-15", RecurringProgress.read(db.readableDatabase, imported.id)?.lastCompleted)
+            assertEquals(0, db.processDueRecurringRecordsForAllLedgers("2026-12-15"))
+        }
+    }
+
+    @Test fun oldManifestWithoutProgressKeepsUnknownHistoryAndRequiresAnExplicitStart() {
+        DatabaseHelper(context).use { it.saveRecurringRecord(recurring("Legacy")) }
+        val archive = zipManifest { it.remove("recurringProgress") }
+        resetInstallation()
+        restore(archive)
+        assertEquals(0, count("recurring_progress"))
+        DatabaseHelper(context).use { db ->
+            val item = db.getAllRecurringRecords().single()
+            val result = db.saveRecurringEdit(item.copy(startDate = "2026-12-01")) { "2026-12-14" }
+            assertTrue(result is RecurringSaveResult.ChooseStart)
+        }
+    }
+
+    @Test fun inconsistentProgressRejectsTheBackupBeforeImportingTasks() {
+        DatabaseHelper(context).use { it.saveRecurringRecord(recurring("Invalid")) }
+        val archive = zipManifest { root ->
+            root.getJSONArray("recurringProgress").getJSONObject(0).put("last_completed", "2026-12-14")
+        }
+        resetInstallation()
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupArchiveManager(context).importFrom(ByteArrayInputStream(archive), password)
+        }
+        assertEquals(0, count("recurring_records"))
+        assertEquals(0, count("recurring_progress"))
+    }
+
+    private fun recurring(name: String) = RecurringRecord(
+        name = name, categoryName = "Food", amountMinor = 500L, startDate = "2026-12-14"
+    )
+
     private fun assertTrueNoBills(helper: DatabaseHelper) {
         assertEquals(0, helper.getAllRecords().size)
         assertEquals(0L, helper.getTotalByTypeMinor(0))
@@ -218,10 +449,12 @@ class BackupArchiveManagerTest {
     }
 
     private fun zipManifest(change: (JSONObject) -> Unit): ByteArray {
+        mark("helper:zip-manifest:export-start")
         val zip = ByteArrayOutputStream().use { output ->
             BackupArchiveManager(context).exportZipTo(output)
             output.toByteArray()
         }
+        mark("helper:zip-manifest:export-done")
         val entries = ZipInputStream(ByteArrayInputStream(zip)).use { input ->
             buildList {
                 while (true) {
@@ -233,6 +466,7 @@ class BackupArchiveManagerTest {
         }
         check(entries.first().first == "manifest.json")
         val root = JSONObject(entries.first().second.toString(Charsets.UTF_8))
+        mark("helper:zip-manifest:rebuild-start")
         change(root)
         return ByteArrayOutputStream().use { output ->
             ZipOutputStream(output).use { result ->
@@ -243,19 +477,53 @@ class BackupArchiveManagerTest {
                 }
             }
             output.toByteArray()
-        }
+        }.also { mark("helper:zip-manifest:rebuild-done") }
     }
 
-    private fun backup(): ByteArray = ByteArrayOutputStream().use { output ->
-        BackupArchiveManager(context).exportTo(output, password)
-        output.toByteArray()
+    private fun backup(): ByteArray {
+        mark("helper:backup:start")
+        val manager = BackupArchiveManager(context)
+        mark("helper:backup:manager-created")
+        return ByteArrayOutputStream().use { raw ->
+            mark("helper:backup:buffer-created")
+            val output = StageDiagnosticOutputStream(raw)
+            mark("helper:backup:stream-created")
+            mark("helper:backup:call-export-to")
+            manager.exportTo(output, password)
+            mark("helper:backup:export-to-returned")
+            val bytes = raw.toByteArray()
+            mark("helper:backup:bytes-copied")
+            bytes
+        }.also { mark("helper:backup:done") }
+    }
+
+    private fun importArchive(
+        archive: ByteArray,
+        dryRun: Boolean = false,
+        useBackupBalances: Boolean = false,
+        approval: BackupArchiveManager.PreviewApproval? = null
+    ): BackupArchiveManager.MergeResult {
+        mark("helper:import:start")
+        val manager = BackupArchiveManager(context)
+        mark("helper:import:manager-created")
+        val input = StageDiagnosticInputStream(ByteArrayInputStream(archive))
+        mark("helper:import:stream-created")
+        mark("helper:import:call-start")
+        val result = manager.importFrom(
+            input, password, dryRun = dryRun, useBackupBalances = useBackupBalances, approval = approval
+        )
+        mark("helper:import:call-done")
+        return result.also { mark("helper:import:done") }
     }
 
     private fun restore(archive: ByteArray) {
-        val preview = BackupArchiveManager(context).importFrom(
-            ByteArrayInputStream(archive), password, dryRun = true)
+        mark("helper:restore:preview-start")
+        val preview = importArchive(archive, dryRun = true)
+        mark("helper:restore:preview-done")
         assertEquals(0, preview.different)
-        BackupArchiveManager(context).importFrom(ByteArrayInputStream(archive), password)
+        mark("helper:restore:commit-start")
+        importArchive(archive)
+        mark("helper:restore:commit-done")
     }
 
     private fun count(table: String): Int = DatabaseHelper(context).use { helper ->
@@ -273,7 +541,13 @@ class BackupArchiveManagerTest {
     }
 
     private fun resetInstallation() {
+        mark("helper:reset:delete-db-start")
         context.deleteDatabase("CardTally.db")
+        mark("helper:reset:delete-db-done")
+        mark("helper:reset:clear-prefs-start")
         context.getSharedPreferences("backup_internal", 0).edit().clear().commit()
+        mark("helper:reset:clear-prefs-done")
     }
+
+    private fun mark(stage: String) = TestLifecycleDiagnostics.stage(stage)
 }

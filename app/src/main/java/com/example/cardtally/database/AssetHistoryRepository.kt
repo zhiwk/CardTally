@@ -22,6 +22,53 @@ internal class AssetHistoryRepository(
     ): DatabaseHelper.AssetHistoryPage {
         require(limit in 1..DatabaseHelper.MAX_RECORD_QUERY_LIMIT)
         val db = readableDatabase()
+        db.beginTransactionNonExclusive()
+        return try {
+            val page = queryPage(db, assetId, assetName, after, limit)
+            db.setTransactionSuccessful()
+            page
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Reads the restored pages from one transaction snapshot so a pagination refresh cannot skip rows. */
+    fun pages(
+        assetId: Long?,
+        assetName: String?,
+        maxPages: Int,
+        after: DatabaseHelper.AssetHistoryCursor? = null,
+        limit: Int = DatabaseHelper.MAX_RECORD_QUERY_LIMIT
+    ): DatabaseHelper.AssetHistoryBatch {
+        require(maxPages >= 1)
+        require(limit in 1..DatabaseHelper.MAX_RECORD_QUERY_LIMIT)
+        val db = readableDatabase()
+        db.beginTransactionNonExclusive()
+        return try {
+            val entries = mutableListOf<AssetHistoryEntry>()
+            var cursor = after
+            var pagesLoaded = 0
+            while (pagesLoaded < maxPages) {
+                val page = queryPage(db, assetId, assetName, cursor, limit)
+                pagesLoaded++
+                entries.addAll(page.entries)
+                cursor = page.nextCursor
+                if (cursor == null) break
+            }
+            db.setTransactionSuccessful()
+            DatabaseHelper.AssetHistoryBatch(entries, cursor, pagesLoaded)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun queryPage(
+        db: SQLiteDatabase,
+        assetId: Long?,
+        assetName: String?,
+        after: DatabaseHelper.AssetHistoryCursor?,
+        limit: Int
+    ): DatabaseHelper.AssetHistoryPage {
         val args = mutableListOf<String>()
         val recordScope = if (assetId != null) {
             args.addAll(listOf(assetId.toString(), assetId.toString()))
@@ -39,36 +86,38 @@ internal class AssetHistoryRepository(
         val continuation = if (after == null) "" else {
             args.addAll(listOf(after.date, after.date, after.kind.toString(), after.kind.toString(),
                 after.orderKey.toString(), after.orderKey.toString(), after.tieKey.toString()))
-            " WHERE date < ? OR (date = ? AND (kind < ? OR (kind = ? AND " +
-                "(order_key > ? OR (order_key = ? AND tie_key > ?)))))"
+            // Compound SELECT columns and expressions have no column affinity. Android
+            // rawQuery binds all selectionArgs as TEXT, so comparing integer kind/order_key/
+            // tie_key directly to ? uses SQLite storage-class ordering (every INTEGER < TEXT)
+            // and breaks strict keyset progression. Cast both sides to INTEGER explicitly.
+            " WHERE date < ? OR (date = ? AND (" +
+                "CAST(kind AS INTEGER) < CAST(? AS INTEGER) OR " +
+                "(CAST(kind AS INTEGER) = CAST(? AS INTEGER) AND (" +
+                "CAST(order_key AS INTEGER) > CAST(? AS INTEGER) OR " +
+                "(CAST(order_key AS INTEGER) = CAST(? AS INTEGER) AND " +
+                "CAST(tie_key AS INTEGER) > CAST(? AS INTEGER))))))"
         }
-        db.beginTransactionNonExclusive()
-        return try {
-            val keys = db.rawQuery(
-                "SELECT * FROM ($union)$continuation " +
-                    "ORDER BY date DESC, kind DESC, order_key ASC, tie_key ASC LIMIT ${limit + 1}",
-                args.toTypedArray()
-            ).use { cursor ->
-                buildList {
-                    while (cursor.moveToNext()) add(Key(
-                        DatabaseHelper.AssetHistoryCursor(cursor.getString(0), cursor.getInt(1),
-                            cursor.getLong(2), cursor.getLong(3)), cursor.getLong(4)))
-                }
+        val keys = db.rawQuery(
+            "SELECT * FROM ($union)$continuation " +
+                "ORDER BY date DESC, kind DESC, order_key ASC, tie_key ASC LIMIT ${limit + 1}",
+            args.toTypedArray()
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(Key(
+                    DatabaseHelper.AssetHistoryCursor(cursor.getString(0), cursor.getInt(1),
+                        cursor.getLong(2), cursor.getLong(3)), cursor.getLong(4)))
             }
-            val pageKeys = keys.take(limit)
-            val bills = readRows(db, "records", pageKeys.filter { it.cursor.kind == 0 }.map { it.id }, recordFromCursor)
-                .associateBy { it.id }
-            val events = readRows(db, TABLE, pageKeys.filter { it.cursor.kind == 1 }.map { it.id }, ::eventFromCursor)
-                .associateBy { it.id }
-            val entries = pageKeys.map { key ->
-                if (key.cursor.kind == 0) AssetHistoryEntry.Bill(bills.getValue(key.id))
-                else AssetHistoryEntry.Balance(events.getValue(key.id))
-            }
-            db.setTransactionSuccessful()
-            DatabaseHelper.AssetHistoryPage(entries, pageKeys.lastOrNull()?.cursor?.takeIf { keys.size > limit })
-        } finally {
-            db.endTransaction()
         }
+        val pageKeys = keys.take(limit)
+        val bills = readRows(db, "records", pageKeys.filter { it.cursor.kind == 0 }.map { it.id }, recordFromCursor)
+            .associateBy { it.id }
+        val events = readRows(db, TABLE, pageKeys.filter { it.cursor.kind == 1 }.map { it.id }, ::eventFromCursor)
+            .associateBy { it.id }
+        val entries = pageKeys.map { key ->
+            if (key.cursor.kind == 0) AssetHistoryEntry.Bill(bills.getValue(key.id))
+            else AssetHistoryEntry.Balance(events.getValue(key.id))
+        }
+        return DatabaseHelper.AssetHistoryPage(entries, pageKeys.lastOrNull()?.cursor?.takeIf { keys.size > limit })
     }
 
     private data class Key(val cursor: DatabaseHelper.AssetHistoryCursor, val id: Long)

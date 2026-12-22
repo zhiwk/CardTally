@@ -19,7 +19,6 @@ import com.example.cardtally.model.RecurringRecord
 import com.example.cardtally.util.CategoryHierarchySettingsHelper
 import com.example.cardtally.util.LedgerSession
 import com.example.cardtally.util.Money
-import com.example.cardtally.util.RecurringScheduleCalculator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -42,8 +41,8 @@ class DatabaseHelper(
             },
             isAssetAvailable = { db, ledgerId, assetId ->
                 db.rawQuery(
-                    "SELECT 1 FROM $TABLE_ASSETS WHERE $COLUMN_LEDGER_ID = ? AND $COLUMN_ASSET_ID = ? AND $COLUMN_ASSET_IS_ARCHIVED = 0",
-                    arrayOf(ledgerId.toString(), assetId.toString())
+                    "SELECT 1 FROM $TABLE_ASSETS WHERE ${assetScope(ledgerId)} AND $COLUMN_ASSET_ID = ? AND $COLUMN_ASSET_IS_ARCHIVED = 0",
+                    arrayOf(assetId.toString())
                 ).use { it.moveToFirst() }
             },
             columns = RECURRING_RECORD_COLUMNS
@@ -105,38 +104,40 @@ class DatabaseHelper(
             pageLimit = MAX_RECORD_QUERY_LIMIT
         )
     }
-    private val recordWriteRepository by lazy {
-        RecordWriteRepository(
-            writableDatabase = { writableDatabase },
-            currentLedgerId = ::currentLedgerId,
-            validateRecord = ::validateRecordForWrite,
-            findRecord = ::getRecordByIdInternal,
-            recordFromCursor = ::createRecordFromCursor,
-            recordValues = ::createRecordValues,
-            undoValues = ::createRecordDeletionUndoValues,
-            applyAssetEffect = recordAssetBalanceRepository::applyRecordEffect,
-            adjustAssetBalance = recordAssetBalanceRepository::adjustBalance,
-            deleteRecordPhotos = ::deleteRecordPhotoUris,
-            columns = RECORD_WRITE_COLUMNS
+    private val recordWriteRepository by lazy { recordWriter(::currentLedgerId) }
+
+    private fun recordWriter(ledgerId: () -> Long): RecordWriteRepository {
+        val balanceRepository = RecordAssetBalanceRepository(
+            assetScope = { assetScope(ledgerId()) },
+            columns = RECORD_ASSET_BALANCE_COLUMNS
         )
-    }
-    private val recordWriteValidator by lazy {
-        RecordWriteValidator(
+        val validator = RecordWriteValidator(
             findCategory = ::getCategoryByIdInternal,
             categoryHasChildren = ::categoryHasChildren,
             isAvailableAsset = { db, assetId ->
                 db.rawQuery(
-                    "SELECT 1 FROM $TABLE_ASSETS WHERE ${assetScope()} AND $COLUMN_ASSET_ID = ? " +
+                    "SELECT 1 FROM $TABLE_ASSETS WHERE ${assetScope(ledgerId())} AND $COLUMN_ASSET_ID = ? " +
                         "AND $COLUMN_ASSET_IS_ARCHIVED = 0 LIMIT 1",
                     arrayOf(assetId.toString())
                 ).use { it.moveToFirst() }
             }
         )
-    }
-    private val recordAssetBalanceRepository by lazy {
-        RecordAssetBalanceRepository(
-            assetScope = ::assetScope,
-            columns = RECORD_ASSET_BALANCE_COLUMNS
+        return RecordWriteRepository(
+            writableDatabase = { writableDatabase },
+            currentLedgerId = ledgerId,
+            validateRecord = { db, record ->
+                require(ledgerReadRepository.containsLedger(ledgerId())) { "Ledger unavailable" }
+                validator.validate(db, record)
+            },
+            findRecord = ::getRecordByIdInternal,
+            recordFromCursor = ::createRecordFromCursor,
+            recordValues = { record -> RecordSqlMapper.toContentValues(record, ledgerId(), RECORD_SQL_COLUMNS) },
+            undoValues = ::createRecordDeletionUndoValues,
+            applyAssetEffect = balanceRepository::applyRecordEffect,
+            adjustAssetBalance = balanceRepository::adjustBalance,
+            assetAvailability = balanceRepository::availability,
+            deleteRecordPhotos = ::deleteRecordPhotoUris,
+            columns = RECORD_WRITE_COLUMNS
         )
     }
     private val assetReadRepository by lazy {
@@ -279,6 +280,7 @@ class DatabaseHelper(
                 CREATE_TABLE_AI_CHAT_SESSIONS,
                 CREATE_TABLE_AI_CHAT_MESSAGES,
                 CREATE_TABLE_RECURRING_RECORDS,
+                RecurringProgress.CREATE_TABLE_SQL,
                 CREATE_TABLE_BACKUP_IMPORT_MAP,
                 CREATE_TABLE_BACKUP_ASSET_SNAPSHOT,
                 CREATE_TABLE_BACKUP_PENDING_SETTINGS
@@ -333,9 +335,8 @@ class DatabaseHelper(
 
     companion object {
         private const val DATABASE_NAME = "CardTally.db"
-        private val RECURRING_PROCESS_LOCK = Any()
-        /** v45 scopes chat sessions to ledgers; old sessions remain explicitly unassigned. */
-        private const val DATABASE_VERSION = 45
+        /** v46 tracks completed occurrences separately from editable schedules. */
+        private const val DATABASE_VERSION = 46
         const val MAX_RECORD_QUERY_LIMIT = 200
         const val RECORD_UNDO_WINDOW_MS = 10_000L
 
@@ -436,6 +437,8 @@ class DatabaseHelper(
         private const val COLUMN_RECURRING_NEXT_DUE_DATE = "next_due_date"
         private val RECURRING_RECORD_COLUMNS = RecurringRecordRepository.Columns(
             table = TABLE_RECURRING_RECORDS,
+            ledgersTable = TABLE_LEDGERS,
+            ledgerPrimaryKey = COLUMN_ID,
             id = COLUMN_RECURRING_ID,
             ledgerId = COLUMN_LEDGER_ID,
             type = COLUMN_RECURRING_TYPE,
@@ -846,6 +849,12 @@ class DatabaseHelper(
 
     data class AssetHistoryPage(val entries: List<AssetHistoryEntry>, val nextCursor: AssetHistoryCursor?)
 
+    data class AssetHistoryBatch(
+        val entries: List<AssetHistoryEntry>,
+        val nextCursor: AssetHistoryCursor?,
+        val pagesLoaded: Int
+    )
+
     data class RecordSearchTotals(val expenseMinor: Long, val incomeMinor: Long)
 
     data class CategoryTotal(
@@ -861,6 +870,35 @@ class DatabaseHelper(
         val value: String,
         val expiresAtEpochMs: Long
     )
+
+    sealed interface RecordDeletionResult {
+        val isSuccess: Boolean
+
+        data class Undoable(val token: RecordDeletionToken) : RecordDeletionResult {
+            override val isSuccess: Boolean get() = true
+        }
+
+        data object Deleted : RecordDeletionResult {
+            override val isSuccess: Boolean get() = true
+        }
+
+        data object NotFound : RecordDeletionResult {
+            override val isSuccess: Boolean get() = false
+        }
+
+        data class Blocked(val reason: RecordDeletionBlockReason) : RecordDeletionResult {
+            override val isSuccess: Boolean get() = false
+        }
+
+        data object Failed : RecordDeletionResult {
+            override val isSuccess: Boolean get() = false
+        }
+    }
+
+    enum class RecordDeletionBlockReason {
+        ARCHIVED_ASSET,
+        UNAVAILABLE_ASSET
+    }
 
     private fun currentLedgerId(): Long {
         ledgerIdOverride?.let { return it }
@@ -879,9 +917,9 @@ class DatabaseHelper(
     }
 
     /** Assets owned by the active ledger's effective asset pool. */
-    private fun assetScope(): String {
-        return "$COLUMN_LEDGER_ID = ${assetPoolRootId(currentLedgerId())}"
-    }
+    private fun assetScope(): String = assetScope(currentLedgerId())
+
+    private fun assetScope(ledgerId: Long): String = "$COLUMN_LEDGER_ID = ${assetPoolRootId(ledgerId)}"
 
     fun getLedgers(): List<com.example.cardtally.model.Ledger> = ledgerReadRepository.getLedgers()
 
@@ -967,6 +1005,8 @@ class DatabaseHelper(
             ensureColumn(db, TABLE_AI_CHAT_SESSIONS, "ledger_id",
                 "ALTER TABLE $TABLE_AI_CHAT_SESSIONS ADD COLUMN ledger_id INTEGER")
         }
+        // Old cursors do not prove that an occurrence was actually generated.
+        if (oldVersion < 46) db.execSQL(RecurringProgress.CREATE_TABLE_SQL)
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -987,6 +1027,7 @@ class DatabaseHelper(
     }
 
     private fun resetAllDataForVerification(db: SQLiteDatabase) {
+        db.execSQL("DROP TABLE IF EXISTS ${RecurringProgress.TABLE}")
         db.execSQL("DROP TABLE IF EXISTS ${AssetHistoryRepository.TABLE}")
         db.execSQL("DROP TABLE IF EXISTS ${CategoryDefaultsSeeder.COMPLETION_TABLE}")
         db.execSQL("DROP TABLE IF EXISTS ${MergedCategoryMigration.ALIASES}")
@@ -1043,9 +1084,6 @@ class DatabaseHelper(
         }
         return false
     }
-
-    private fun createRecordValues(record: Record): ContentValues =
-        RecordSqlMapper.toContentValues(record, currentLedgerId(), RECORD_SQL_COLUMNS)
 
     private fun createRecordFromCursor(cursor: Cursor): Record =
         RecordSqlMapper.fromCursor(cursor, RECORD_SQL_COLUMNS)
@@ -1111,7 +1149,10 @@ class DatabaseHelper(
     }
 
     fun addRecord(record: Record): Long =
-        AppDiagnostics.operation(DiagnosticEvent.RECORD_ADD, { it > 0 }) { recordWriteRepository.add(record) }
+        AppDiagnostics.operation(DiagnosticEvent.RECORD_ADD, { it > 0 }) {
+            val ledgerId = currentLedgerId()
+            recordWriter { ledgerId }.add(record)
+        }
 
     fun getAllRecords(): List<Record> = recordReadRepository.getAll()
 
@@ -1126,7 +1167,15 @@ class DatabaseHelper(
 
     fun getRecurringRecordById(id: Long): RecurringRecord? = recurringRepository.getById(id)
 
-    fun saveRecurringRecord(recurring: RecurringRecord): Long = recurringRepository.save(recurring)
+    fun saveRecurringRecord(recurring: RecurringRecord): Long =
+        (saveRecurringEdit(recurring) as? RecurringSaveResult.Saved)?.id
+            ?: error("Recurring start decision required")
+
+    internal fun saveRecurringEdit(
+        recurring: RecurringRecord,
+        choice: RecurringStartChoice? = null,
+        today: () -> String = { getCurrentDate() }
+    ): RecurringSaveResult = recurringRepository.save(recurring, choice, today)
 
     fun setRecurringEnabled(id: Long, enabled: Boolean): Boolean = recurringRepository.setEnabled(id, enabled)
 
@@ -1134,82 +1183,32 @@ class DatabaseHelper(
 
     fun getEarliestRecurringDueDate(): String? = recurringRepository.getEarliestDueDate()
 
+    internal fun getRecurringSchedulePlan(
+        failedTemplateIds: Set<Long>,
+        today: String = getCurrentDate()
+    ): RecurringSchedulePlan = recurringRepository.getSchedulePlan(failedTemplateIds, today)
+
     /** Repairs stale due dates left behind when a recurring rule was changed. */
+    @Suppress("UNUSED_PARAMETER")
     fun repairInvalidRecurringNextDueDates(today: String = getCurrentDate()): Int =
-        synchronized(RECURRING_PROCESS_LOCK) {
-            val selectedLedgerId = LedgerSession.getCurrentId(appContext)
-            var repaired = 0
-            getLedgers().forEach { ledger ->
-                LedgerSession.setCurrentId(appContext, ledger.id)
-                getRecurringRecords().forEach { template ->
-                    val normalized = RecurringScheduleCalculator.normalizeDueDate(template.nextDueDate, template)
-                    if (normalized != template.nextDueDate) {
-                        recurringRepository.updateNextDueDate(template.id, ledger.id, normalized)
-                        repaired++
-                    }
-                }
-            }
-            selectedLedgerId?.let { LedgerSession.setCurrentId(appContext, it) }
-            repaired
-        }
+        recurringRepository.repairInvalidNextDueDates()
 
     /** Processes every ledger without changing which ledger the user has selected. */
     fun processDueRecurringRecordsForAllLedgers(today: String = getCurrentDate()): Int =
-        synchronized(RECURRING_PROCESS_LOCK) {
-            val selectedLedgerId = LedgerSession.getCurrentId(appContext)
-            var generated = 0
-            getLedgers().forEach { ledger ->
-                LedgerSession.setCurrentId(appContext, ledger.id)
-                generated += processDueRecurringRecordsForCurrentLedger(today)
-            }
-            selectedLedgerId?.let { LedgerSession.setCurrentId(appContext, it) }
-            generated
-        }
+        processRecurringRecords(today, ledgerId = null).generated
 
     /** Generates all missed occurrences for the active ledger when the app returns to the foreground. */
     fun processDueRecurringRecords(today: String = getCurrentDate()): Int =
-        synchronized(RECURRING_PROCESS_LOCK) {
-            processDueRecurringRecordsForCurrentLedger(today)
-        }
+        processRecurringRecords(today, ledgerId = currentLedgerId()).generated
 
-    private fun processDueRecurringRecordsForCurrentLedger(today: String): Int {
-        var generated = 0
-        getRecurringRecords().filter { it.enabled }.forEach { template ->
-            var due = RecurringScheduleCalculator.normalizeDueDate(template.nextDueDate, template)
-            while (due <= today && (template.endDate == null || due <= template.endDate!!)) {
-                val recordId = addRecord(Record(
-                    date = due,
-                    amount = Money.toMajorDouble(template.amountMinor),
-                    category = template.categoryName,
-                    categoryId = template.categoryId,
-                    categoryNameSnapshot = template.categoryName,
-                    categoryPathSnapshot = template.categoryPath,
-                    type = template.type,
-                    description = template.note,
-                    assetId = template.assetId,
-                    assetSource = template.assetSource,
-                    destinationAssetId = template.destinationAssetId,
-                    destinationAssetSource = template.destinationAssetSource,
-                    ledgerId = template.ledgerId
-                ))
-                if (recordId <= 0L) break
-                generated++
-                due = RecurringScheduleCalculator.nextDate(due, template)
-            }
-            val stillActive = template.endDate == null || due <= template.endDate!!
-            recurringRepository.updateNextDueDate(
-                template.id,
-                currentLedgerId(),
-                due,
-                enabled = if (stillActive) null else false
-            )
-        }
-        return generated
-    }
+    internal fun processDueRecurringRecordsForWorker(today: String = getCurrentDate()): RecurringRunResult =
+        processRecurringRecords(today, ledgerId = null)
 
-    private fun validateRecordForWrite(db: SQLiteDatabase, record: Record) {
-        recordWriteValidator.validate(db, record)
-    }
+    private fun processRecurringRecords(today: String, ledgerId: Long?): RecurringRunResult =
+        recurringRepository.processDueRecords(today, ledgerId) { targetLedgerId ->
+            val writer = recordWriter { targetLedgerId }
+            return@processDueRecords { record -> writer.add(record) > 0L }
+        }
 
     fun getRecordById(id: Long): Record? {
         val db = readableDatabase
@@ -1223,8 +1222,8 @@ class DatabaseHelper(
     fun deleteRecord(
         id: Long,
         deletedAtEpochMs: Long = System.currentTimeMillis()
-    ): RecordDeletionToken? =
-        AppDiagnostics.operation(DiagnosticEvent.RECORD_DELETE, { it != null }) {
+    ): RecordDeletionResult =
+        AppDiagnostics.operation(DiagnosticEvent.RECORD_DELETE, { it.isSuccess }) {
             recordWriteRepository.delete(id, deletedAtEpochMs, RECORD_UNDO_WINDOW_MS)
         }
 
@@ -1614,6 +1613,13 @@ class DatabaseHelper(
         assetId: Long?, assetSource: String?, after: AssetHistoryCursor? = null,
         limit: Int = MAX_RECORD_QUERY_LIMIT
     ): AssetHistoryPage = assetHistoryRepository.page(assetId, assetSource, after, limit)
+
+    /** Reads the requested restore pages consistently in one SQLite transaction. */
+    fun getAssetHistoryPages(
+        assetId: Long?, assetSource: String?, maxPages: Int,
+        after: AssetHistoryCursor? = null,
+        limit: Int = MAX_RECORD_QUERY_LIMIT
+    ): AssetHistoryBatch = assetHistoryRepository.pages(assetId, assetSource, maxPages, after, limit)
 
     fun getAllAssets(ledgerId: Long? = null): List<Asset> = assetReadRepository.getActive(ledgerId)
 

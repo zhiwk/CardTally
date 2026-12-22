@@ -1,6 +1,7 @@
 package com.example.cardtally
 
 import android.app.Dialog
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -20,8 +21,12 @@ import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.model.Asset
 import com.example.cardtally.util.IncomeExpenseColorScheme
 import com.example.cardtally.util.Money
+import com.example.cardtally.util.deleteRecordSafely
+import com.example.cardtally.util.isSuccessfulDeletion
+import com.example.cardtally.util.recordDeletionFailureMessage
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.concurrent.Executors
 import java.util.concurrent.ExecutorService
@@ -110,7 +115,8 @@ class RecordDetailFragment : Fragment() {
         addRow(details, R.string.record_detail_date, record.date)
         addRow(details, R.string.record_detail_ledger, helper.getCurrentLedger()?.name)
         val assets = (helper.getAllAssets() + helper.getArchivedAssets()).associateBy { it.id }
-        fun assetName(id: Long?, snapshot: String?) = id?.let { assets[it]?.name } ?: snapshot
+        fun assetName(id: Long?, snapshot: String?) =
+            id?.let(assets::get)?.recordAssetLabel(requireContext()) ?: snapshot
         if (record.type == 2) {
             addRow(details, R.string.record_transfer_from_asset, assetName(record.assetId, record.assetSource))
             addRow(details, R.string.record_destination_asset_label, assetName(record.destinationAssetId, record.destinationAssetSource))
@@ -159,17 +165,21 @@ class RecordDetailFragment : Fragment() {
             .setPositiveButton(R.string.dialog_confirm) { _, _ ->
                 val helper = databaseHelper ?: return@setPositiveButton
                 leaving = true
-                val success = runCatching {
-                    helper.deleteRecord(recordId)
-                    // A successful transfer deletion returns no undo token.
-                    helper.getRecordById(recordId) == null
-                }.getOrDefault(false)
-                if (success) {
+                val result = helper.deleteRecordSafely(recordId)
+                if (result.isSuccessfulDeletion) {
                     Toast.makeText(requireContext(), R.string.toast_delete_success, Toast.LENGTH_SHORT).show()
                     parentFragmentManager.popBackStack()
                 } else {
                     leaving = false
-                    Toast.makeText(requireContext(), R.string.record_detail_delete_failed, Toast.LENGTH_SHORT).show()
+                    if (result == DatabaseHelper.RecordDeletionResult.NotFound) {
+                        missingRecord()
+                    } else {
+                        Toast.makeText(
+                            requireContext(),
+                            requireContext().recordDeletionFailureMessage(result),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }.show()
     }
@@ -292,3 +302,6 @@ class RecordDetailFragment : Fragment() {
         super.onDestroyView()
     }
 }
+
+internal fun Asset.recordAssetLabel(context: Context): String =
+    if (isArchived) context.getString(R.string.record_asset_archived_name, name) else name

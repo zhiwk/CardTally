@@ -1,0 +1,9 @@
+<resources>
+    <string name="record_category_reselect">Previous category unavailable. Choose another category without subcategories.</string>
+    <string name="record_category_leaf_required">Choose a category without subcategories.</string>
+    <string name="record_leaf_action">%1$s, level %2$d, selectable category</string>
+    <string name="record_group_expand">%1$s, top-level group, collapsed. Tap to expand.</string>
+    <string name="record_group_collapse">%1$s, top-level group, expanded. Tap to collapse.</string>
+    <string name="record_group_selection">%1$s, top-level group, collapsed. Selected category: %2$s. Tap to expand.</string>
+    <string name="record_branch_path">L%1$d categories · %2$s</string>
+</resources>

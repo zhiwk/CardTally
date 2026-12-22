@@ -1,5 +1,6 @@
 ﻿package com.example.cardtally
 
+import android.os.SystemClock
 import android.view.View
 import android.widget.EditText
 import android.widget.RadioButton
@@ -11,13 +12,16 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Record
 import com.example.cardtally.testing.IsolatedTestGuard
+import com.example.cardtally.testing.WindowFocusWait
 import com.example.cardtally.util.LedgerSession
+import org.hamcrest.CoreMatchers.sameInstance
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -195,16 +199,25 @@ class LedgerSetupFormTest {
     fun togglingAssetGroupMode_hidesTheWholeRowAndKeepsTheSameGroup() {
         databaseHelper.createLedgerInAssetGroup(syntheticLedgerName, null)
         val selectedName = context.getString(R.string.ledger_asset_group_label, syntheticLedgerName)
+        val discardTitle = context.getString(R.string.ledger_setup_discard_title)
+        var finalDiscardRoot: View? = null
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 activity.supportFragmentManager.beginTransaction()
                     .replace(R.id.fragment_container, LedgerSetupFragment()).commitNow()
             }
             instrumentation.waitForIdleSync()
+            waitForActivityWindowFocus(scenario)
             scenario.onActivity { activity ->
                 activity.findViewById<View>(R.id.ledger_setup_group_row).performClick()
             }
-            onView(withText(selectedName)).perform(click())
+            val picker = WindowFocusWait.waitForFocusedWindowWithText(
+                selectedName, "asset group picker option"
+            )
+            onView(withText(selectedName))
+                .inRoot(RootMatchers.withDecorView(sameInstance(picker.root)))
+                .perform(click())
+            WindowFocusWait.waitForWindowDetached(picker.root, "asset group picker")
             scenario.onActivity { activity ->
                 val view = (activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as LedgerSetupFragment).requireView()
                 assertEquals(selectedName, view.findViewById<TextView>(R.id.ledger_setup_group_name).text.toString())
@@ -223,14 +236,51 @@ class LedgerSetupFormTest {
                 assertEquals(syntheticLedgerName, activity.findViewById<EditText>(R.id.ledger_setup_name).text.toString())
                 activity.onBackPressedDispatcher.onBackPressed()
             }
-            onView(withText(R.string.ledger_setup_discard_title)).check(matches(isDisplayed()))
-            onView(withText(R.string.ledger_setup_continue_editing)).perform(click())
+            val firstDiscard = WindowFocusWait.waitForFocusedWindowWithText(
+                discardTitle, "discard confirmation"
+            )
+            onView(withText(discardTitle))
+                .inRoot(RootMatchers.withDecorView(sameInstance(firstDiscard.root)))
+                .check(matches(isDisplayed()))
+            onView(withText(R.string.ledger_setup_continue_editing))
+                .inRoot(RootMatchers.withDecorView(sameInstance(firstDiscard.root)))
+                .perform(click())
+            WindowFocusWait.waitForWindowDetached(firstDiscard.root, "discard confirmation")
             scenario.onActivity { activity ->
                 assertEquals(syntheticLedgerName, activity.findViewById<EditText>(R.id.ledger_setup_name).text.toString())
                 activity.findViewById<View>(R.id.button_ledger_setup_back).performClick()
             }
-            onView(withText(R.string.ledger_setup_discard_title)).check(matches(isDisplayed()))
+            val secondDiscard = WindowFocusWait.waitForFocusedWindowWithText(
+                discardTitle, "second discard confirmation"
+            )
+            onView(withText(discardTitle))
+                .inRoot(RootMatchers.withDecorView(sameInstance(secondDiscard.root)))
+                .check(matches(isDisplayed()))
+            finalDiscardRoot = secondDiscard.root
         }
+        finalDiscardRoot?.let {
+            WindowFocusWait.waitForWindowDetached(it, "final discard confirmation")
+        }
+    }
+
+    private fun waitForActivityWindowFocus(
+        scenario: ActivityScenario<MainActivity>,
+        timeoutMs: Long = 10_000L
+    ) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastState = "no activity state inspected"
+        while (SystemClock.uptimeMillis() <= deadline) {
+            var ready = false
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                lastState = "attached=${decor.isAttachedToWindow} focus=${decor.hasWindowFocus()} " +
+                    "layoutRequested=${decor.isLayoutRequested}"
+                ready = decor.isAttachedToWindow && decor.hasWindowFocus() && !decor.isLayoutRequested
+            }
+            if (ready) { return }
+            Thread.sleep(25L)
+        }
+        throw AssertionError("Activity window did not become focused within ${timeoutMs}ms: $lastState")
     }
 
     @Test

@@ -3,8 +3,10 @@
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.testing.IsolatedTestGuard
+import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -147,11 +149,56 @@ class DatabaseHelperAgentChatSessionTest {
             )
         )
 
+        val receipt = "本机查询回执"
+        val analysis = AiChatAnalysis(
+            receipt.length, "查询日期：2026-12-01 至 2026-12-10", partial = true,
+            partialScope = "查询日期：2026-12-01 至 2026-12-10 · 关键词：咖啡"
+        )
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.ASSISTANT,
+            content = "$receipt\n\n分析未完成", reasoning = "模型说明",
+            isError = true, createdAt = 5_000L, isLocalOnly = true, analysis = analysis
+        ))
+
         val messages = databaseHelper.getAiChatMessages(sessionId)
 
         assertEquals("思考内容", messages.first { it.role == AiChatRole.ASSISTANT }.reasoning)
         assertNull(messages.first { it.role == AiChatRole.USER }.reasoning)
         assertTrue(messages.first { it.role == AiChatRole.ASSISTANT }.isLocalOnly)
         org.junit.Assert.assertFalse(messages.first { it.role == AiChatRole.USER }.isLocalOnly)
+        assertNull(messages.first().analysis)
+        assertEquals(analysis, messages.last().analysis)
+        assertEquals("$receipt\n\n分析未完成", messages.last().content)
+        assertEquals("分析未完成", messages.last().visibleContent)
+        assertEquals("模型说明", messages.last().reasoning)
+        assertTrue(messages.last().isError)
+    }
+
+    @Test
+    fun legacyAnalysisSupplement_withoutPartialScope_stillDecodesAndKeepsTranscript() {
+        val sessionId = databaseHelper.addAiChatSession("旧会话", createdAt = 1_000L, updatedAt = 1_000L)
+        val receipt = "旧查询回执"
+        val content = "$receipt\n\n旧建议正文"
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.ASSISTANT, content = content,
+            reasoning = "旧思考", createdAt = 3_000L, isLocalOnly = true
+        ))
+        val legacySupplement = "CardTally/chat-analysis/v1:" + JSONObject()
+            .put("receipt_length", receipt.length)
+            .put("scope", "旧查询日期范围")
+            .put("partial", true)
+            .put("model_reasoning", "旧模型说明")
+            .toString()
+        databaseHelper.writableDatabase.execSQL(
+            "UPDATE ai_chat_messages SET reasoning_content = ? WHERE session_id = ?",
+            arrayOf(legacySupplement, sessionId)
+        )
+        val message = databaseHelper.getAiChatMessages(sessionId).single()
+        val analysis = message.analysis
+        assertEquals(AiChatAnalysis(receipt.length, "旧查询日期范围", partial = true), analysis)
+        assertNull(analysis?.partialScope)
+        assertEquals("旧模型说明", message.reasoning)
+        assertEquals(content, message.content)
+        assertEquals("旧建议正文", message.visibleContent)
     }
 }

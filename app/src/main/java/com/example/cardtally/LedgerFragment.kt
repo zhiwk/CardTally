@@ -25,6 +25,9 @@ import com.example.cardtally.util.LedgerMonthIndex
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecordAssetDisplay
 import com.example.cardtally.util.ScrollTopFabHelper
+import com.example.cardtally.util.deleteRecordSafely
+import com.example.cardtally.util.isSuccessfulDeletion
+import com.example.cardtally.util.recordDeletionFailureMessage
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -160,10 +163,18 @@ class LedgerFragment : Fragment() {
             AlertDialog.Builder(requireContext()).setTitle(R.string.delete_record_title)
                 .setMessage(R.string.delete_record_message).setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.dialog_confirm) { _, _ ->
-                    databaseHelper.deleteRecord(record.id)
-                    Toast.makeText(requireContext(), R.string.toast_delete_success, Toast.LENGTH_SHORT).show()
-                    states.values.forEach { it.loaded = false }
-                    pages?.notifyDataSetChanged()
+                    val result = databaseHelper.deleteRecordSafely(record.id)
+                    if (result.isSuccessfulDeletion) {
+                        Toast.makeText(requireContext(), R.string.toast_delete_success, Toast.LENGTH_SHORT).show()
+                        states.values.forEach { it.loaded = false }
+                        pages?.notifyDataSetChanged()
+                    } else {
+                        Toast.makeText(
+                            requireContext(),
+                            requireContext().recordDeletionFailureMessage(result),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }.show()
         }
         override fun onMultiSelectChanged(selectedCount: Int) = Unit

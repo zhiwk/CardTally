@@ -50,7 +50,7 @@ import com.example.cardtally.state.RecordFormState
 import com.example.cardtally.state.RecordEntryValidator
 import com.example.cardtally.state.RecordSheet
 import com.example.cardtally.state.RecordType
-import com.example.cardtally.state.StableIdResolver
+import com.example.cardtally.database.CategoryTreeOrdering
 import com.example.cardtally.util.LedgerDateRange
 import com.example.cardtally.util.LedgerPeriodHelper
 import com.example.cardtally.util.ThemeColorHelper
@@ -69,6 +69,7 @@ import com.example.cardtally.util.RecordPhotoSettingsHelper
 import com.example.cardtally.util.DateSelectionSheet
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.Calendar
 import java.util.Locale
 import java.io.File
@@ -76,6 +77,7 @@ import kotlin.math.roundToInt
 
 open class AddRecordFragment : Fragment() {
     companion object {
+        private const val CATEGORY_RESELECTION_REQUIRED = -1L
         private const val KEY_RECORD_ID = "record_id"
         private const val KEY_INITIAL_FORM_STATE = "initial_form_state"
         private const val KEY_ENTRY_LEDGER_ID = "entry_ledger_id"
@@ -160,9 +162,12 @@ open class AddRecordFragment : Fragment() {
     private var isQuickCategoryMode = false
     private var currentCategories = mutableListOf<Category>()
     private var currentAssets = mutableListOf<Asset>()
+    private var archivedEditAssets = emptyMap<Long, Asset>()
     private var currentType = 0
     private var selectedDate: String = ""
     private var selectedCategory: Category? = null
+    // No entry means first use. A rejected choice stays blocked until the user picks a leaf.
+    private val categoryChoices = mutableMapOf<Int, Long>()
     private var selectedAsset: Asset? = null
     private var selectedDestinationAsset: Asset? = null
     private var expenseAssetId: Long? = null
@@ -177,6 +182,7 @@ open class AddRecordFragment : Fragment() {
     private lateinit var backPressedCallback: OnBackPressedCallback
     private var editingRecordId: Long? = null
     private var editingRecord: Record? = null
+    private var archivedEditDialog: androidx.appcompat.app.AlertDialog? = null
     private var photoUris = mutableListOf<String>()
     private var savedPhotoUris = emptyList<String>()
     private var pendingPhotoUri: Uri? = null
@@ -342,8 +348,7 @@ open class AddRecordFragment : Fragment() {
                 emptyList(), null,
                 { databaseHelper.buildCategoryPathLabel(it.id) ?: it.name }
             ) { category ->
-                selectedCategory = category
-                updateCategorySummary()
+                chooseCategory(category)
             }
             quickCategoryAdapter?.onAddCategory = ::showQuickAddCategory
             quickGrid.adapter = quickCategoryAdapter
@@ -389,8 +394,7 @@ open class AddRecordFragment : Fragment() {
         }
         view.findViewById<RecyclerView>(R.id.recycler_standard_categories)?.let { standardGrid ->
             standardCategoryAdapter = RecordCategoryGroupAdapter(emptyList(), null) { category ->
-                selectedCategory = category
-                updateCategorySummary()
+                chooseCategory(category)
             }
             standardCategoryAdapter?.onAddCategory = ::showQuickAddCategory
             standardGrid.layoutManager = LinearLayoutManager(requireContext())
@@ -504,7 +508,13 @@ open class AddRecordFragment : Fragment() {
         savedPhotoUris = editingRecord?.photoUris ?: emptyList()
         showPhotoPreview()
 
-        loadCategories(currentType, restoredState.selectedCategoryId)
+        restoredState.expenseCategoryId?.let { categoryChoices[0] = it }
+        restoredState.incomeCategoryId?.let { categoryChoices[1] = it }
+        if (currentType != 2) restoredState.selectedCategoryId?.let { categoryChoices.putIfAbsent(currentType, it) }
+        editingRecord?.let { record ->
+            if (record.type != 2) categoryChoices.putIfAbsent(record.type, record.categoryId ?: CATEGORY_RESELECTION_REQUIRED)
+        }
+        loadCategories(currentType)
         loadAssets()
         if (savedInstanceState != null) {
             restoreSelections(restoredState)
@@ -554,11 +564,8 @@ open class AddRecordFragment : Fragment() {
             openSheet = RecordSheet.NONE
             val id = result.getLong("id")
             if (id > 0 && result.getInt("type") == currentType && currentType != 2) {
-                loadCategories(currentType, id)
-                val grid = view.findViewById<RecyclerView>(if (isQuickCategoryMode) R.id.recycler_quick_categories else R.id.recycler_standard_categories)
-                val index = if (isQuickCategoryMode) quickCategoryAdapter?.categoryIdsInOrder()?.indexOf(id)
-                    else standardCategoryAdapter?.parentIdsInOrder()?.indexOf(selectedCategory?.parentId ?: id)
-                index?.takeIf { it >= 0 }?.let { grid?.scrollToPosition(it) }
+                categoryChoices[currentType] = id
+                loadCategories(currentType)
             }
             restoreAmountKeypadAfterSheet()
         }
@@ -587,9 +594,9 @@ open class AddRecordFragment : Fragment() {
         rememberCurrentAssetSelection()
         currentType = type
         activateAssetSelectionForCurrentType()
-        if (type == 2) selectedCategory = null
+        pendingCategoryId = null
         updateTypeStyle()
-        if (type != 2) loadCategories(type, null)
+        loadCategories(type)
     }
 
     private fun prepareNumericTarget() {
@@ -623,6 +630,8 @@ open class AddRecordFragment : Fragment() {
             selectedAssetId = selectedAsset?.id,
             selectedDestinationAssetId = selectedDestinationAsset?.id,
             selectedCategoryId = selectedCategory?.id,
+            expenseCategoryId = categoryChoices[0],
+            incomeCategoryId = categoryChoices[1],
             description = editDescription.text.toString(),
             feeBuffer = editFee?.text?.toString().orEmpty(),
             photoUri = photoUris.firstOrNull(),
@@ -645,6 +654,7 @@ open class AddRecordFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         hideBottomNav()
+        if (isEditing()) loadAssets()
         if (parentFragmentManager.findFragmentByTag(RecordCategoryAddSheetFragment.TAG) != null) openSheet = RecordSheet.CATEGORY
         suppressSystemImeForNumericInput()
         if (parentFragmentManager.findFragmentByTag(RecordCategoryAddSheetFragment.TAG) != null) hideAmountKeypad()
@@ -691,8 +701,6 @@ open class AddRecordFragment : Fragment() {
         dividerAfterCategory?.visibility = if (visible) View.GONE else View.VISIBLE
         textAssetLabel.setText(R.string.record_transfer_from_asset)
         updateAssetSummary()
-        textDestinationAssetValue.text =
-            selectedDestinationAsset?.name ?: getString(R.string.record_transfer_to_asset_hint)
         if (isQuickMode) {
             val destinationSelected = selectedDestinationAsset != null
             textDestinationAssetValue.setTypeface(
@@ -729,7 +737,14 @@ open class AddRecordFragment : Fragment() {
         editFee?.setTextColor(if (feeActive) activeColor else normalColor)
     }
 
-    private fun loadCategories(type: Int, selectedCategoryId: Long? = null) {
+    private fun chooseCategory(category: Category) {
+        if (currentType == 2 || category.type != currentType || !isLeafCategory(category)) return
+        categoryChoices[currentType] = category.id
+        selectedCategory = category
+        updateCategorySummary()
+    }
+
+    private fun loadCategories(type: Int) {
         quickCategoryAdapter?.showAddCategory = type != 2
         standardCategoryAdapter?.showAddCategory = type != 2
         if (type == 2) {
@@ -750,11 +765,16 @@ open class AddRecordFragment : Fragment() {
             quickMode = true
         )
         val standardModeCategories = standardModeCategoriesInOrder()
-        selectedCategory = selectedCategoryId?.let { id ->
-            currentCategories.firstOrNull { it.id == id && isLeafCategory(it) }
-        } ?: RecordCategoryOrderPreferences.firstLeafCategory(
-            if (isQuickCategoryMode) quickModeCategories else standardModeCategories
-        )
+        val selectedCategoryId = categoryChoices[type]
+        selectedCategory = when {
+            selectedCategoryId != null -> quickModeCategories.firstOrNull { it.id == selectedCategoryId }
+            else -> RecordCategoryOrderPreferences.firstLeafCategory(
+                if (isQuickCategoryMode) quickModeCategories else standardModeCategories
+            )
+        }
+        if (selectedCategoryId != null || selectedCategory != null) {
+            categoryChoices[type] = selectedCategory?.id ?: CATEGORY_RESELECTION_REQUIRED
+        }
         quickCategoryAdapter?.updateCategories(quickModeCategories)
         quickCategoryAdapter?.setSelectedCategoryId(selectedCategory?.id)
         standardCategoryAdapter?.updateCategories(standardModeCategories)
@@ -764,6 +784,14 @@ open class AddRecordFragment : Fragment() {
         )
         updateQuickCategoryEmpty()
         updateCategorySummary()
+        if (selectedCategoryId != null && selectedCategory != null) {
+            val gridId = if (isQuickCategoryMode) R.id.recycler_quick_categories else R.id.recycler_standard_categories
+            val index = if (isQuickCategoryMode) quickCategoryAdapter?.categoryIdsInOrder()?.indexOf(selectedCategoryId)
+                else standardCategoryAdapter?.let { adapter ->
+                    adapter.rootIdForLeaf(selectedCategoryId)?.let { adapter.parentIdsInOrder().indexOf(it) }
+                }
+            index?.takeIf { it >= 0 }?.let { rootView?.findViewById<RecyclerView>(gridId)?.scrollToPosition(it) }
+        }
     }
 
     private fun updateQuickCategoryEmpty() {
@@ -784,8 +812,9 @@ open class AddRecordFragment : Fragment() {
 
     private fun loadAssets() {
         currentAssets = databaseHelper.getAllAssets().toMutableList()
+        // Only resolve existing edit selections against archived assets; the picker remains active-only.
+        archivedEditAssets = if (isEditing()) databaseHelper.getArchivedAssets().associateBy { it.id } else emptyMap()
         activateAssetSelectionForCurrentType()
-        updateAssetSummary()
         updateTransferRows()
     }
 
@@ -869,8 +898,8 @@ open class AddRecordFragment : Fragment() {
     }
 
     private fun assetForId(assetId: Long?): Asset? {
-        val resolvedId = StableIdResolver.resolve(assetId, currentAssets.mapTo(mutableSetOf()) { it.id })
-        return resolvedId?.let { id -> currentAssets.firstOrNull { it.id == id } }
+        if (assetId == null) return null
+        return archivedEditAssets[assetId] ?: currentAssets.firstOrNull { it.id == assetId }
     }
 
     private fun rememberCurrentAssetSelection() {
@@ -897,10 +926,7 @@ open class AddRecordFragment : Fragment() {
             currentCategories,
             quickMode = false
         )
-        val childrenByParent = currentCategories.filter { it.parentId != null }.groupBy { it.parentId }
-        return orderedParents.flatMap { parent ->
-            listOf(parent) + childrenByParent[parent.id].orEmpty()
-        }
+        return CategoryTreeOrdering.order(orderedParents + currentCategories.filter { it.parentId != null })
     }
 
     private fun hideAmountKeypad() {
@@ -1053,16 +1079,14 @@ open class AddRecordFragment : Fragment() {
             onCategorySelected = { category ->
                 pendingCategory = category
                 pendingCategoryId = category.id
-                selectedCategory = category
-                updateCategorySummary()
+                chooseCategory(category)
                 dialog.dismiss()
             },
             onAddChild = { parent ->
                 showAddChildCategoryDialog(parent) { created ->
                     currentCategories = databaseHelper.getCategoryTreeByType(currentType).toMutableList()
-                    selectedCategory = created
                     pendingCategoryId = created.id
-                    updateCategorySummary()
+                    chooseCategory(created)
                     dialog.dismiss()
                 }
             }
@@ -1087,7 +1111,7 @@ open class AddRecordFragment : Fragment() {
         dismissKeyboardAndClearFocus()
         hideAmountKeypad()
         val parents = databaseHelper.getRecordCategoryParents(currentType)
-        val initial = selectedCategory?.parentId ?: selectedCategory?.id
+        val initial = selectedCategory?.let { standardCategoryAdapter?.rootIdForLeaf(it.id) }
         RecordCategoryAddSheetFragment.newInstance(currentType, initial?.takeIf { id -> parents.any { it.id == id } })
             .showNow(parentFragmentManager, RecordCategoryAddSheetFragment.TAG)
     }
@@ -1174,14 +1198,17 @@ open class AddRecordFragment : Fragment() {
 
     private fun updateAssetSummary() {
         val noneLabel = R.string.record_asset_no_selection
-        textAssetSingleValue?.text = selectedAsset?.name ?: getString(noneLabel)
+        val sourceLabel = selectedAsset?.recordAssetLabel(requireContext())
+        textAssetSingleValue?.text = sourceLabel ?: getString(noneLabel)
         val sourceSelected = selectedAsset != null
-        textAssetValue.text = selectedAsset?.name
+        textAssetValue.text = sourceLabel
             ?: if (currentType == 2) {
                 getString(R.string.record_transfer_from_asset_hint)
             } else {
                 getString(noneLabel)
             }
+        textDestinationAssetValue.text = selectedDestinationAsset?.recordAssetLabel(requireContext())
+            ?: getString(R.string.record_transfer_to_asset_hint)
         textSourceAssetBalance?.text = transferBalanceLabel(selectedAsset)
         textDestinationAssetBalance?.text = transferBalanceLabel(selectedDestinationAsset)
         bindTransferAssetIcon(R.id.image_source_asset_icon, selectedAsset)
@@ -1254,6 +1281,8 @@ open class AddRecordFragment : Fragment() {
     }
 
     private fun updateCategorySummary() {
+        rootView?.findViewById<View>(R.id.record_category_reselect)?.visibility =
+            if (currentType in categoryChoices && selectedCategory == null) View.VISIBLE else View.GONE
         textCategoryValue?.text = selectedCategory?.id?.let(databaseHelper::buildCategoryPathLabel)
             ?: getString(R.string.record_category_unselected)
         imageCategoryIcon?.let { bindCategoryIcon(it, selectedCategory?.icon) }
@@ -1276,8 +1305,6 @@ open class AddRecordFragment : Fragment() {
     }
 
     private fun restoreSelections(state: RecordFormState) {
-        val categoryId = StableIdResolver.resolve(state.selectedCategoryId, currentCategories.mapTo(mutableSetOf()) { it.id })
-        selectedCategory = categoryId?.let { id -> currentCategories.firstOrNull { it.id == id && isLeafCategory(it) } }
         pendingCategoryId = state.pendingCategoryId?.takeIf { id -> currentCategories.any { it.id == id && isLeafCategory(it) } }
         updateAssetSummary()
         updateTransferRows()
@@ -1298,7 +1325,22 @@ open class AddRecordFragment : Fragment() {
         }
     }
 
+    private fun refreshSelectedLeaf(): Boolean {
+        if (currentType == 2) return true
+        val selected = selectedCategory ?: return true // Missing selection is handled by RecordEntryValidator.
+        val leaf = databaseHelper.getLeafCategoriesByType(currentType).firstOrNull { it.id == selected.id }
+        if (leaf != null) {
+            selectedCategory = leaf
+            return true
+        }
+        categoryChoices[currentType] = CATEGORY_RESELECTION_REQUIRED
+        loadCategories(currentType)
+        Toast.makeText(requireContext(), R.string.record_category_reselect, Toast.LENGTH_SHORT).show()
+        return false
+    }
+
     private fun saveRecord(shouldReturn: Boolean, openNewEntry: Boolean = false) {
+        if (showArchivedEditWarning() || !refreshSelectedLeaf()) return
         val amountStr = editAmount.text.toString().trim()
         val category = if (currentType == 2) "资产转资产" else selectedCategory?.name
         val description = editDescription.text.toString().trim()
@@ -1324,8 +1366,10 @@ open class AddRecordFragment : Fragment() {
                 RecordEntryValidator.Error.FEE_INVALID -> R.string.record_fee_invalid
                 RecordEntryValidator.Error.TRANSFER_ASSETS_REQUIRED -> R.string.record_transfer_select_assets
                 RecordEntryValidator.Error.TRANSFER_ASSETS_MUST_DIFFER -> R.string.record_transfer_same_asset
-                RecordEntryValidator.Error.CATEGORY_REQUIRED,
-                RecordEntryValidator.Error.CATEGORY_MUST_BE_LEAF -> R.string.validation_select_category
+                RecordEntryValidator.Error.CATEGORY_REQUIRED ->
+                    if (currentType in categoryChoices)
+                        R.string.record_category_reselect else R.string.record_category_leaf_required
+                RecordEntryValidator.Error.CATEGORY_MUST_BE_LEAF -> R.string.record_category_leaf_required
             }
             Toast.makeText(requireContext(), getString(message), Toast.LENGTH_SHORT).show()
             return
@@ -1378,12 +1422,37 @@ open class AddRecordFragment : Fragment() {
                 clearAmountAndDescription()
             }
         } else {
+            // The account can be archived after the form check but before the write transaction.
+            if (showArchivedEditWarning() || !refreshSelectedLeaf()) return
             Toast.makeText(
                 requireContext(),
                 getString(if (isEditing()) R.string.toast_update_failed else R.string.toast_save_failed),
                 Toast.LENGTH_SHORT
             ).show()
         }
+    }
+
+    private fun showArchivedEditWarning(): Boolean {
+        val editingId = editingRecordId ?: return false
+        if (archivedEditDialog?.isShowing == true) return true
+        val original = databaseHelper.getRecordById(editingId) ?: return false
+        val sourceId = when (currentType) {
+            1 -> incomeAssetId
+            2 -> transferSourceAssetId
+            else -> expenseAssetId
+        }
+        val destinationId = transferDestinationAssetId.takeIf { currentType == 2 }
+        val affectedIds = setOfNotNull(original.assetId, original.destinationAssetId, sourceId, destinationId)
+        if (affectedIds.isEmpty() || databaseHelper.getArchivedAssets().none { it.id in affectedIds }) return false
+
+        loadAssets()
+        archivedEditDialog = MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.record_update)
+            .setMessage(R.string.record_edit_archived_asset)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .setPositiveButton(R.string.content_description_back) { _, _ -> navigateBack() }
+            .show()
+        return true
     }
 
     private fun isEditing(): Boolean = editingRecordId != null && editingRecord != null
@@ -1502,6 +1571,8 @@ open class AddRecordFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        archivedEditDialog?.dismiss()
+        archivedEditDialog = null
         rootView?.viewTreeObserver?.let { observer ->
             imeGlobalLayoutListener?.let(observer::removeOnGlobalLayoutListener)
             windowFocusChangeListener?.let(observer::removeOnWindowFocusChangeListener)
@@ -1533,6 +1604,8 @@ open class AddRecordFragment : Fragment() {
             },
             selectedDate = selectedDate,
             selectedCategoryId = selectedCategory?.id,
+            expenseCategoryId = categoryChoices[0],
+            incomeCategoryId = categoryChoices[1],
             selectedAssetId = selectedAsset?.id,
             selectedDestinationAssetId = selectedDestinationAsset?.id,
             expenseAssetId = expenseAssetId,

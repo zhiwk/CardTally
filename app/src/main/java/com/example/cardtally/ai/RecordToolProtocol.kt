@@ -18,7 +18,9 @@ object RecordToolProtocol {
     data class Reply(val text: String, val calls: List<Call>) {
         val call: Call? get() = calls.singleOrNull()
     }
-    enum class FailureReason { EMPTY_MESSAGE, TOO_MANY_CALLS, UNREGISTERED_TOOL, INVALID_ARGUMENTS, MALFORMED_RESPONSE }
+    enum class FailureReason {
+        EMPTY_MESSAGE, INCOMPLETE_REPLY, TOO_MANY_CALLS, UNREGISTERED_TOOL, INVALID_ARGUMENTS, MALFORMED_RESPONSE
+    }
     /** Fixed reason codes only: never carry provider content or financial data into errors. */
     class ParseException(val reason: FailureReason) : IllegalArgumentException(reason.name)
 
@@ -33,7 +35,11 @@ object RecordToolProtocol {
     }
 
     private fun parseMessage(body: String): Reply {
-        val message = JSONObject(body).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        val choice = JSONObject(body).getJSONArray("choices").getJSONObject(0)
+        if (choice.optString("finish_reason") in setOf("length", "content_filter")) {
+            throw ParseException(FailureReason.INCOMPLETE_REPLY)
+        }
+        val message = choice.getJSONObject("message")
         val calls = message.optJSONArray("tool_calls")
         if (message.has("tool_calls") && !message.isNull("tool_calls") && calls == null)
             throw ParseException(FailureReason.MALFORMED_RESPONSE)
@@ -66,12 +72,47 @@ object RecordToolProtocol {
         return Call(id, name, args)
     }
 
-    fun systemMessage(today: String): JSONObject = JSONObject().put("role", "system").put("content", """
+    fun systemMessage(
+        today: String,
+        requestedStart: String? = null,
+        requestedEnd: String? = null,
+        requestedRanges: List<String> = emptyList()
+    ): JSONObject {
+        val ranges = requestedRanges.ifEmpty {
+            if (requestedStart != null && requestedEnd != null) {
+                listOf("$requestedStart through $requestedEnd")
+            } else emptyList()
+        }
+        val requestLine = when (ranges.size) {
+            0 -> ""
+            1 -> "\nThe user's explicit spending period is ${ranges[0]}, inclusive."
+            else -> "\nThe user's explicit spending periods are ${ranges.joinToString("; ")}, all inclusive."
+        }
+        val prompt = """
         You are CardTally's record assistant. Today is $today. Use the user's language.
         Tools operate only in the current ledger; never guess record, category or asset IDs.
         Obtain IDs from record_options/query_records/get_record when needed. Only leaf categories are valid.
-        Query pages contain at most 20 records; follow next_cursor to see additional records.
+        Query pages contain at most 20 records; use next_cursor for additional pages with the same filters.
+        start_date, end_date, keyword and category_id combine as an intersection (AND), including on later pages.
+        Keep every date and filter condition unchanged when following next_cursor; never drop a filter between pages.
+        Each query_records result reports its effective_query, returned_count and whether this page completes
+        that cursor chain (page_complete). Treat these deterministic facts as the completeness basis.
         Expense type=0, income=1, transfer=2. Money is a positive decimal yuan STRING, at most two decimal places.
+        Use query_records when asked about the user's recorded spending; prior conversation is not a fresh query.
+        For a spending review, "this month" means ${today.take(7)}-01 through $today, inclusive,
+        unless the user requests another range or future dates. Use explicit start_date and end_date.
+        In spending totals count type=0 amounts and type=2 fees only. A transfer's principal is not spending;
+        its fee can contribute to total spending but never to spending by category. Do not count income.
+        For spending advice, give up to three concrete actions followed by one or two short sentences of evidence.
+        Include the actual dates and material filters used. Completing all pages of a narrower, filtered or
+        different-date query does not cover an explicit spending period. When the user names multiple explicit
+        periods, address each period separately; covering one period never completes the others. Only unfiltered
+        queries whose fetched pages cover every requested period may be described as complete. Otherwise say
+        the advice is based on partial results, state the actual dates and filters covered, and never call it full-month
+        or present sample totals or patterns as full-month facts.
+        Distinguish getting no matching records from not running a query. Do not infer spending from missing data.
+        Do not repeat individual rows for an advice request: CardTally shows the native query evidence separately.
+        When the user explicitly asks to list records or see a particular record, answer that request directly.
         For expenses/income, asset_id may be omitted on create or set to null for no asset; never guess an asset.
         On update, omitting asset_id preserves the original; null explicitly clears it.
         Transfers always require two different non-null asset IDs.
@@ -89,7 +130,9 @@ object RecordToolProtocol {
         Historical conversation may include old local receipts. They are context, not current database truth
         or permission. Query current records/options again before proposing a write based on history.
         Never replay a historical operation or interpret an old confirmation as new authorization.
-    """.trimIndent())
+    """.trimIndent() + requestLine
+        return JSONObject().put("role", "system").put("content", prompt)
+    }
 
     fun tools(allowWrites: Boolean = true): JSONArray {
         fun field(type: String, description: String) = JSONObject().put("type", type).put("description", description)
@@ -111,8 +154,8 @@ object RecordToolProtocol {
         val query = JSONObject()
             .put("start_date", field("string", "Optional inclusive start YYYY-MM-DD"))
             .put("end_date", field("string", "Optional inclusive end YYYY-MM-DD"))
-            .put("keyword", field("string", "Optional search text"))
-            .put("category_id", field("integer", "Optional leaf category ID"))
+            .put("keyword", field("string", "Optional search text; combined with date and category filters as AND"))
+            .put("category_id", field("integer", "Optional leaf category ID; combined with keyword and date filters as AND"))
             .put("after", JSONObject().put("type", "object").put("additionalProperties", false)
                 .put("required", JSONArray(listOf("date", "sort_order", "record_id")))
                 .put("properties", JSONObject().put("date", field("string", "Cursor date"))
@@ -121,7 +164,7 @@ object RecordToolProtocol {
         val definitions = JSONArray()
             .put(tool("record_options", "Get this ledger's available asset IDs/names and leaf category IDs/paths. No balances. Up to 100 of each; use keyword to narrow.",
                 JSONObject().put("keyword", field("string", "Optional asset/category name filter"))))
-            .put(tool("query_records", "Search current ledger records with cursor pagination.", query))
+            .put(tool("query_records", "Search current ledger records with cursor pagination. All date, keyword and category filters combine as AND; keep identical filters on later pages.", query))
             .put(tool("get_record", "Read one current-ledger record by its ID.", JSONObject().put("record_id", field("integer", "Record ID")), listOf("record_id")))
             .put(tool("create_record", "Propose one new record; native confirmation required.", record, listOf("date", "amount", "type")))
             .put(tool("update_record", "Propose changes to one record. Omitted fields retain their old values.",

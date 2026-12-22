@@ -9,18 +9,26 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.adapter.DateGroupAdapter
+import com.example.cardtally.adapter.CategorySelectorAdapter
+import com.example.cardtally.adapter.RecordCategoryGroupAdapter
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.DateGroup
 import com.example.cardtally.model.Record
+import com.example.cardtally.model.RecurringRecord
 import com.example.cardtally.state.RecordFormState
 import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.util.LedgerSession
+import com.example.cardtally.util.CategoryHierarchySettingsHelper
+import com.example.cardtally.util.RecordEntryMode
+import com.example.cardtally.util.RecordEntryModePreferences
+import com.example.cardtally.util.RecordCategoryOrderPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -335,6 +343,220 @@ class RecordPresentationTest {
             }
         }
     }
+
+    @Test
+    fun standardEntry_deepSameNameLeavesSurviveReorderingAndTransferRecreation() =
+        checkCategoryChoices(RecordEntryMode.STANDARD, editing = false)
+
+    @Test
+    fun quickEditor_keepsSeparateChoicesAcrossTransferRecreationAndSavesLeaf() =
+        checkCategoryChoices(RecordEntryMode.QUICK, editing = true)
+
+    @Test
+    fun standardEditor_restoresOriginalLeafButNeverSubstitutesForAnInvalidNewChoice() =
+        checkCategoryChoices(RecordEntryMode.STANDARD, editing = true, invalidate = true)
+
+    @Test
+    fun quickEntry_invalidChoiceRequiresReselectionEvenAfterRecreation() =
+        checkCategoryChoices(RecordEntryMode.QUICK, editing = false, invalidate = true)
+
+    @Test
+    fun firstDefault_survivesReorderingBeforeFirstTypeSwitch() = withIsolatedDatabase { helper ->
+        val context = instrumentation.targetContext
+        val oldMode = RecordEntryModePreferences.getMode(context)
+        val prefs = context.getSharedPreferences("record_category_order_prefs", android.content.Context.MODE_PRIVATE)
+        val oldOrder = prefs.getString("quick_0", null)
+        val first = helper.addCategory(Category(name = "Initial"))
+        val second = helper.addCategory(Category(name = "Moved"))
+        try {
+            RecordEntryModePreferences.saveMode(context, RecordEntryMode.QUICK)
+            RecordCategoryOrderPreferences.saveOrder(context, 0, true, listOf(first, second))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val entry = AddRecordFragment()
+                    activity.supportFragmentManager.beginTransaction().replace(R.id.fragment_container, entry).commitNow()
+                    val root = entry.requireView()
+                    val grid = root.findViewById<RecyclerView>(R.id.recycler_quick_categories)
+                    val adapter = grid.adapter as CategorySelectorAdapter
+                    assertEquals(first, adapter.getSelectedCategoryId())
+                    RecordCategoryOrderPreferences.saveOrder(context, 0, true, listOf(second, first))
+                    root.findViewById<View>(R.id.btn_income).performClick()
+                    root.findViewById<View>(R.id.btn_expense).performClick()
+                    assertEquals(second, adapter.categoryIdsInOrder().first())
+                    assertEquals(first, adapter.getSelectedCategoryId())
+                }
+            }
+        } finally {
+            prefs.edit().putString("quick_0", oldOrder).apply()
+            RecordEntryModePreferences.saveMode(context, oldMode)
+        }
+    }
+
+    @Test
+    fun recurringEditor_tappingCurrentTypePreservesVisibleBranchButChangingTypeClearsIt() =
+        withIsolatedDatabase { helper ->
+            val group = helper.addCategory(Category(name = "First", type = 1))
+            val other = helper.addCategory(Category(name = "Second", type = 1))
+            val leaf = helper.addCategory(Category(name = "Same", type = 1, parentId = group))
+            helper.addCategory(Category(name = "Same", type = 1, parentId = other))
+            val id = helper.saveRecurringRecord(RecurringRecord(
+                ledgerId = helper.getCurrentLedger()!!.id, type = 1, name = "Fixture", amountMinor = 100L,
+                categoryId = leaf, categoryName = "Same", categoryPath = "First / Same",
+                startDate = "2099-01-01", enabled = false
+            ))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val entry = RecurringRecordEditFragment.newInstance(id)
+                    activity.supportFragmentManager.beginTransaction().replace(R.id.fragment_container, entry).commitNow()
+                    val root = entry.requireView()
+                    val label = root.findViewById<TextView>(R.id.value_recurring_category)
+                    assertEquals("First / Same", label.text.toString())
+                    root.findViewById<View>(R.id.recurring_type_income).performClick()
+                    assertEquals("First / Same", label.text.toString())
+                    root.findViewById<View>(R.id.recurring_type_expense).performClick()
+                    assertEquals(activity.getString(R.string.recurring_select), label.text.toString())
+                }
+            }
+        }
+
+    private fun checkCategoryChoices(mode: RecordEntryMode, editing: Boolean, invalidate: Boolean = false) =
+        withIsolatedDatabase { helper ->
+            val context = instrumentation.targetContext
+            val oldMode = RecordEntryModePreferences.getMode(context)
+            val oldDepth = CategoryHierarchySettingsHelper.getCategoryMaxDepth(context)
+            try {
+                RecordEntryModePreferences.saveMode(context, mode)
+                CategoryHierarchySettingsHelper.saveCategoryMaxDepth(context, 5)
+                fun add(name: String, parent: Long? = null, type: Int = 0) =
+                    helper.addCategory(Category(name = name, parentId = parent, type = type)).also { assertTrue(it > 0) }
+                val group = add("Fixture")
+                val original = add("Shared", add("Nested", add("A", group)))
+                val branch = add("B", group)
+                val chosen = add("Shared", add("Nested", branch))
+                val ordinary = add("Unique")
+                val income = add("Pay", type = 1)
+                val recordId = if (editing) helper.addRecord(Record(
+                    date = "2026-08-03", amount = 1.0, type = 0, category = "Shared", categoryId = original
+                )).also { assertTrue(it > 0) } else null
+                fun standard(root: View) = root.findViewById<RecyclerView>(R.id.recycler_standard_categories)
+                    .adapter as RecordCategoryGroupAdapter
+                fun quick(root: View) = root.findViewById<RecyclerView>(R.id.recycler_quick_categories)
+                    .adapter as CategorySelectorAdapter
+                fun selected(root: View) = if (mode == RecordEntryMode.STANDARD)
+                    standard(root).getSelectedCategoryId() else quick(root).getSelectedCategoryId()
+                fun pick(root: View, id: Long) {
+                    val parent = FrameLayout(root.context)
+                    if (mode == RecordEntryMode.QUICK) {
+                        val adapter = quick(root)
+                        val holder = adapter.createViewHolder(parent, 0)
+                        if (id == chosen) {
+                            adapter.onBindViewHolder(holder, adapter.categoryIdsInOrder().indexOf(original))
+                            assertEquals("Fixture / A / Nested / Shared", holder.textName.text.toString())
+                            adapter.onBindViewHolder(holder, adapter.itemCount - 1)
+                            assertEquals(context.getString(R.string.record_category_quick_add), holder.textName.text.toString())
+                            assertEquals(1, holder.textName.maxLines)
+                            adapter.onBindViewHolder(holder, adapter.categoryIdsInOrder().indexOf(ordinary))
+                            assertEquals("Unique", holder.textName.text.toString())
+                            assertEquals(1, holder.textName.maxLines)
+                            assertTrue(holder.textName.isSelected)
+                        }
+                        adapter.bindViewHolder(holder, adapter.categoryIdsInOrder().indexOf(id))
+                        assertEquals(helper.buildCategoryPathLabel(id), holder.itemView.contentDescription.toString())
+                        if (id == chosen) {
+                            assertEquals("Fixture / B / Nested / Shared", holder.textName.text.toString())
+                            assertEquals(View.VISIBLE, holder.textName.visibility)
+                            holder.itemView.measure(
+                                View.MeasureSpec.makeMeasureSpec((64 * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                            )
+                            holder.itemView.layout(0, 0, holder.itemView.measuredWidth, holder.itemView.measuredHeight)
+                            val layout = requireNotNull(holder.textName.layout)
+                            assertTrue(layout.lineCount > 1)
+                            assertEquals(holder.textName.length(), layout.getLineEnd(layout.lineCount - 1))
+                            assertNull(holder.textName.ellipsize)
+                            adapter.onBindViewHolder(holder, adapter.categoryIdsInOrder().indexOf(chosen))
+                            assertEquals("Fixture / B / Nested / Shared", holder.textName.text.toString())
+                            adapter.onBindViewHolder(holder, adapter.categoryIdsInOrder().indexOf(original))
+                            assertEquals("Fixture / A / Nested / Shared", holder.textName.text.toString())
+                            // The previous assertion deliberately rebound the reused holder to
+                            // the other leaf; bind the intended row again before performing its click.
+                            adapter.onBindViewHolder(holder, adapter.categoryIdsInOrder().indexOf(chosen))
+                            assertEquals("Fixture / B / Nested / Shared", holder.textName.text.toString())
+                        } else assertEquals(1, holder.textName.maxLines)
+                        holder.itemView.performClick()
+                    } else {
+                        val adapter = standard(root)
+                        val index = adapter.parentIdsInOrder().indexOf(if (id == chosen) group else id)
+                        adapter.moveParent(index, 0)
+                        fun bindCard(): View = adapter.createViewHolder(parent, 0).also { adapter.bindViewHolder(it, 0) }.itemView
+                        var card = bindCard()
+                        val header = card.findViewById<View>(R.id.record_category_group_header)
+                        if (id == chosen) {
+                            assertTrue(!header.isSelected)
+                            if (card.findViewById<View>(R.id.children_container).visibility != View.VISIBLE) {
+                                header.performClick()
+                                card = bindCard()
+                            }
+                            assertTrue(allText(card).contains("Fixture / B / Nested"))
+                            val matches = ArrayList<View>()
+                            card.findViewsWithText(matches, "Fixture / B / Nested / Shared", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                            matches.single().performClick()
+                        } else header.performClick()
+                    }
+                    assertEquals(id, selected(root))
+                }
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        val entry = recordId?.let { EditRecordFragment.newInstance(it) } ?: AddRecordFragment()
+                        activity.supportFragmentManager.beginTransaction().replace(R.id.fragment_container, entry).commitNow()
+                        val root = entry.requireView()
+                        if (editing) {
+                            root.findViewById<View>(R.id.btn_transfer).performClick()
+                            root.findViewById<View>(R.id.btn_expense).performClick()
+                            assertEquals(original, selected(root))
+                        }
+                        pick(root, chosen)
+                        root.findViewById<View>(R.id.btn_income).performClick()
+                        pick(root, income)
+                        root.findViewById<View>(R.id.btn_transfer).performClick()
+                        assertNull(selected(root))
+                    }
+                    if (invalidate) {
+                        if (editing) add("Child", chosen) else helper.deleteCategory(chosen)
+                    }
+                    scenario.recreate()
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        val root = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)!!.requireView()
+                        root.findViewById<View>(R.id.btn_income).performClick()
+                        assertEquals(income, selected(root))
+                        root.findViewById<View>(R.id.btn_expense).performClick()
+                        if (invalidate) {
+                            assertNull(selected(root))
+                            assertEquals(View.VISIBLE, root.findViewById<View>(R.id.record_category_reselect).visibility)
+                            root.findViewById<View>(R.id.btn_income).performClick()
+                            root.findViewById<View>(R.id.btn_expense).performClick()
+                            assertNull(selected(root))
+                        } else assertEquals(chosen, selected(root))
+                        root.findViewById<EditText>(R.id.edit_amount).setText("7")
+                        root.findViewById<View>(R.id.btn_save_and_add).performClick()
+                    }
+                    val records = helper.getAllRecords()
+                    if (invalidate) {
+                        assertEquals(if (editing) listOf(original) else emptyList<Long>(), records.map { it.categoryId })
+                    } else {
+                        assertEquals(chosen, records.single().categoryId)
+                        assertEquals("Fixture / B / Nested / Shared", records.single().categoryPathSnapshot)
+                    }
+                }
+            } finally {
+                RecordEntryModePreferences.saveMode(context, oldMode)
+                CategoryHierarchySettingsHelper.saveCategoryMaxDepth(context, oldDepth)
+            }
+        }
 
     private fun withIsolatedDatabase(check: (DatabaseHelper) -> Unit) {
         IsolatedTestGuard.requireIsolatedBuild()

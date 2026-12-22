@@ -22,15 +22,15 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.GridLayoutManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.database.RecurringSaveResult
+import com.example.cardtally.database.RecurringStartChoice
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.RecurringRecord
 import com.example.cardtally.adapter.RecordCategoryTreeAdapter
 import com.example.cardtally.adapter.RecordCategoryGroupAdapter
 import com.example.cardtally.adapter.CategorySelectorAdapter
-import com.example.cardtally.util.LedgerSession
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecurringRecordScheduler
-import com.example.cardtally.util.RecurringScheduleCalculator
 import com.example.cardtally.util.DateSelectionSheet
 import com.example.cardtally.util.AmountKeypadController
 import com.example.cardtally.util.AmountKeypadCompletionMode
@@ -44,11 +44,13 @@ import kotlin.math.roundToInt
 
 class RecurringRecordEditFragment : Fragment() {
     private lateinit var database: DatabaseHelper
+    private var startDialog: AlertDialog? = null
     private var recurringId: Long? = null
     private var type = 0
     private var categoryId: Long? = null
     private var categoryName = ""
     private var categoryPath: String? = null
+    private var categoryDisplayPath: String? = null
     private var assetId: Long? = null
     private var assetSource: String? = null
     private var destinationAssetId: Long? = null
@@ -108,6 +110,10 @@ class RecurringRecordEditFragment : Fragment() {
         textEnd = view.findViewById(R.id.text_recurring_end_date)
         valueLedger = view.findViewById(R.id.value_recurring_ledger)
         valueCategory = view.findViewById(R.id.value_recurring_category)
+        textCategory.minimumHeight = dp(52)
+        textCategory.layoutParams = textCategory.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+        valueCategory.maxLines = Int.MAX_VALUE
+        valueCategory.ellipsize = null
         valueAsset = view.findViewById(R.id.value_recurring_asset)
         valueDestinationAsset = view.findViewById(R.id.value_recurring_destination_asset)
         valueFrequency = view.findViewById(R.id.value_recurring_frequency)
@@ -182,6 +188,8 @@ class RecurringRecordEditFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        startDialog?.dismiss()
+        startDialog = null
         if (::database.isInitialized) database.close()
         super.onDestroyView()
     }
@@ -191,6 +199,7 @@ class RecurringRecordEditFragment : Fragment() {
         categoryId = item.categoryId
         categoryName = item.categoryName
         categoryPath = item.categoryPath
+        categoryDisplayPath = duplicateCategoryPath()
         assetId = item.assetId
         assetSource = item.assetSource
         destinationAssetId = item.destinationAssetId
@@ -211,9 +220,16 @@ class RecurringRecordEditFragment : Fragment() {
         editNote.setText(item.note.orEmpty())
     }
 
+    private fun duplicateCategoryPath(): String? {
+        val id = categoryId ?: return null
+        val leaves = database.getLeafCategoriesByType(type)
+        val leaf = leaves.firstOrNull { it.id == id } ?: return null
+        return if (leaves.any { it.id != id && it.name == leaf.name }) database.buildCategoryPathLabel(id) else null
+    }
+
     private fun bindLabels() {
         valueLedger.text = ledgerName.ifBlank { database.getCurrentLedger()?.name ?: getString(R.string.recurring_select) }
-        valueCategory.text = categoryName.ifBlank { getString(R.string.recurring_select) }
+        valueCategory.text = categoryDisplayPath ?: categoryName.ifBlank { getString(R.string.recurring_select) }
         valueAsset.text = assetSource ?: getString(R.string.recurring_select)
         valueDestinationAsset.text = destinationAssetSource ?: getString(R.string.recurring_select)
         textCategory.visibility = if (type == 2) View.GONE else View.VISIBLE
@@ -229,10 +245,12 @@ class RecurringRecordEditFragment : Fragment() {
     }
 
     private fun selectType(which: Int) {
+        if (which == type) return
         type = which
         categoryId = null
         categoryName = ""
         categoryPath = null
+        categoryDisplayPath = null
         if (type != 2) {
             destinationAssetId = null
             destinationAssetSource = null
@@ -277,7 +295,7 @@ class RecurringRecordEditFragment : Fragment() {
                 setOnClickListener {
                     ledgerId = ledger.id
                     ledgerName = ledger.name
-                    categoryId = null; categoryName = ""; categoryPath = null
+                    categoryId = null; categoryName = ""; categoryPath = null; categoryDisplayPath = null
                     assetId = null; assetSource = null; destinationAssetId = null; destinationAssetSource = null
                     dialog.dismiss(); bindLabels()
                 }
@@ -312,6 +330,7 @@ class RecurringRecordEditFragment : Fragment() {
             categoryId = category.id
             categoryName = category.name
             categoryPath = database.buildCategoryPathLabel(category.id)
+            categoryDisplayPath = duplicateCategoryPath()
             dialog.dismiss()
             bindLabels()
         }
@@ -657,7 +676,6 @@ class RecurringRecordEditFragment : Fragment() {
             Toast.makeText(requireContext(), R.string.recurring_category, Toast.LENGTH_SHORT).show()
             return
         }
-        val existing = recurringId?.let(database::getRecurringRecordById)
         val item = RecurringRecord(
             id = recurringId ?: 0L,
             ledgerId = ledgerId ?: database.getCurrentLedger()?.id ?: 0L,
@@ -680,17 +698,45 @@ class RecurringRecordEditFragment : Fragment() {
             intervalDays = intervalDays,
             startDate = startDate,
             endDate = endDate,
-            enabled = switchEnabled.isChecked,
-            nextDueDate = if (existing == null || scheduleChanged(existing)) initialDueDate() else existing.nextDueDate
+            enabled = switchEnabled.isChecked
         )
-        runCatching { database.saveRecurringRecord(item) }
-            .onSuccess {
+        saveDraft(item)
+    }
+
+    private fun saveDraft(item: RecurringRecord, choice: RecurringStartChoice? = null) {
+        val result = runCatching { database.saveRecurringEdit(item, choice) }.getOrElse {
+            Toast.makeText(requireContext(), R.string.recurring_save_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        when (result) {
+            is RecurringSaveResult.ChooseStart -> chooseStart(item, result)
+            RecurringSaveResult.DateChanged ->
+                Toast.makeText(requireContext(), R.string.recurring_start_date_changed, Toast.LENGTH_LONG).show()
+            is RecurringSaveResult.Saved -> {
                 database.processDueRecurringRecordsForAllLedgers()
                 RecurringRecordScheduler.schedule(requireContext())
                 Toast.makeText(requireContext(), R.string.recurring_save_success, Toast.LENGTH_SHORT).show()
                 parentFragmentManager.popBackStack()
             }
-            .onFailure { Toast.makeText(requireContext(), it.message ?: getString(R.string.recurring_save), Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun chooseStart(item: RecurringRecord, prompt: RecurringSaveResult.ChooseStart) {
+        prepareForSelector()
+        val later = prompt.firstIfSkipped?.let { getString(R.string.recurring_start_later, it) }
+            ?: getString(R.string.recurring_start_no_dates)
+        startDialog?.dismiss()
+        startDialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.recurring_start_choice)
+            .setMessage(getString(R.string.recurring_start_explanation, prompt.today, later))
+            .setPositiveButton(R.string.recurring_start_today_confirm) { _, _ ->
+                saveDraft(item, RecurringStartChoice(prompt, includeToday = true))
+            }
+            .setNeutralButton(R.string.recurring_start_tomorrow) { _, _ ->
+                saveDraft(item, RecurringStartChoice(prompt, includeToday = false))
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun confirmDelete() {
@@ -712,30 +758,6 @@ class RecurringRecordEditFragment : Fragment() {
 
     private fun weeklyDayLabel(day: Int): String =
         listOf("一", "二", "三", "四", "五", "六", "日")[day.coerceIn(1, 7) - 1]
-
-    private fun scheduleChanged(existing: RecurringRecord): Boolean =
-        existing.frequency != frequency ||
-            existing.weeklyDay != weeklyDay ||
-            existing.monthlyDay != monthlyDay ||
-            existing.yearlyMonth != yearlyMonth ||
-            existing.yearlyDay != yearlyDay ||
-            existing.intervalDays != intervalDays ||
-            existing.destinationAssetId != destinationAssetId ||
-            existing.startDate != startDate
-
-    private fun initialDueDate(): String {
-        return RecurringScheduleCalculator.initialDueDate(
-            startDate,
-            RecurringRecord(
-                frequency = frequency,
-                weeklyDay = weeklyDay,
-                monthlyDay = monthlyDay,
-                yearlyMonth = yearlyMonth,
-                yearlyDay = yearlyDay,
-                intervalDays = intervalDays
-            )
-        )
-    }
 
     companion object {
         private const val ARG_ID = "recurring_id"

@@ -4,8 +4,7 @@
     android:id="@+id/record_category_group"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:clickable="true"
-    android:focusable="true"
+    android:importantForAccessibility="no"
     android:foreground="@android:color/transparent"
     android:layout_marginBottom="8dp"
     app:cardBackgroundColor="?attr/cardSurfaceColor"
@@ -23,7 +22,9 @@
         <LinearLayout
             android:id="@+id/record_category_group_header"
             android:layout_width="match_parent"
-            android:layout_height="52dp"
+            android:layout_height="wrap_content"
+            android:minHeight="52dp"
+            android:focusable="true"
             android:background="@android:color/transparent"
             android:gravity="center_vertical"
             android:paddingHorizontal="12dp">
@@ -55,26 +56,26 @@
                 android:textSize="16sp"
                 android:textStyle="normal" />
 
-            <TextView
-                android:id="@+id/text_selected_child"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:ellipsize="end"
-                android:maxEms="6"
-                android:maxLines="1"
-                android:textColor="@color/onPrimaryContainer_light"
-                android:textSize="14sp"
-                android:visibility="gone" />
-
             <ImageView
                 android:id="@+id/image_expand"
                 android:layout_width="24dp"
                 android:layout_height="24dp"
-                android:contentDescription="@string/category_expand_content_description"
+                android:contentDescription="@null"
                 android:src="@drawable/ic_expand_more"
                 app:tint="@color/onSurfaceVariant_light" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/text_selected_child"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="60dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="8dp"
+            android:importantForAccessibility="no"
+            android:textColor="@color/onPrimaryContainer_light"
+            android:textSize="14sp"
+            android:visibility="gone" />
 
         <LinearLayout
             android:id="@+id/children_container"

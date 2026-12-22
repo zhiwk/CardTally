@@ -10,6 +10,8 @@ internal class RecordAssetBalanceRepository(
     private val assetScope: () -> String,
     private val columns: Columns
 ) {
+    class AssetUnavailableException : IllegalStateException()
+
     data class Columns(
         val assetsTable: String,
         val assetId: String,
@@ -41,32 +43,51 @@ internal class RecordAssetBalanceRepository(
         return true
     }
 
-    fun applyRecordEffect(db: SQLiteDatabase, record: Record, reverse: Boolean) {
-        val direction = if (reverse) -1 else 1
-        when (record.type) {
-            0 -> record.assetId?.let { check(updateAssetAmount(db, it, record.amount * direction, false)) }
-            1 -> record.assetId?.let { check(updateAssetAmount(db, it, record.amount * direction, true)) }
-            2 -> {
-                val transferOut = record.amount + record.fee
-                record.assetId?.let { check(updateAssetAmount(db, it, transferOut * direction, false)) }
-                record.destinationAssetId?.let { check(updateAssetAmount(db, it, record.amount * direction, true)) }
+    fun availability(db: SQLiteDatabase, assetId: Long): AssetAvailability {
+        val selection = "${assetScope()} AND ${columns.assetId} = ?"
+        return db.rawQuery(
+            "SELECT ${columns.assetArchived} FROM ${columns.assetsTable} WHERE $selection LIMIT 1",
+            arrayOf(assetId.toString())
+        ).use { cursor ->
+            when {
+                !cursor.moveToFirst() -> AssetAvailability.UNAVAILABLE
+                cursor.getInt(0) == 0 -> AssetAvailability.ACTIVE
+                else -> AssetAvailability.ARCHIVED
             }
         }
     }
 
-    private fun updateAssetAmount(db: SQLiteDatabase, assetId: Long, amount: Double, isAdd: Boolean): Boolean {
+    fun applyRecordEffect(db: SQLiteDatabase, record: Record, reverse: Boolean) {
+        val direction = if (reverse) -1 else 1
+        when (record.type) {
+            0 -> record.assetId?.let { updateAssetAmount(db, it, record.amount * direction, false) }
+            1 -> record.assetId?.let { updateAssetAmount(db, it, record.amount * direction, true) }
+            2 -> {
+                val transferOut = record.amount + record.fee
+                record.assetId?.let { updateAssetAmount(db, it, transferOut * direction, false) }
+                record.destinationAssetId?.let { updateAssetAmount(db, it, record.amount * direction, true) }
+            }
+        }
+    }
+
+    private fun updateAssetAmount(db: SQLiteDatabase, assetId: Long, amount: Double, isAdd: Boolean) {
+        val selection = "${assetScope()} AND ${columns.assetId} = ? AND ${columns.assetArchived} = 0"
+        val args = arrayOf(assetId.toString())
         val currentAmount = db.rawQuery(
-            "SELECT ${columns.assetAmount} FROM ${columns.assetsTable} WHERE ${assetScope()} " +
-                "AND ${columns.assetId} = ? AND ${columns.assetArchived} = 0 LIMIT 1",
-            arrayOf(assetId.toString())
-        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else return false }
+            "SELECT ${columns.assetAmount} FROM ${columns.assetsTable} WHERE $selection LIMIT 1",
+            args
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) throw AssetUnavailableException()
+            cursor.getLong(0)
+        }
         val amountMinor = requireNotNull(Money.toMinor(amount))
         val newAmount = if (isAdd) currentAmount + amountMinor else currentAmount - amountMinor
-        return db.update(
+        val rowsAffected = db.update(
             columns.assetsTable,
             ContentValues().apply { put(columns.assetAmount, newAmount) },
-            "${assetScope()} AND ${columns.assetId} = ? AND ${columns.assetArchived} = 0",
-            arrayOf(assetId.toString())
-        ) == 1
+            selection,
+            args
+        )
+        if (rowsAffected != 1) throw AssetUnavailableException()
     }
 }

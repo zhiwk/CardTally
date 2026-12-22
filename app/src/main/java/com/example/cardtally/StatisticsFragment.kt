@@ -40,9 +40,13 @@ import com.example.cardtally.util.LedgerUxPreferences
 import com.example.cardtally.util.LedgerView
 import com.example.cardtally.util.ThemeColorHelper
 import com.example.cardtally.util.normalizeStatisticsCategoryLabel
+import com.example.cardtally.util.StatisticsPeriodSelection
 import com.example.cardtally.util.StatisticsRankingMode
 import com.example.cardtally.util.StatisticsRankingModePreferences
 import com.example.cardtally.util.StatisticsRankingBuilder
+import com.example.cardtally.util.deleteRecordSafely
+import com.example.cardtally.util.isSuccessfulDeletion
+import com.example.cardtally.util.recordDeletionFailureMessage
 import com.example.cardtally.view.LedgerDonutChartView
 import com.example.cardtally.view.LedgerLineChartView
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -118,6 +122,8 @@ class StatisticsFragment : Fragment() {
         if (statisticsPageAdapters.isNotEmpty()) statisticsAdapter = statisticsPageAdapters[type]
     }
     override fun onDestroyView() {
+        activePeriodDialogForTest?.dismiss()
+        activePeriodDialogForTest = null
         fabScroll?.disposeFab()
         fabScroll = null
         statisticsPager?.unregisterOnPageChangeCallback(statisticsPageCallback)
@@ -179,6 +185,8 @@ class StatisticsFragment : Fragment() {
     private var currentRankingMode = StatisticsRankingMode.SECONDARY
     private var openFilterSurface = FilterSurface.NONE
     private var restoredLedgerState: LedgerScreenState? = null
+    private var suppressPeriodToggleCallback = false
+    internal var activePeriodDialogForTest: BottomSheetDialog? = null
 
     companion object {
         private const val VIEW_MODE_STATISTICS = 0
@@ -321,14 +329,10 @@ class StatisticsFragment : Fragment() {
 
 
         togglePeriodPreset.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
+            if (suppressPeriodToggleCallback || !isChecked) return@addOnButtonCheckedListener
             if (checkedId == R.id.btn_period_all) {
-                if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM ||
-                    currentPeriodPreset == LedgerPeriodPreset.ALL) return@addOnButtonCheckedListener
-                clearTopPeriodToggleSelection()
-                currentPeriodPreset = LedgerPeriodPreset.CUSTOM
-                currentRange = LedgerDateRange(null, null)
-                renderCurrentView()
+                // The custom tab only opens the picker; it never applies a range directly.
+                syncPeriodToggleSelection()
                 return@addOnButtonCheckedListener
             }
             currentPeriodPreset = when (checkedId) {
@@ -342,6 +346,10 @@ class StatisticsFragment : Fragment() {
 
         layoutModeSelector.setOnClickListener { showModeMenu() }
         layoutRangeSelector.setOnClickListener { showCustomPeriodSheet() }
+        view.findViewById<MaterialButton>(R.id.btn_period_all).setOnClickListener {
+            syncPeriodToggleSelection()
+            showCustomPeriodSheet()
+        }
         fabAdd.setOnClickListener {
             parentFragmentManager.beginTransaction()
                 .replace(R.id.fragment_container, AddRecordFragment())
@@ -350,9 +358,6 @@ class StatisticsFragment : Fragment() {
         }
 
         checkPeriodToggle(togglePeriodPreset, currentPeriodPreset, false)
-        if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM) {
-            clearTopPeriodToggleSelection()
-        }
 
         if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM || currentPeriodPreset == LedgerPeriodPreset.ALL) {
             toggleChartMode.visibility = View.GONE
@@ -908,14 +913,19 @@ class StatisticsFragment : Fragment() {
     }
 
     private fun showCustomPeriodSheet() {
+        if (activePeriodDialogForTest?.isShowing == true) return
+        // Draft dates live only in this dialog and are never persisted or applied until Confirm.
+        // Recreation keeps the applied period and reopens the picker from that applied state.
         openFilterSurface = FilterSurface.PERIOD
         val dialog = BottomSheetDialog(requireContext())
+        activePeriodDialogForTest = dialog
         val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_ledger_period, null)
         com.example.cardtally.util.WeekStartPreferences.bindHeader(sheetView)
         dialog.setContentView(sheetView)
 
         val textSelectionLabel = sheetView.findViewById<TextView>(R.id.text_period_selection_label)
         val textSheetHint = sheetView.findViewById<TextView>(R.id.text_period_sheet_hint)
+        textSheetHint.setText(R.string.statistics_period_sheet_hint)
         val layoutCalendarSection = sheetView.findViewById<View>(R.id.layout_period_calendar_section)
         val monthTitle = sheetView.findViewById<TextView>(R.id.text_period_month_title)
         val selectionValue = sheetView.findViewById<TextView>(R.id.text_period_selection_value)
@@ -924,10 +934,11 @@ class StatisticsFragment : Fragment() {
         val btnNextMonth = sheetView.findViewById<ImageButton>(R.id.btn_period_next_month)
         val btnApply = sheetView.findViewById<MaterialButton>(R.id.btn_period_apply)
         val btnClear = sheetView.findViewById<MaterialButton>(R.id.btn_period_clear)
+        btnClear.text = getString(R.string.statistics_period_reset_all)
 
         var localPreset = LedgerPeriodPreset.CUSTOM
-        // ALL may carry record bounds for rendering, but the picker must show no date restriction.
-        var localRange = if (currentPeriodPreset == LedgerPeriodPreset.ALL) LedgerDateRange(null, null) else currentRange
+        // A non-custom preset starts with an empty all-history draft; reopening CUSTOM edits it.
+        var localRange = StatisticsPeriodSelection.initialRange(currentPeriodPreset, currentRange)
         val baseDate = localRange.startDate ?: databaseHelper.getCurrentDate()
         var displayYear = baseDate.substring(0, 4).toInt()
         var displayMonth = baseDate.substring(5, 7).toInt() - 1
@@ -938,15 +949,10 @@ class StatisticsFragment : Fragment() {
         adapter = LedgerCalendarAdapter { day ->
             val selectedDate = day.isoDate ?: return@LedgerCalendarAdapter
             localPreset = LedgerPeriodPreset.CUSTOM
-            if (tempStart == null || tempEnd != null) {
-                tempStart = selectedDate
-                tempEnd = null
-            } else {
-                val normalized = LedgerPeriodHelper.normalizeRange(tempStart, selectedDate)
-                tempStart = normalized.startDate
-                tempEnd = normalized.endDate
-            }
-            localRange = LedgerDateRange(tempStart, tempEnd)
+            val selected = StatisticsPeriodSelection.selectDate(tempStart, tempEnd, selectedDate)
+            tempStart = selected.startDate
+            tempEnd = selected.endDate
+            localRange = selected
             renderPeriodSheet(
                 selectionLabel = textSelectionLabel,
                 sheetHint = textSheetHint,
@@ -981,7 +987,11 @@ class StatisticsFragment : Fragment() {
             btnApply = btnApply
         )
 
-        dialog.setOnDismissListener { openFilterSurface = FilterSurface.NONE }
+        dialog.setOnDismissListener {
+            if (activePeriodDialogForTest === dialog) activePeriodDialogForTest = null
+            openFilterSurface = FilterSurface.NONE
+            syncPeriodToggleSelection()
+        }
         sheetView.findViewById<ImageButton>(R.id.btn_close_period_sheet).setOnClickListener {
             dialog.dismiss()
         }
@@ -1025,9 +1035,10 @@ class StatisticsFragment : Fragment() {
         }
         btnClear.setOnClickListener {
             localPreset = LedgerPeriodPreset.CUSTOM
-            tempStart = null
-            tempEnd = null
-            localRange = LedgerDateRange(null, null)
+            val cleared = StatisticsPeriodSelection.resetRange()
+            tempStart = cleared.startDate
+            tempEnd = cleared.endDate
+            localRange = cleared
             renderPeriodSheet(
                 selectionLabel = textSelectionLabel,
                 sheetHint = textSheetHint,
@@ -1046,9 +1057,7 @@ class StatisticsFragment : Fragment() {
         btnApply.setOnClickListener {
             if (!canApplyPeriodSelection(localPreset, localRange)) return@setOnClickListener
             // Commit an empty draft as the existing canonical ALL state, not invalid CUSTOM.
-            currentPeriodPreset = if (localRange.startDate == null && localRange.endDate == null) {
-                LedgerPeriodPreset.ALL
-            } else localPreset
+            currentPeriodPreset = StatisticsPeriodSelection.confirmedPreset(localRange)
             currentRange = if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM) {
                 LedgerPeriodHelper.normalizeRange(tempStart, tempEnd)
             } else {
@@ -1081,6 +1090,7 @@ class StatisticsFragment : Fragment() {
         dialog.setOnShowListener {
             dialog.behavior.skipCollapsed = true
             dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+            syncPeriodToggleSelection()
         }
         dialog.show()
     }
@@ -1133,8 +1143,7 @@ class StatisticsFragment : Fragment() {
 
     private fun canApplyPeriodSelection(preset: LedgerPeriodPreset, range: LedgerDateRange): Boolean {
         return when (preset) {
-            LedgerPeriodPreset.CUSTOM -> (range.startDate == null && range.endDate == null) ||
-                (!range.startDate.isNullOrBlank() && !range.endDate.isNullOrBlank())
+            LedgerPeriodPreset.CUSTOM -> StatisticsPeriodSelection.canConfirm(range)
             else -> true
         }
     }
@@ -1162,15 +1171,18 @@ class StatisticsFragment : Fragment() {
             LedgerPeriodPreset.CUSTOM -> if (isSheet) -1 else R.id.btn_period_all
         }
         if (checkedId != -1) {
-            group.check(checkedId)
+            suppressPeriodToggleCallback = true
+            try {
+                group.check(checkedId)
+            } finally {
+                suppressPeriodToggleCallback = false
+            }
         }
     }
 
-    private fun clearTopPeriodToggleSelection() {
-        togglePeriodPreset.uncheck(R.id.btn_period_week)
-        togglePeriodPreset.uncheck(R.id.btn_period_month)
-        togglePeriodPreset.uncheck(R.id.btn_period_year)
-        togglePeriodPreset.uncheck(R.id.btn_period_all)
+    private fun syncPeriodToggleSelection() {
+        if (!::togglePeriodPreset.isInitialized) return
+        checkPeriodToggle(togglePeriodPreset, currentPeriodPreset, false)
     }
 
     private fun updateToggleVisuals() {
@@ -1310,9 +1322,17 @@ class StatisticsFragment : Fragment() {
             .setTitle(R.string.delete_record_title)
             .setMessage(R.string.delete_record_message)
             .setPositiveButton(R.string.dialog_confirm) { _, _ ->
-                databaseHelper.deleteRecord(record.id)
-                Toast.makeText(requireContext(), R.string.toast_delete_success, Toast.LENGTH_SHORT).show()
-                renderCurrentView()
+                val result = databaseHelper.deleteRecordSafely(record.id)
+                if (result.isSuccessfulDeletion) {
+                    Toast.makeText(requireContext(), R.string.toast_delete_success, Toast.LENGTH_SHORT).show()
+                    renderCurrentView()
+                } else {
+                    Toast.makeText(
+                        requireContext(),
+                        requireContext().recordDeletionFailureMessage(result),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             .setNegativeButton(R.string.dialog_cancel, null)
             .show()

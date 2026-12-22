@@ -109,6 +109,29 @@ class AiRecordEngineTest {
         assertEquals(0.0, balance(destination), 0.0)
     }
 
+    @Test fun archivedTransferDelete_isRejectedBeforeConfirmationAndAllowedAfterUnarchive() {
+        val destination = db.addAsset(Asset(name = "Destination", amount = 0.0))
+        val args = JSONObject().put("date", "2026-10-04").put("type", 2).put("amount", "10.00")
+            .put("asset_id", assetId).put("destination_asset_id", destination).put("fee", "1.00")
+        val id = execute("create_record", args).getLong("record_id")
+        db.archiveAsset(destination)
+
+        val deleteArgs = JSONObject().put("record_id", id)
+        val error = assertThrows(AiRecordEngine.RecordDeleteBlockedException::class.java) {
+            plan("delete_record", deleteArgs)
+        }
+        assertEquals(DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_ASSET, error.reason)
+        assertNotNull(db.getRecordById(id))
+        assertEquals(89.0, balance(), 0.0)
+        assertEquals(10.0, balance(destination), 0.0)
+
+        assertTrue(db.unarchiveAsset(destination))
+        execute("delete_record", deleteArgs)
+        assertNull(db.getRecordById(id))
+        assertEquals(100.0, balance(), 0.0)
+        assertEquals(0.0, balance(destination), 0.0)
+    }
+
     @Test fun changedOrExpiredPreview_cannotApplyABalanceEffect() {
         val expired = plan("create_record", creation())
         val expiredOp = register(expired)
@@ -153,5 +176,53 @@ class AiRecordEngineTest {
         val crossLedger = plan("get_record", JSONObject().put("record_id", otherRecord))
         assertThrows(IllegalArgumentException::class.java) { engine.execute(crossLedger, register(crossLedger)) }
         assertThrows(IllegalArgumentException::class.java) { plan("delete_record", JSONObject().put("record_id", otherRecord)) }
+    }
+
+    @Test fun combinedCategoryAndKeyword_intersectsAndKeepsFiltersAcrossPagination() {
+        val category = db.getCategoryById(categoryId)!!
+        val otherCategory = db.getLeafCategoriesByType(0).first { it.id != categoryId }
+        val expected = mutableSetOf<Long>()
+        repeat(21) { index ->
+            val id = db.addRecord(Record(date = "2026-12-02", amount = 1.0, type = 0,
+                category = category.name, categoryId = categoryId, assetId = assetId,
+                description = "咖啡 第${index}笔"))
+            assertTrue(id > 0)
+            expected += id
+        }
+        val otherCategoryRecord = db.addRecord(Record(date = "2026-12-03", amount = 1.0, type = 0,
+            category = otherCategory.name, categoryId = otherCategory.id, assetId = assetId, description = "咖啡 其他分类"))
+        val otherKeywordRecord = db.addRecord(Record(date = "2026-12-03", amount = 1.0, type = 0,
+            category = category.name, categoryId = categoryId, assetId = assetId, description = "午餐"))
+
+        val args = JSONObject().put("start_date", "2026-12-01").put("end_date", "2026-12-31")
+            .put("category_id", categoryId).put("keyword", "咖啡")
+        val first = execute("query_records", args)
+        assertEquals(20, first.getJSONArray("records").length())
+        assertFalse(first.getBoolean("page_complete"))
+        val effective = first.getJSONObject("effective_query")
+        assertEquals(categoryId, effective.getLong("category_id"))
+        assertEquals("咖啡", effective.getString("keyword"))
+        assertEquals("2026-12-01", effective.getString("start_date"))
+        assertEquals("2026-12-31", effective.getString("end_date"))
+        val second = execute("query_records", JSONObject(args.toString())
+            .put("after", first.getJSONObject("next_cursor")))
+        assertEquals(1, second.getJSONArray("records").length())
+        assertTrue(second.getBoolean("page_complete"))
+        val returned = (listOf(first, second)).flatMap { result ->
+            val records = result.getJSONArray("records")
+            (0 until records.length()).map { records.getJSONObject(it).getLong("id") }
+        }.toSet()
+        assertEquals(expected, returned)
+        assertFalse(otherCategoryRecord in returned)
+        assertFalse(otherKeywordRecord in returned)
+
+        val direct = db.getRecordsPage("2026-12-01", "2026-12-31", "咖啡", categoryId, limit = 100)
+        assertEquals(expected, direct.records.map { it.id }.toSet())
+        val proposal = plan("query_records", args)
+        val receipt = engine.receipt(proposal, engine.execute(proposal, register(proposal)))
+        assertEquals(categoryId, receipt.page?.key?.categoryId)
+        assertEquals("咖啡", receipt.page?.key?.keyword)
+        assertTrue(receipt.billScope.orEmpty().contains("咖啡"))
+        assertTrue(receipt.billScope.orEmpty().contains(categoryId.toString()))
     }
 }

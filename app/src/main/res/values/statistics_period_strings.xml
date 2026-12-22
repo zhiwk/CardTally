@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="statistics_period_sheet_hint">选择开始和结束日期；未选择日期或重置后表示全部记录。</string>
+    <string name="statistics_period_reset_all">重置为全部记录</string>
+</resources>

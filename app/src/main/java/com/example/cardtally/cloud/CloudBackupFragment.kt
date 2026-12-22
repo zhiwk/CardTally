@@ -7,6 +7,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import com.example.cardtally.R
+import com.example.cardtally.util.backupPreviewText
+import com.example.cardtally.util.cloudRestoreText
 import com.google.android.material.button.MaterialButton
 import java.text.DateFormat
 import java.util.Date
@@ -180,6 +182,8 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
         "rate_limited" -> R.string.cloud_rate_limited
         "redirect" -> R.string.cloud_redirect; "auth" -> R.string.cloud_auth
         "balance_conflict" -> R.string.cloud_balance_conflict; "preview_ready" -> R.string.cloud_preview
+        "record_balance_conflict" -> R.string.backup_record_balance_conflict
+        "preview_changed" -> R.string.backup_preview_changed
         else -> R.string.cloud_failed
     })
     private fun render(ui: CloudBackupViewModel.Ui) {
@@ -220,14 +224,11 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
         if (ui.message == "preview_ready" && ui.snapshot != null && ui.preview != null) {
             list.removeAllViews()
             val result = ui.preview
-            list.addView(TextView(requireContext()).apply { text = getString(R.string.settings_backup_preview,
-                result.ledgers, result.categories, result.assets, result.records, result.recurring, result.sessions,
-                result.messages, result.skipped, result.different) + "\n" +
-                getString(R.string.settings_backup_balance_events, result.balanceEvents) })
+            list.addView(TextView(requireContext()).apply { text = context.backupPreviewText(result) })
             list.addView(MaterialButton(requireContext()).apply { setText(R.string.cloud_confirm_restore)
-                setOnClickListener { dialog = AlertDialog.Builder(requireContext()).setMessage(R.string.cloud_restore_hint)
+                setOnClickListener { dialog = AlertDialog.Builder(requireContext()).setMessage(context.cloudRestoreText(result))
                     .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.cloud_confirm_restore) { _, _ ->
-                        run("restore", ui.snapshot, ui.useBalances)
+                        config()?.let { model.start(requireContext(), it, "restore", ui.snapshot, approval = result.approval) }
                     }.show() } })
             list.addView(MaterialButton(requireContext()).apply { setText(android.R.string.cancel); setOnClickListener { model.dismissPreview(); list.removeAllViews() } })
         } else if (ui.message == "balance_conflict" && ui.snapshot != null) {

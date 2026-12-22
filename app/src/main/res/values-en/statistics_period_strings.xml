@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="statistics_period_sheet_hint">Choose a start and end date; no dates or Reset means all records.</string>
+    <string name="statistics_period_reset_all">Reset to all records</string>
+</resources>

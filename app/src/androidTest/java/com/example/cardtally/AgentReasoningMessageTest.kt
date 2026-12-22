@@ -6,6 +6,7 @@ import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.adapter.AgentChatAdapter
+import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
 import org.junit.Assert.assertEquals
@@ -89,6 +90,31 @@ class AgentReasoningMessageTest {
     }
 
     @Test
+    fun partialAdviceWarning_usesActualCoverageScope() {
+        instrumentation.runOnMainSync {
+            val adapterContext = themedContext()
+            val receipt = "Record 12"
+            val actualScope = "Date range: 2026-12-01 to 2026-12-10 · Keyword: coffee"
+            val holder = bindFirst(
+                AiChatMessage(
+                    role = AiChatRole.ASSISTANT,
+                    content = "$receipt\n\nGive advice.",
+                    analysis = AiChatAnalysis(
+                        receipt.length, "Date range: 2026-12-01 to 2026-12-10", partial = true,
+                        partialScope = actualScope
+                    )
+                )
+            )
+            assertEquals(
+                "Give advice.\n\n" + adapterContext.getString(
+                    R.string.ai_record_analysis_partial_scope, actualScope
+                ),
+                holder.textMessage.text.toString()
+            )
+        }
+    }
+
+    @Test
     fun streamingReasoning_autoExpandsUntilAnswerStarts() {
         instrumentation.runOnMainSync {
             val adapterContext = themedContext()
@@ -108,6 +134,33 @@ class AgentReasoningMessageTest {
                 "reasoning collapses once the answer starts",
                 holder.textReasoningBody.maxLines == 2
             )
+
+            val receipt = "Record 12"
+            val scope = "Date range: 2026-12-01 to 2026-12-10"
+            val advice = AiChatMessage(
+                role = AiChatRole.ASSISTANT, content = "$receipt\n\nSet a weekly limit.",
+                analysis = AiChatAnalysis(receipt.length, scope, partial = true)
+            )
+            adapter.finalizeStreamingMessage(advice.content, analysis = advice.analysis)
+            adapter.onBindViewHolder(holder, 0)
+            assertEquals(View.GONE, holder.textReasoningBody.visibility)
+            assertEquals("Set a weekly limit.\n\n" + adapterContext.getString(R.string.ai_record_analysis_partial),
+                holder.textMessage.text.toString())
+            holder.rowReasoningHeader.performClick()
+            adapter.onBindViewHolder(holder, 0)
+            assertTrue(holder.textReasoningBody.text.contains(scope))
+            assertTrue(holder.textReasoningBody.text.contains(receipt))
+
+            // Both this finalized draft and the next one have id=0; reusing the row must not expand it.
+            adapter.startStreamingMessage()
+            adapter.finalizeStreamingMessage(advice.content, analysis = advice.analysis)
+            adapter.onBindViewHolder(holder, 1)
+            assertEquals(View.GONE, holder.textReasoningBody.visibility)
+            adapter.onBindViewHolder(holder, 0)
+            assertEquals(View.VISIBLE, holder.textReasoningBody.visibility)
+            holder.rowReasoningHeader.performClick()
+            adapter.onBindViewHolder(holder, 0)
+            assertEquals(View.GONE, holder.textReasoningBody.visibility)
         }
     }
 }

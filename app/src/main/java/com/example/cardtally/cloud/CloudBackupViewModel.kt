@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class CloudBackupViewModel : ViewModel() {
     data class Ui(val busy: Boolean = false, val message: String = "idle", val bytes: Long = 0,
         val expected: Long = 0, val listing: CloudListing? = null, val preview: BackupArchiveManager.MergeResult? = null,
-        val snapshot: CloudSnapshot? = null, val useBalances: Boolean = false, val httpStatus: Int? = null, val httpMethod: String = "")
+        val snapshot: CloudSnapshot? = null, val httpStatus: Int? = null, val httpMethod: String = "")
     val state = MutableLiveData(Ui())
     private val executor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
@@ -25,8 +25,17 @@ internal class CloudBackupViewModel : ViewModel() {
     private var prepared: java.io.File? = null
     private var preparedName: String? = null
     @Volatile private var manager: CloudBackupManager? = null
-    fun start(context: Context, config: CloudConfig, action: String, snapshot: CloudSnapshot? = null, useBalances: Boolean = false) {
+    fun start(context: Context, config: CloudConfig, action: String, snapshot: CloudSnapshot? = null,
+              useBalances: Boolean = false, approval: BackupArchiveManager.PreviewApproval? = null) {
         if (state.value?.busy == true) return
+        if (action == "restore") {
+            val current = state.value
+            if (approval == null || current?.message != "preview_ready" || current.snapshot != snapshot ||
+                current.preview?.approval !== approval) {
+                state.value = Ui(message = "preview_changed")
+                return
+            }
+        }
         val event = when (action) {
             "test" -> DiagnosticEvent.CLOUD_TEST
             "backup" -> DiagnosticEvent.CLOUD_BACKUP
@@ -44,10 +53,11 @@ internal class CloudBackupViewModel : ViewModel() {
             try {
                 if (action == "restore") {
                     trace?.step(DiagnosticEvent.CLOUD_STAGE_FILE)
-                    val archive = requireNotNull(prepared).also { require(it.isFile && preparedName == snapshot?.name) }
+                    val archive = prepared?.takeIf { it.isFile && preparedName == snapshot?.name }
+                        ?: throw BackupArchiveManager.PreviewChangedException()
                     trace?.step(DiagnosticEvent.CLOUD_READ_LOCAL_ZIP)
                     val result = archive.inputStream().use {
-                        BackupArchiveManager(app).importFrom(it, useBackupBalances = useBalances) {
+                        BackupArchiveManager(app).importFrom(it, approval = requireNotNull(approval)) {
                             trace?.step(DiagnosticEvent.CLOUD_IMPORT_CONFIRM)
                         }
                     }
@@ -91,7 +101,7 @@ internal class CloudBackupViewModel : ViewModel() {
                                     trace?.step(DiagnosticEvent.CLOUD_IMPORT_PREVIEW)
                                 }
                             }
-                            emit(token, Ui(message = "preview_ready", preview = result, snapshot = target, useBalances = useBalances))
+                            emit(token, Ui(message = "preview_ready", preview = result, snapshot = target))
                         }
                         "delete" -> {
                             trace?.step(DiagnosticEvent.CLOUD_DELETE)
@@ -103,8 +113,16 @@ internal class CloudBackupViewModel : ViewModel() {
                 }
                 trace?.finish(DiagnosticOutcome.SUCCEEDED)
             } catch (error: Exception) {
+                if (error is BackupArchiveManager.RecordBalanceConflictException ||
+                    error is BackupArchiveManager.PreviewChangedException) {
+                    prepared?.delete()
+                    prepared = null
+                    preparedName = null
+                }
                 val message = when (error) {
                     is BackupArchiveManager.AssetBalanceConflictException -> "balance_conflict"
+                    is BackupArchiveManager.PreviewChangedException -> "preview_changed"
+                    is BackupArchiveManager.RecordBalanceConflictException -> "record_balance_conflict"
                     is javax.crypto.AEADBadTagException, is BackupArchiveManager.BackupIntegrityException -> "integrity"
                     is CloudVaultPasswordException -> "vault_password"
                     is CloudCompatibilityException -> "create_protection"
@@ -121,11 +139,15 @@ internal class CloudBackupViewModel : ViewModel() {
                     else -> "failed"
                 }
                 if (generation.get() == token) {
-                    val outcome = if (error is BackupArchiveManager.AssetBalanceConflictException)
-                        DiagnosticOutcome.REJECTED else DiagnosticOutcome.FAILED
+                    val outcome = when (error) {
+                        is BackupArchiveManager.AssetBalanceConflictException,
+                        is BackupArchiveManager.PreviewChangedException,
+                        is BackupArchiveManager.RecordBalanceConflictException -> DiagnosticOutcome.REJECTED
+                        else -> DiagnosticOutcome.FAILED
+                    }
                     trace?.finish(outcome, error)
                 }
-                emit(token, Ui(message = message, snapshot = snapshot, useBalances = useBalances,
+                emit(token, Ui(message = message, snapshot = snapshot,
                     httpStatus = (error as? CloudHttpException)?.status,
                     httpMethod = (error as? CloudHttpException)?.method.orEmpty()))
             } finally { manager = null }

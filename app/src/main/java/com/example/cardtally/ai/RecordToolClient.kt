@@ -16,6 +16,8 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 /** Tools use non-streaming Chat Completions; ordinary chat keeps its existing streaming path. */
@@ -37,10 +39,13 @@ class RecordToolClient {
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return client.newCall(request).also { call -> call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                val failure = requestFailure(call, e)
                 AppDiagnostics.event(DiagnosticEvent.AI_TOOLS,
-                    if (call.isCanceled()) DiagnosticOutcome.CANCELLED else DiagnosticOutcome.FAILED,
-                    error = e, httpMethod = "POST")
-                if (!call.isCanceled()) callback(Result.Failure(MiniMaxErrorType.NETWORK))
+                    if (failure.type == MiniMaxErrorType.CANCELLED) DiagnosticOutcome.CANCELLED else DiagnosticOutcome.FAILED,
+                    error = e, httpMethod = "POST", reason = failure.type)
+                // OkHttp can cancel its own call on timeout. The turn owner drops late callbacks
+                // after a user stop; suppressing all cancelled calls here would also lose timeouts.
+                callback(failure)
             }
             override fun onResponse(call: Call, response: Response) {
                 val result = response.use {
@@ -51,21 +56,29 @@ class RecordToolClient {
                         if (source.buffer.size > limit) return@use Result.Failure(MiniMaxErrorType.PARSE)
                         val text = source.readUtf8()
                         decodeResponse(response.code, text)
-                    } catch (_: IOException) {
-                        Result.Failure(MiniMaxErrorType.NETWORK)
+                    } catch (e: IOException) {
+                        requestFailure(call, e)
                     } catch (_: Exception) {
                         Result.Failure(MiniMaxErrorType.PARSE)
                     }
                 }
                 AppDiagnostics.event(DiagnosticEvent.AI_TOOLS,
-                    if (call.isCanceled()) DiagnosticOutcome.CANCELLED
+                    if ((result as? Result.Failure)?.type == MiniMaxErrorType.CANCELLED) DiagnosticOutcome.CANCELLED
                     else if (result is Result.Success) DiagnosticOutcome.SUCCEEDED else DiagnosticOutcome.FAILED,
                     httpMethod = "POST", httpStatus = response.code,
                     reason = (result as? Result.Failure)?.type)
-                if (!call.isCanceled()) callback(result)
+                callback(result)
             }
         }) }
     }
+
+    private fun requestFailure(call: Call, error: IOException): Result.Failure = Result.Failure(when {
+        error is SocketTimeoutException || (error is InterruptedIOException && error.message == "timeout") ->
+            MiniMaxErrorType.TIMEOUT
+        call.isCanceled() -> MiniMaxErrorType.CANCELLED
+        error is InterruptedIOException -> MiniMaxErrorType.INTERRUPTED
+        else -> MiniMaxErrorType.NETWORK
+    })
 
     /** Keep safe status/reason codes, never expose the provider body or its error message. */
     internal fun decodeResponse(statusCode: Int, body: String): Result {

@@ -1,8 +1,8 @@
 param(
     [int]$BuildTimeoutMinutes = 10,
     [int]$UnitTestTimeoutMinutes = 5,
-    [int]$DeviceTestTimeoutMinutes = 15,
-    [ValidateRange(1, 60)][int]$DeviceGroupTimeoutSeconds = 60,
+    [int]$DeviceTestTimeoutMinutes = 40,
+    [ValidateRange(1, 600)][int]$DeviceGroupTimeoutSeconds = 120,
     [switch]$SkipDebugBuild,
     [switch]$SkipUnitTests,
     [switch]$SkipDeviceTests,
@@ -68,8 +68,8 @@ function Assert-DeviceGroupCoverage {
     if ($duplicate.Count -gt 0 -or $difference.Count -gt 0) {
         throw "Device test groups do not cover each androidTest class exactly once. Duplicates: $($duplicate.Name -join ', '); differences: $($difference.InputObject -join ', ')"
     }
-    if (($deviceTestGroups | ForEach-Object { $_.Expected } | Measure-Object -Sum).Sum -ne 173) {
-        throw 'Expected device test counts must total 173; review the group manifest.'
+    if (($deviceTestGroups | ForEach-Object { $_.Expected } | Measure-Object -Sum).Sum -ne 252) {
+        throw 'Expected device test counts must total 252; review the group manifest.'
     }
 }
 

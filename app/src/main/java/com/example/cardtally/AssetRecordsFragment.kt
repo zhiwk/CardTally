@@ -18,7 +18,12 @@ import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.AssetHistoryEntry
 import com.example.cardtally.model.Record
 import com.example.cardtally.util.ArchivedAssetActions
+import com.example.cardtally.util.AssetHistoryRefresh
+import com.example.cardtally.util.AssetHistoryScrollAnchor
 import com.example.cardtally.util.Money
+import com.example.cardtally.util.deleteRecordSafely
+import com.example.cardtally.util.isSuccessfulDeletion
+import com.example.cardtally.util.recordDeletionFailureMessage
 import com.example.cardtally.util.RecordAssetDisplay
 import com.google.android.material.bottomnavigation.BottomNavigationView
 
@@ -33,7 +38,25 @@ class AssetRecordsFragment : Fragment() {
     private val loadedRecords = mutableListOf<AssetHistoryEntry>()
     private var nextCursor: DatabaseHelper.AssetHistoryCursor? = null
     private var loadingPage = false
+    private var loadedPageCount = 0
+    private var pendingScrollAnchor: AssetHistoryScrollAnchor? = null
     private var archivedDeleteDialog: AlertDialog? = null
+    private var historyPageLimitOverride: Int? = null
+    private val historyPageLimit: Int
+        get() = historyPageLimitOverride ?: DatabaseHelper.MAX_RECORD_QUERY_LIMIT
+
+    internal val loadedPageCountForTest: Int get() = loadedPageCount
+
+    internal fun setHistoryPageLimitForTest(limit: Int) {
+        require(limit in 1..DatabaseHelper.MAX_RECORD_QUERY_LIMIT)
+        historyPageLimitOverride = limit
+    }
+
+    internal fun loadNextPageForTest(): Boolean {
+        if (nextCursor == null) return false
+        loadNextPage()
+        return true
+    }
 
     private var assetName: String = ""
     private var assetAmount: Double = 0.0
@@ -278,6 +301,7 @@ class AssetRecordsFragment : Fragment() {
     }
 
     override fun onPause() {
+        captureScrollAnchor()
         super.onPause()
         showBottomNav()
     }
@@ -288,25 +312,53 @@ class AssetRecordsFragment : Fragment() {
         super.onDestroyView()
     }
 
-    private fun loadRecords() {
+    private fun loadRecords(restoreState: Boolean = true) {
+        val pagesToLoad = AssetHistoryRefresh.pageCountToRestore(if (restoreState) loadedPageCount else 0)
+        val anchor = if (restoreState) pendingScrollAnchor else null
         loadedRecords.clear()
         nextCursor = null
         loadingPage = false
-        appendPage(databaseHelper.getAssetHistoryPage(assetId.takeIf { it != 0L }, assetName))
+        val batch = databaseHelper.getAssetHistoryPages(
+            assetId.takeIf { it != 0L },
+            assetName,
+            pagesToLoad,
+            limit = historyPageLimit
+        )
+        loadedPageCount = batch.pagesLoaded
+        nextCursor = batch.nextCursor
+        addEntries(batch.entries)
+        val deduped = AssetHistoryRefresh.dedupeEntries(loadedRecords)
+        if (deduped.size != loadedRecords.size) {
+            loadedRecords.clear()
+            loadedRecords.addAll(deduped)
+        }
+        renderLoadedRecords()
+        restoreScrollPosition(anchor)
+        if (restoreState) pendingScrollAnchor = null
     }
 
     private fun loadNextPage() {
         val cursor = nextCursor ?: return
         if (loadingPage) return
         loadingPage = true
-        val page = databaseHelper.getAssetHistoryPage(assetId.takeIf { it != 0L }, assetName, cursor)
-        loadingPage = false
-        appendPage(page)
+        val page = try {
+            databaseHelper.getAssetHistoryPage(
+                assetId.takeIf { it != 0L },
+                assetName,
+                cursor,
+                limit = historyPageLimit
+            )
+        } finally {
+            loadingPage = false
+        }
+        loadedPageCount++
+        nextCursor = page.nextCursor
+        addEntries(page.entries)
+        renderLoadedRecords()
     }
 
-    private fun appendPage(page: DatabaseHelper.AssetHistoryPage) {
-        nextCursor = page.nextCursor
-        val bills = page.entries.filterIsInstance<AssetHistoryEntry.Bill>().map { it.record }
+    private fun addEntries(entries: List<AssetHistoryEntry>) {
+        val bills = entries.filterIsInstance<AssetHistoryEntry.Bill>().map { it.record }
         val ledgerNames = databaseHelper.getLedgerNamesByIds(
             bills.mapNotNull { it.ledgerId }.toSet()
         )
@@ -314,8 +366,15 @@ class AssetRecordsFragment : Fragment() {
             record.ledgerName = record.ledgerId?.let { ledgerNames[it] }
                 ?: getString(R.string.asset_records_unknown_ledger)
         }
-        loadedRecords.addAll(page.entries)
+        val existingKeys = loadedRecords.mapTo(HashSet()) { AssetHistoryRefresh.entryKey(it) }
+        entries.forEach { entry ->
+            if (existingKeys.add(AssetHistoryRefresh.entryKey(entry))) {
+                loadedRecords.add(entry)
+            }
+        }
+    }
 
+    private fun renderLoadedRecords() {
         if (loadedRecords.isEmpty()) {
             textEmpty.visibility = View.VISIBLE
             recyclerRecords.visibility = View.GONE
@@ -336,6 +395,7 @@ class AssetRecordsFragment : Fragment() {
                 adapter = AssetHistoryAdapter(
                     object : DateGroupAdapter.OnRecordActionListener {
                         override fun onOpenDetails(record: Record) {
+                            captureScrollAnchor()
                             parentFragmentManager.beginTransaction()
                                 .replace(R.id.fragment_container, RecordDetailFragment.newInstance(record.id))
                                 .addToBackStack(null)
@@ -343,6 +403,7 @@ class AssetRecordsFragment : Fragment() {
                         }
 
                         override fun onEdit(record: Record) {
+                            captureScrollAnchor()
                             val editFragment = EditRecordFragment.newInstance(record.id)
                             parentFragmentManager.beginTransaction()
                                 .replace(R.id.fragment_container, editFragment)
@@ -351,8 +412,17 @@ class AssetRecordsFragment : Fragment() {
                         }
 
                         override fun onDelete(record: Record) {
-                            databaseHelper.deleteRecord(record.id)
-                            loadRecords()
+                            captureScrollAnchor()
+                            val result = databaseHelper.deleteRecordSafely(record.id)
+                            if (result.isSuccessfulDeletion) {
+                                loadRecords()
+                            } else {
+                                Toast.makeText(
+                                    requireContext(),
+                                    requireContext().recordDeletionFailureMessage(result),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
 
                         override fun onMultiSelectChanged(selectedCount: Int) {}
@@ -366,11 +436,53 @@ class AssetRecordsFragment : Fragment() {
                 )
                 recyclerRecords.adapter = adapter
             }
-            adapter?.submit(loadedRecords, categoryIconsById, categoryPaths, assetNames)
+            adapter?.submit(
+                loadedRecords.toList(),
+                categoryIconsById,
+                categoryPaths,
+                assetNames,
+                currentAssetId = assetId.takeIf { it > 0L }
+            )
             if (recyclerRecords.adapter !== adapter) {
                 recyclerRecords.adapter = adapter
             }
         }
+    }
+
+    private fun captureScrollAnchor() {
+        if (view == null) return
+        val currentAdapter = adapter ?: return
+        if (!::recyclerRecords.isInitialized) return
+        val manager = recyclerRecords.layoutManager as? LinearLayoutManager ?: return
+        val first = manager.findFirstVisibleItemPosition()
+        if (first == RecyclerView.NO_POSITION) return
+        val rowCount = currentAdapter.itemCount
+        if (rowCount == 0) return
+        var entryPosition = first.coerceIn(0, rowCount - 1)
+        while (entryPosition < rowCount && currentAdapter.entryKeyAtRow(entryPosition) == null) {
+            entryPosition++
+        }
+        if (entryPosition >= rowCount) entryPosition = first.coerceIn(0, rowCount - 1)
+        val viewTop = manager.findViewByPosition(entryPosition)?.top ?: 0
+        val offset = viewTop - recyclerRecords.paddingTop
+        pendingScrollAnchor = AssetHistoryScrollAnchor(
+            entryKey = currentAdapter.entryKeyAtRow(entryPosition),
+            fallbackPosition = entryPosition,
+            offset = offset
+        )
+    }
+
+    private fun restoreScrollPosition(anchor: AssetHistoryScrollAnchor?) {
+        if (anchor == null) return
+        val currentAdapter = adapter ?: return
+        if (!::recyclerRecords.isInitialized) return
+        val manager = recyclerRecords.layoutManager as? LinearLayoutManager ?: return
+        val target = AssetHistoryRefresh.restorePosition(
+            currentAdapter.rowEntryKeys(),
+            currentAdapter.itemCount,
+            anchor
+        ) ?: return
+        manager.scrollToPositionWithOffset(target.first, target.second)
     }
 
     private fun hideBottomNav() {

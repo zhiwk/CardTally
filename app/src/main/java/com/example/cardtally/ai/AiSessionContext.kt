@@ -15,7 +15,7 @@ object AiSessionContext {
         for (message in messages.asReversed()) {
             if (message.sessionId != sessionId || message.isError || message.content.isBlank()) continue
             if (selected.size >= messageBudget || size + message.content.length > characterBudget) break
-            selected.add(message.copy(reasoning = null, isLocalOnly = false))
+            selected.add(message.copy(reasoning = null, isLocalOnly = false, analysis = null))
             size += message.content.length
         }
         return selected.asReversed().dropWhile { it.role != com.example.cardtally.model.AiChatRole.USER }
