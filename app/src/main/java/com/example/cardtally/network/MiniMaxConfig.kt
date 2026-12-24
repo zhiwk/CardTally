@@ -5,15 +5,20 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 data class MiniMaxConfig(
     val apiKey: String,
     val model: String = "",
-    val requestUrl: String = ""
+    val requestUrl: String = "",
+    val thinkingEffort: AiThinkingEffort = AiThinkingEffort.SERVER_DEFAULT
 ) {
 
     fun normalized(): MiniMaxConfig {
         val normalizedRequestUrl = normalizeRequestUrl(requestUrl)
+        val normalizedModel = model.trim()
         return MiniMaxConfig(
             apiKey = apiKey.trim(),
-            model = model.trim(),
-            requestUrl = normalizedRequestUrl
+            model = normalizedModel,
+            requestUrl = normalizedRequestUrl,
+            thinkingEffort = AiThinkingProfiles.normalize(
+                normalizedModel, normalizedRequestUrl, thinkingEffort
+            )
         )
     }
 

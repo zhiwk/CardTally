@@ -2,9 +2,11 @@ package com.example.cardtally.view
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
 import android.util.AttributeSet
@@ -43,24 +45,35 @@ class ElasticBottomNavigationView @JvmOverloads constructor(
     private var geometryChanged = true
     private var visibleItems = emptyList<Int>()
     private var externalDestinationSelected = false
+    private var docked = false
+    private val cardSurfaceColor = resolveCardSurfaceColor(context)
 
     private val frame = Choreographer.FrameCallback { time -> tick(time) }
 
     init {
         // Draw one travelling capsule instead of Material's per-item fading indicators.
         isItemActiveIndicatorEnabled = false
-        // Share the themed card RGB, while keeping the floating dock fully opaque.
+        backgroundTintList = null
+        background = floatingBackground()
+        elevation = 3f * density
+    }
+
+    private fun resolveCardSurfaceColor(context: Context): Int {
         val colors = context.obtainStyledAttributes(intArrayOf(R.attr.cardSurfaceColor))
-        val cardColor = try {
+        return try {
             colors.getColor(0, ContextCompat.getColor(context, R.color.navigation_dock_surface))
         } finally {
             colors.recycle()
         }
+    }
+
+    private fun floatingBackground(): GradientDrawable? {
         val dock = ContextCompat.getDrawable(context, R.drawable.bg_navigation_dock)
-            ?.mutate() as? GradientDrawable
-        dock?.setColor(ColorUtils.setAlphaComponent(cardColor, 255))
-        backgroundTintList = null
-        if (dock != null) background = dock
+            ?.mutate() as? GradientDrawable ?: return null
+        dock.setColor(ColorUtils.setAlphaComponent(cardSurfaceColor, 255))
+        dock.setStroke((density + 0.5f).toInt(),
+            ContextCompat.getColor(context, R.color.navigation_dock_outline))
+        return dock
     }
 
     private fun animationScale(): Float = Settings.Global.getFloat(
@@ -68,14 +81,29 @@ class ElasticBottomNavigationView @JvmOverloads constructor(
     ).coerceAtLeast(0f)
 
     fun setDocked(docked: Boolean) {
-        val shape = background as? GradientDrawable ?: return
-        shape.cornerRadii = if (docked) floatArrayOf(12 * density, 12 * density,
-            12 * density, 12 * density, 0f, 0f, 0f, 0f) else FloatArray(8) { 1000 * density }
-        shape.setStroke(if (docked) 0 else (density + 0.5f).toInt(),
-            ContextCompat.getColor(context, R.color.navigation_dock_outline))
+        if (this.docked == docked && background != null &&
+            (docked != (background is ColorDrawable))) return
+        this.docked = docked
+        if (docked) {
+            // Docked mode has one full-width card painted by nav_shell; the inner row is transparent.
+            background = ColorDrawable(Color.TRANSPARENT)
+            elevation = 0f
+        } else {
+            background = floatingBackground()
+            elevation = 3f * density
+        }
         invalidateOutline()
         invalidate()
     }
+
+    /** Selected capsule width for a destination slot; keeps a 4dp inset on each side. */
+    fun selectedCapsuleWidth(itemWidth: Int): Int =
+        min(72f * density, (itemWidth - 8f * density).coerceAtLeast(32f * density)).toInt()
+
+    /** Selected capsule height; keeps a 4dp inset above and below the dock contour. */
+    fun selectedCapsuleHeight(viewHeight: Int): Int =
+        min(viewHeight.toFloat(), (viewHeight - paddingTop - paddingBottom).toFloat())
+            .coerceAtLeast(0f).toInt()
 
     fun setExternalDestinationSelected(selected: Boolean) {
         if (externalDestinationSelected == selected) return
@@ -119,8 +147,8 @@ class ElasticBottomNavigationView @JvmOverloads constructor(
         itemBounds(item)
         val target = bounds.exactCenterX()
         centerY = bounds.exactCenterY()
-        capsuleWidth = min(72f * density, (item.width - 4f * density).coerceAtLeast(32f * density))
-        capsuleHeight = min(item.height.toFloat(), (height - paddingTop - paddingBottom).toFloat())
+        capsuleWidth = selectedCapsuleWidth(item.width).toFloat()
+        capsuleHeight = selectedCapsuleHeight(height).toFloat()
         if (!initialized || geometryChanged || animationScale() == 0f) {
             position.snap(target)
             initialized = true
@@ -137,8 +165,8 @@ class ElasticBottomNavigationView @JvmOverloads constructor(
         if (initialized && !externalDestinationSelected) {
             val stretch = (abs(position.velocity) / (900f * density)).coerceIn(0f, 1f) * .25f
             val lift = pressure.value.coerceIn(-.15f, 1.15f)
-            val width = capsuleWidth * (1f + stretch + .08f * lift)
-            val height = capsuleHeight * (1f - stretch / 2f + .08f * lift)
+            val width = capsuleWidth * (1f + stretch + .06f * lift)
+            val height = capsuleHeight * (1f - stretch / 2f + .06f * lift)
             capsule.set(position.value - width / 2, centerY - height / 2,
                 position.value + width / 2, centerY + height / 2)
             canvas.drawRoundRect(capsule, height / 2, height / 2, paint)
@@ -202,8 +230,8 @@ class ElasticBottomNavigationView @JvmOverloads constructor(
         lastFrameNanos = time
         animatedIcon?.let {
             val lift = pressure.value.coerceIn(-.15f, 1.15f)
-            it.scaleX = 1f + .10f * lift
-            it.scaleY = 1f + .10f * lift
+            it.scaleX = 1f + .06f * lift
+            it.scaleY = 1f + .06f * lift
         }
         invalidate()
         if (!position.atRest(density * .1f) || !pressure.atRest(.001f)) {
@@ -223,9 +251,11 @@ class ElasticBottomNavigationView @JvmOverloads constructor(
         val available = MeasureSpec.getSize(widthMeasureSpec)
         val dockWidth = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED)
             (368f * density).toInt() else available
-        // Keep the five-destination width even when only three/four destinations are visible.
-        minimumHeight = (60f * density + 16f * density *
+        // Material's makeMinHeightSpec adds this view's padding to getSuggestedMinimumHeight().
+        // Keep the fallback outer height at 60dp+ at normal font scale, without double-counting padding.
+        val fallbackOuter = (60f * density + 16f * density *
             (resources.configuration.fontScale - 1f).coerceAtLeast(0f)).toInt()
+        minimumHeight = (fallbackOuter - paddingTop - paddingBottom).coerceAtLeast(0)
         super.onMeasure(MeasureSpec.makeMeasureSpec(dockWidth, MeasureSpec.EXACTLY), heightMeasureSpec)
     }
 
@@ -248,9 +278,10 @@ class ElasticBottomNavigationView @JvmOverloads constructor(
                 com.google.android.material.R.id.navigation_bar_item_labels_group
             ) ?: continue
             val gap = 2f * density
-            val stackTop = (item.height - iconContainer.height - gap - labels.height) / 2f
+            val labelContentHeight = (labels.height - labels.paddingTop - labels.paddingBottom).coerceAtLeast(0)
+            val stackTop = (item.height - iconContainer.height - gap - labelContentHeight) / 2f
             iconContainer.translationY = stackTop - iconContainer.top
-            labels.translationY = stackTop + iconContainer.height + gap - labels.top
+            labels.translationY = stackTop + iconContainer.height + gap - labels.top - labels.paddingTop
         }
         // Resizing or changing the number of visible destinations should not animate across the bar.
         if (changed) geometryChanged = true

@@ -57,6 +57,8 @@
     <color name="navSelected_light">#129EAE</color>
     <color name="navUnselected_light">#747A81</color>
     <color name="navIndicator_light">#00000000</color> <!-- No high contrast blocks -->
+    <color name="navigation_selected_light">#E9EBEE</color>
+    <color name="navigation_outline_light">#D5D8DC</color>
     
     <!-- Shadows & Outlines -->
     <color name="divider_light">#00FFFFFF</color> <!-- Explicitly disabled/invisible -->

@@ -1,7 +1,7 @@
 # Every androidTest class must appear exactly once. The runner executes these
 # groups serially against the isolated verification application.
 $deviceTestGroups = @(
-    @{ Name = 'agent'; Expected = 19; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'agent'; Expected = 62; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.AgentLayoutIsolationTest',
         'com.example.cardtally.AgentReasoningMessageTest',
         'com.example.cardtally.AgentSendLifecycleTest'
@@ -12,7 +12,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.AssetExclusionBadgeTest'
     ) },
     @{ Name = 'ledger-form'; Expected = 8; TimeoutSeconds = 120; Classes = @('com.example.cardtally.LedgerSetupFormTest') },
-    @{ Name = 'main-layout'; Expected = 33; TimeoutSeconds = 300; Classes = @(
+    @{ Name = 'main-layout'; Expected = 35; TimeoutSeconds = 300; Classes = @(
         'com.example.cardtally.AiNavigationStyleTest',
         'com.example.cardtally.AssetHistoryAdapterTest',
         'com.example.cardtally.AssetRecordsRefreshTest',
@@ -46,13 +46,13 @@ $deviceTestGroups = @(
         'com.example.cardtally.database.DatabaseHelperRecursiveCategoryMigrationTest',
         'com.example.cardtally.database.DatabaseHelperBetaSchemaTest'
     ) },
-    @{ Name = 'record-db'; Expected = 28; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'record-db'; Expected = 32; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.RecordArchivedAssetEditTest',
         'com.example.cardtally.database.DatabaseHelperRecordDeletionTest',
         'com.example.cardtally.database.DatabaseHelperTransferFeeTest',
         'com.example.cardtally.ai.AiRecordEngineTest'
     ) },
-    @{ Name = 'session-recurring-db'; Expected = 28; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'session-recurring-db'; Expected = 30; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.database.DatabaseHelperAgentChatSessionTest',
         'com.example.cardtally.database.DataTransferManagerTest',
         'com.example.cardtally.database.DatabaseHelperRecurringRecordTest'
@@ -65,7 +65,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.util.BackupArchiveManagerTest',
         'com.example.cardtally.util.BackupRecordBalanceMergeTest'
     ) },
-    @{ Name = 'preferences'; Expected = 15; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'preferences'; Expected = 16; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.util.AiAssistantSettingsHelperTest',
         'com.example.cardtally.util.CategoryHierarchySettingsHelperTest',
         'com.example.cardtally.util.LedgerUxPreferencesTest',

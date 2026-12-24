@@ -1716,6 +1716,24 @@ class DatabaseHelper(
         return aiChatRepository.addMessage(message)
     }
 
+    fun updateAiChatMessage(message: AiChatMessage): Int {
+        require(getAiChatSessionById(message.sessionId)?.ledgerId == currentLedgerId())
+        return aiChatRepository.updateMessage(message)
+    }
+
+    /** Same-connection update used inside the existing write transaction; never opens a nested transaction. */
+    internal fun updateAiChatMessageInTransaction(db: SQLiteDatabase, message: AiChatMessage): Int {
+        if (message.id <= 0L || message.sessionId <= 0L) return 0
+        val sessionLedger = db.rawQuery(
+            "SELECT ledger_id FROM $TABLE_AI_CHAT_SESSIONS WHERE id = ?",
+            arrayOf(message.sessionId.toString())
+        ).use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+        }
+        if (sessionLedger != currentLedgerId()) return 0
+        return aiChatRepository.updateMessage(db, message)
+    }
+
     fun getAiChatMessages(sessionId: Long): List<AiChatMessage> =
         if (getAiChatSessionById(sessionId) != null) aiChatRepository.getMessages(sessionId) else emptyList()
 }

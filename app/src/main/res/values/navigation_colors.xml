@@ -2,6 +2,6 @@
 <resources>
     <!-- Fallback; the view resolves cardSurfaceColor and forces alpha to 255. -->
     <color name="navigation_dock_surface">@color/surface_light</color>
-    <color name="navigation_dock_selected">@color/surface_container_highest</color>
-    <color name="navigation_dock_outline">@color/outline_light</color>
+    <color name="navigation_dock_selected">@color/navigation_selected_light</color>
+    <color name="navigation_dock_outline">@color/navigation_outline_light</color>
 </resources>

@@ -112,10 +112,12 @@ class BackupArchiveManagerTest {
         val invalid = listOf(
             Triple("ai_assistant_settings_prefs", "ai_assistant_enabled", "false"),
             Triple("ai_assistant_settings_prefs", "active_session_id", "1"),
+            Triple("ai_assistant_settings_prefs", "thinking_effort", false),
             Triple("ledger_session", "current_ledger_id", 1.5),
             Triple("theme_prefs", "theme_mode", 2147483648L),
             Triple("language_prefs", "app_language", false),
             Triple("quick_add_prefs", "quick_add_enabled", 1),
+            Triple("quick_add_prefs", "startup_destination", true),
             Triple("record_category_order_prefs", "order", org.json.JSONArray())
         )
         val approved = root.toString().byteInputStream().buffered().use {
@@ -131,6 +133,28 @@ class BackupArchiveManagerTest {
             assertThrows(IllegalArgumentException::class.java) { manager.mergeLegacy(approved) }
         }
         assertEquals(0, count("assets"))
+
+        // Both the legacy boolean and the new startup string stay valid and restorable.
+        val quickAddPrefs = context.getSharedPreferences("quick_add_prefs", 0)
+        val oldStartup = quickAddPrefs.all["startup_destination"]
+        val oldQuickAdd = quickAddPrefs.all["quick_add_enabled"]
+        try {
+            quickAddPrefs.edit().clear().commit()
+            val validRoot = JSONObject("""{"format":"cardtally-json","version":1,
+                "tables":{"assets":[]},"preferences":{"quick_add_prefs":{
+                    "quick_add_enabled":true,"startup_destination":"add_record"}}}""")
+            val validApproved = validRoot.toString().byteInputStream().buffered().use {
+                manager.inspectLocal(it) as BackupArchiveManager.LocalBackup.Legacy
+            }
+            manager.mergeLegacy(validApproved)
+            assertEquals(true, quickAddPrefs.getBoolean("quick_add_enabled", false))
+            assertEquals("add_record", quickAddPrefs.getString("startup_destination", null))
+        } finally {
+            quickAddPrefs.edit().apply {
+                if (oldStartup == null) remove("startup_destination") else putString("startup_destination", oldStartup as String)
+                if (oldQuickAdd == null) remove("quick_add_enabled") else putBoolean("quick_add_enabled", oldQuickAdd as Boolean)
+            }.commit()
+        }
     }
 
     @Test fun legacyIntegerLiteralsRestoreKnownIntAndLongTypesEvenOnFreshInstall() {

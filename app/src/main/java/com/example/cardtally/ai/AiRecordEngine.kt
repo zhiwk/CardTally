@@ -6,9 +6,20 @@ import com.example.cardtally.R
 import com.example.cardtally.database.AssetAvailability
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.database.RecordDeletionRules
+import com.example.cardtally.model.AiOptionsCard
+import com.example.cardtally.model.AiQueryCard
+import com.example.cardtally.model.AiRecordChangeFields
+import com.example.cardtally.model.AiRecordSnapshot
+import com.example.cardtally.model.AiToolCard
+import com.example.cardtally.model.AiToolCardType
+import com.example.cardtally.model.AiToolStatus
 import com.example.cardtally.model.Asset
+import com.example.cardtally.model.Category
+import com.example.cardtally.model.Ledger
 import com.example.cardtally.model.Record
+import com.example.cardtally.util.AiRecordAnchor
 import com.example.cardtally.util.Money
+import com.example.cardtally.util.RecordCategoryDisplay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -21,21 +32,146 @@ class AiRecordEngine(
     private val db: DatabaseHelper,
     private val clock: () -> Long = SystemClock::elapsedRealtime
 ) {
-    data class Plan(val call: RecordToolProtocol.Call, val title: String, val details: String,
-                    val fingerprint: String, val createdAt: Long, val targetId: Long?)
+    data class Plan(
+        val call: RecordToolProtocol.Call,
+        val title: String,
+        val details: String,
+        val fingerprint: String,
+        val createdAt: Long,
+        val targetId: Long?,
+        val preview: Preview? = null
+    )
+    data class Preview(
+        val ledgerId: Long,
+        val ledgerName: String,
+        val action: AiToolCardType,
+        val recordId: Long?,
+        val before: AiRecordSnapshot?,
+        val after: AiRecordSnapshot?,
+        val changedFields: List<String>,
+        val balanceChanges: List<BalanceChange>,
+        val sharedLedgerNames: List<String>,
+        val attachmentCount: Int
+    )
+    data class BalanceChange(
+        val assetId: Long,
+        val assetName: String,
+        val beforeYuan: String,
+        val afterYuan: String
+    )
     data class QueryKey(
         val start: String?, val end: String?, val keyword: String?, val categoryId: Long?,
         val after: DatabaseHelper.RecordListCursor?
     )
     data class QueryPage(val key: QueryKey, val next: QueryKey?)
-    data class Receipt(val text: String, val billScope: String? = null, val page: QueryPage? = null)
+    data class Receipt(
+        val text: String,
+        val billScope: String? = null,
+        val page: QueryPage? = null,
+        val card: AiToolCard? = null
+    )
+    data class Execution(val result: JSONObject, val card: AiToolCard? = null)
     internal class ArchivedEditAssetException : IllegalArgumentException()
     internal class RecordDeleteBlockedException(
         val reason: DatabaseHelper.RecordDeletionBlockReason
     ) : IllegalArgumentException()
 
+    private data class SnapshotContext(
+        val ledger: Ledger,
+        val assets: Map<Long, Asset>,
+        val categories: Map<Long, Category>,
+        val categoryPaths: Map<Long, String>
+    )
+
     private val writeFields = setOf("date", "amount", "type", "category_id", "asset_id", "destination_asset_id", "fee", "description")
     private fun text(id: Int, vararg args: Any) = context.getString(id, *args)
+
+    private fun snapshotContext(ledger: Ledger): SnapshotContext {
+        // Use read-only category queries that never close the shared SQLiteDatabase;
+        // this can run inside executeWithReceipt's open transaction on the same helper.
+        val categories = db.getCategoriesByType(0) + db.getCategoriesByType(1)
+        val assets = (db.getAllAssets() + db.getArchivedAssets()).associateBy { it.id }
+        return SnapshotContext(
+            ledger = ledger,
+            assets = assets,
+            categories = categories.associateBy { it.id },
+            categoryPaths = RecordCategoryDisplay.paths(categories)
+        )
+    }
+
+    private fun snapshot(record: Record, context: SnapshotContext): AiRecordSnapshot {
+        val categoryPath = if (record.type == 2) "" else
+            record.categoryId?.let(context.categoryPaths::get)?.takeIf { it.isNotBlank() }
+                ?: record.categoryPathSnapshot?.takeIf { it.isNotBlank() }
+                ?: record.categoryNameSnapshot?.takeIf { it.isNotBlank() }
+                ?: record.category
+        val categoryName = if (record.type == 2) "" else
+            record.categoryNameSnapshot?.takeIf { it.isNotBlank() }
+                ?: record.category.takeIf { it.isNotBlank() }
+                ?: record.categoryId?.let(context.categories::get)?.name.orEmpty()
+        val categoryIcon = if (record.type == 2) null else
+            record.categoryId?.let(context.categories::get)?.icon?.takeIf { it.isNotBlank() }
+        val assetName = record.assetId?.let(context.assets::get)?.name?.takeIf { it.isNotBlank() }
+            ?: record.assetSource?.takeIf { it.isNotBlank() }
+        val destinationName = record.destinationAssetId?.let(context.assets::get)?.name?.takeIf { it.isNotBlank() }
+            ?: record.destinationAssetSource?.takeIf { it.isNotBlank() }
+        return AiRecordSnapshot(
+            recordId = record.id,
+            ledgerId = context.ledger.id,
+            ledgerName = context.ledger.name,
+            type = record.type,
+            amount = Money.formatYuan(record.amount),
+            fee = Money.formatYuan(record.fee),
+            date = record.date,
+            categoryId = record.categoryId,
+            categoryPath = categoryPath,
+            categoryName = categoryName,
+            categoryIcon = categoryIcon,
+            assetId = record.assetId,
+            assetName = assetName,
+            destinationAssetId = record.destinationAssetId,
+            destinationAssetName = destinationName,
+            description = record.description?.takeIf { it.isNotBlank() },
+            anchor = AiRecordAnchor.of(record)
+        )
+    }
+
+    private fun changedFields(old: Record, next: Record): List<String> = buildList {
+        if (old.date != next.date) add(AiRecordChangeFields.DATE)
+        if (minor(old.amount) != minor(next.amount)) add(AiRecordChangeFields.AMOUNT)
+        if (old.type != next.type) add(AiRecordChangeFields.TYPE)
+        if (!sameCategory(old, next)) add(AiRecordChangeFields.CATEGORY)
+        if (!sameAsset(old.assetId, old.assetSource, next.assetId, next.assetSource)) add(AiRecordChangeFields.ASSET)
+        if (!sameAsset(old.destinationAssetId, old.destinationAssetSource,
+                next.destinationAssetId, next.destinationAssetSource)) add(AiRecordChangeFields.DESTINATION_ASSET)
+        if (minor(old.fee) != minor(next.fee)) add(AiRecordChangeFields.FEE)
+        val oldNote = old.description?.takeIf { it.isNotBlank() }
+        val newNote = next.description?.takeIf { it.isNotBlank() }
+        if (oldNote != newNote) add(AiRecordChangeFields.DESCRIPTION)
+    }
+
+    private fun sameCategory(first: Record, second: Record): Boolean =
+        if (first.categoryId != null || second.categoryId != null) {
+            first.categoryId == second.categoryId
+        } else {
+            canonicalCategory(first) == canonicalCategory(second)
+        }
+
+    private fun canonicalCategory(record: Record): String =
+        record.categoryPathSnapshot?.takeIf { it.isNotBlank() }
+            ?: record.categoryNameSnapshot?.takeIf { it.isNotBlank() }
+            ?: record.category
+
+    private fun sameAsset(
+        firstId: Long?, firstName: String?,
+        secondId: Long?, secondName: String?
+    ): Boolean = if (firstId != null || secondId != null) {
+        firstId == secondId
+    } else {
+        firstName.orEmpty() == secondName.orEmpty()
+    }
+
+    private fun minor(amount: Double): String = Money.toMinor(amount)?.toString() ?: "raw:$amount"
 
     fun prepare(call: RecordToolProtocol.Call): Plan {
         require(call.name in RecordToolProtocol.names)
@@ -96,39 +232,81 @@ class AiRecordEngine(
         }
         val next = if (call.name == "delete_record") null else proposedRecord(args, old, assets)
         val effects = balanceEffects(old, next)
-        val impact = effects.entries.joinToString("\n") { (assetId, delta) ->
+        val balanceChanges = effects.filterValues { it != 0L }.entries.sortedBy { it.key }.map { (assetId, delta) ->
             val asset = requireNotNull(assets[assetId])
             val balance = requireNotNull(Money.toMinor(asset.amount))
             val after = Math.addExact(balance, delta)
-            text(R.string.ai_record_balance_change, asset.name, asset.id, Money.formatYuan(balance), Money.formatYuan(after))
+            BalanceChange(assetId, asset.name, Money.formatYuan(balance), Money.formatYuan(after))
+        }
+        val impact = balanceChanges.joinToString("\n") {
+            text(R.string.ai_record_balance_change, it.assetName, it.assetId, it.beforeYuan, it.afterYuan)
         }
         val members = db.getAssetGroupMemberIds(ledger.id).toSet()
-        val affected = db.getLedgers().filter { it.id in members }.joinToString { "${it.name} (#${it.id})" }
+        val memberLedgers = db.getLedgers().filter { it.id in members }
+        // Shared-balance impact exists only when this operation actually moves an asset balance.
+        val sharedLedgerNames = if (balanceChanges.isNotEmpty()) {
+            memberLedgers.filter { it.id != ledger.id }.map { it.name }
+        } else emptyList()
+        val affected = memberLedgers.joinToString { "${it.name} (#${it.id})" }
+        val attachmentCount = if (old != null && call.name == "delete_record") {
+            (old.photoUris + listOfNotNull(old.photoUri)).distinct().size
+        } else 0
         val detail = buildList {
             add(scope)
             target?.let { add(text(R.string.ai_record_id, it)) }
             old?.let { add(text(R.string.ai_record_before) + "\n" + describe(it)) }
             next?.let { add(text(R.string.ai_record_after) + "\n" + describe(it)) }
-            if (impact.isNotBlank()) {
+            if (balanceChanges.isNotEmpty()) {
                 add(text(R.string.ai_record_balances) + "\n" + impact)
-                add(text(R.string.ai_record_shared_effect, affected))
+                if (sharedLedgerNames.isNotEmpty()) {
+                    add(text(R.string.ai_record_shared_effect, sharedLedgerNames.joinToString()))
+                }
             } else {
                 add(text(R.string.ai_record_no_asset_effect))
             }
             if (old != null && call.name == "delete_record") {
-                add(text(R.string.ai_record_delete_effect, (old.photoUris + listOfNotNull(old.photoUri)).distinct().size))
+                add(text(R.string.ai_record_delete_effect, attachmentCount))
             }
             add(text(R.string.ai_record_expiry))
         }.joinToString("\n\n")
         val relevant = effects.keys.sorted().joinToString { assets[it].toString() }
         val fingerprint = sha256(listOf(call.arguments, ledger.toString(), old.toString(), next.toString(), relevant, affected).joinToString("|"))
-        return Plan(call, title, detail, fingerprint, clock(), target)
+        val snapshotData = snapshotContext(ledger)
+        val action = when (call.name) {
+            "create_record" -> AiToolCardType.RECORD_CREATE
+            "update_record" -> AiToolCardType.RECORD_UPDATE
+            else -> AiToolCardType.RECORD_DELETE
+        }
+        val preview = Preview(
+            ledgerId = ledger.id,
+            ledgerName = ledger.name,
+            action = action,
+            recordId = if (call.name == "create_record") null else old?.id,
+            before = old?.let { snapshot(it, snapshotData) },
+            after = next?.let { snapshot(it, snapshotData) },
+            changedFields = if (old != null && next != null) changedFields(old, next) else emptyList(),
+            balanceChanges = balanceChanges,
+            sharedLedgerNames = sharedLedgerNames,
+            attachmentCount = attachmentCount
+        )
+        return Plan(call, title, detail, fingerprint, clock(), target, preview)
     }
 
     fun isExpired(plan: Plan): Boolean = clock() - plan.createdAt !in 0..300_000L
 
     /** Guard + balance changes + audit terminal state share a single SQLite transaction. */
-    fun execute(plan: Plan, operationId: String): JSONObject {
+    fun execute(plan: Plan, operationId: String): JSONObject = executeWithReceipt(plan, operationId).result
+
+    /**
+     * Runs one confirmed write and its audit in a single SQLite transaction. An optional
+     * [onExecuted] callback runs on the same connection before commit (for atomic local
+     * receipt persistence); throwing from it rolls the entire write back.
+     */
+    fun executeWithReceipt(
+        plan: Plan,
+        operationId: String,
+        onExecuted: ((Execution) -> Unit)? = null
+    ): Execution {
         val sql = db.writableDatabase
         val audit = AiRecordAuditStore(sql)
         sql.beginTransaction()
@@ -139,23 +317,82 @@ class AiRecordEngine(
             val fresh = prepare(plan.call)
             require(fresh.fingerprint == plan.fingerprint)
             val args = JSONObject(plan.call.arguments)
+            val ledger = requireNotNull(db.getCurrentLedger())
+            // Build snapshot display data only for branches that need it; record_options has no records.
+            val snapshotData by lazy { snapshotContext(ledger) }
+            val activeAssets = db.getAllAssets().associateBy { it.id }
+            var card: AiToolCard? = null
             val result = when (plan.call.name) {
-                "record_options" -> options(args)
-                "query_records" -> query(args)
-                "get_record" -> JSONObject().put("record", recordJson(requireNotNull(db.getRecordById(id(args, "record_id")))))
+                "record_options" -> {
+                    val value = options(args)
+                    card = AiToolCard(
+                        type = AiToolCardType.OPTIONS,
+                        status = AiToolStatus.SUCCESS,
+                        options = AiOptionsCard(
+                            ledgerName = ledger.name,
+                            assetCount = value.getJSONArray("assets").length(),
+                            categoryCount = value.getJSONArray("categories").length()
+                        )
+                    )
+                    value
+                }
+                "query_records" -> {
+                    val key = queryKey(args)
+                    val page = db.getRecordsPage(key.start, key.end, key.keyword, key.categoryId, key.after, limit = 20)
+                    card = AiToolCard(
+                        type = AiToolCardType.QUERY,
+                        status = if (page.records.isEmpty()) AiToolStatus.EMPTY else AiToolStatus.SUCCESS,
+                        query = AiQueryCard(
+                            ledgerName = ledger.name,
+                            startDate = key.start,
+                            endDate = key.end,
+                            keyword = key.keyword,
+                            categoryId = key.categoryId,
+                            categoryPath = key.categoryId?.let(snapshotData.categoryPaths::get),
+                            returnedCount = page.records.size,
+                            hasMore = page.nextCursor != null,
+                            explicitDetails = true,
+                            rows = page.records.map { snapshot(it, snapshotData) }
+                        )
+                    )
+                    queryResult(key, page)
+                }
+                "get_record" -> {
+                    val record = requireNotNull(db.getRecordById(id(args, "record_id")))
+                    card = AiToolCard(
+                        type = AiToolCardType.RECORD_READ,
+                        status = AiToolStatus.SUCCESS,
+                        after = snapshot(record, snapshotData)
+                    )
+                    JSONObject().put("record", recordJson(record))
+                }
                 "create_record" -> {
-                    val newId = db.addRecord(proposedRecord(args, null, db.getAllAssets().associateBy { it.id }))
+                    val newId = db.addRecord(proposedRecord(args, null, activeAssets))
                     check(newId > 0)
+                    val created = requireNotNull(db.getRecordById(newId))
+                    card = AiToolCard(
+                        type = AiToolCardType.RECORD_CREATE,
+                        status = AiToolStatus.SUCCESS,
+                        after = snapshot(created, snapshotData)
+                    )
                     JSONObject().put("record_id", newId)
                 }
                 "update_record" -> {
                     val old = requireNotNull(db.getRecordById(id(args, "record_id")))
-                    check(db.updateRecord(proposedRecord(args, old, db.getAllAssets().associateBy { it.id })) == 1)
+                    check(db.updateRecord(proposedRecord(args, old, activeAssets)) == 1)
+                    val current = requireNotNull(db.getRecordById(old.id))
+                    card = AiToolCard(
+                        type = AiToolCardType.RECORD_UPDATE,
+                        status = AiToolStatus.SUCCESS,
+                        before = snapshot(old, snapshotData),
+                        after = snapshot(current, snapshotData),
+                        changedFields = changedFields(old, current)
+                    )
                     JSONObject().put("record_id", old.id)
                 }
                 "delete_record" -> {
                     val recordId = id(args, "record_id")
-                    requireNotNull(db.getRecordById(recordId))
+                    val old = requireNotNull(db.getRecordById(recordId))
                     when (val deleted = db.deleteRecord(recordId)) {
                         is DatabaseHelper.RecordDeletionResult.Undoable,
                         is DatabaseHelper.RecordDeletionResult.Deleted -> Unit
@@ -164,14 +401,21 @@ class AiRecordEngine(
                         else -> error("Delete failed")
                     }
                     check(db.getRecordById(recordId) == null)
+                    card = AiToolCard(
+                        type = AiToolCardType.RECORD_DELETE,
+                        status = AiToolStatus.SUCCESS,
+                        before = snapshot(old, snapshotData)
+                    )
                     JSONObject().put("record_id", recordId)
                 }
                 else -> error("Unregistered tool")
             }.put("success", true)
             // Read result bodies are deliberately not written to the audit log.
             audit.finish(operationId, "success", if (plan.call.name in setOf("create_record", "update_record", "delete_record")) result.toString() else null)
+            val execution = Execution(result, card)
+            onExecuted?.invoke(execution)
             sql.setTransactionSuccessful()
-            result
+            execution
         } finally {
             sql.endTransaction()
         }
@@ -198,27 +442,28 @@ class AiRecordEngine(
     private fun options(args: JSONObject): JSONObject {
         val keyword = args.optString("keyword").trim()
         val assets = db.getAllAssets().filter { it.name.contains(keyword, true) }
+        // Resolve all category paths from one read instead of querying each parent chain separately.
+        val allCategories = db.getCategoriesByType(0) + db.getCategoriesByType(1)
+        val categoryPaths = RecordCategoryDisplay.paths(allCategories)
         val categories = (db.getLeafCategoriesByType(0) + db.getLeafCategoriesByType(1)).map {
             JSONObject().put("id", it.id).put("type", it.type).put("name", it.name)
-                .put("path", db.buildCategoryPathLabel(it.id).orEmpty())
+                .put("path", categoryPaths[it.id].orEmpty())
         }.filter { it.getString("path").contains(keyword, true) }
         return JSONObject().put("assets", JSONArray(assets.take(100).map { JSONObject().put("id", it.id).put("name", it.name) }))
             .put("categories", JSONArray(categories.take(100)))
             .put("has_more", assets.size > 100 || categories.size > 100)
     }
 
-    private fun query(args: JSONObject): JSONObject {
-        val query = queryKey(args)
-        val page = db.getRecordsPage(query.start, query.end, query.keyword, query.categoryId, query.after, limit = 20)
+    private fun queryResult(key: QueryKey, page: DatabaseHelper.RecordListPage): JSONObject {
         val next = page.nextCursor?.let {
             JSONObject().put("date", it.date).put("sort_order", it.sortOrder).put("record_id", it.recordId)
         }
         val effective = JSONObject()
-            .put("start_date", query.start ?: JSONObject.NULL)
-            .put("end_date", query.end ?: JSONObject.NULL)
-            .put("keyword", query.keyword ?: JSONObject.NULL)
-            .put("category_id", query.categoryId ?: JSONObject.NULL)
-            .put("after", query.after?.let {
+            .put("start_date", key.start ?: JSONObject.NULL)
+            .put("end_date", key.end ?: JSONObject.NULL)
+            .put("keyword", key.keyword ?: JSONObject.NULL)
+            .put("category_id", key.categoryId ?: JSONObject.NULL)
+            .put("after", key.after?.let {
                 JSONObject().put("date", it.date).put("sort_order", it.sortOrder).put("record_id", it.recordId)
             } ?: JSONObject.NULL)
         return JSONObject().put("records", JSONArray(page.records.map(::recordJson)))
@@ -304,17 +549,17 @@ class AiRecordEngine(
         return result
     }
 
-    fun receipt(plan: Plan, result: JSONObject): Receipt {
+    fun receipt(plan: Plan, result: JSONObject, card: AiToolCard? = null): Receipt {
         val receiptText = localResult(plan, result)
         return when (plan.call.name) {
             "query_records" -> {
                 val key = queryKey(JSONObject(plan.call.arguments))
                 val next = queryCursor(result.optJSONObject("next_cursor"))?.let { key.copy(after = it) }
                 val scope = plan.details + "\n" + text(R.string.ai_record_page_count, result.getJSONArray("records").length())
-                Receipt(receiptText, scope, QueryPage(key, next))
+                Receipt(receiptText, scope, QueryPage(key, next), card)
             }
-            "get_record" -> Receipt(receiptText, plan.details)
-            else -> Receipt(receiptText)
+            "get_record" -> Receipt(receiptText, plan.details, card = card)
+            else -> Receipt(receiptText, card = card)
         }
     }
 

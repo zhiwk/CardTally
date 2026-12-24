@@ -6,9 +6,18 @@ import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
+import com.example.cardtally.model.AiClarificationCard
+import com.example.cardtally.model.AiLocalNotice
+import com.example.cardtally.model.AiQueryCard
+import com.example.cardtally.model.AiRecordSnapshot
+import com.example.cardtally.model.AiToolCard
+import com.example.cardtally.model.AiToolCardType
+import com.example.cardtally.model.AiToolStatus
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -200,5 +209,116 @@ class DatabaseHelperAgentChatSessionTest {
         assertEquals("旧模型说明", message.reasoning)
         assertEquals(content, message.content)
         assertEquals("旧建议正文", message.visibleContent)
+    }
+
+    @Test
+    fun toolCards_roundTripHidesTranscriptPrefixAndUpdateKeepsSingleRow() {
+        val sessionId = databaseHelper.addAiChatSession("卡片会话", createdAt = 1_000L, updatedAt = 1_000L)
+        val receipt = "已完成：新增账单\n账单 1"
+        val content = "$receipt\n\n模型答复"
+        val snapshot = AiRecordSnapshot(
+            recordId = 1L, ledgerId = 2L, ledgerName = "日常账本", type = 0,
+            amount = "12.50", fee = "0.00", date = "2026-12-02",
+            categoryId = 3L, categoryPath = "餐饮食品 / 餐饮", categoryName = "餐饮",
+            categoryIcon = "tabler_tools_kitchen", assetId = 4L, assetName = "钱包",
+            description = "午餐", anchor = "anchor-1"
+        )
+        val cards = listOf(
+            AiToolCard(AiToolCardType.RECORD_CREATE, AiToolStatus.SUCCESS, after = snapshot),
+            AiToolCard(
+                AiToolCardType.QUERY, AiToolStatus.SUCCESS,
+                query = AiQueryCard(
+                    ledgerName = "日常账本", startDate = "2026-12-01", endDate = "2026-12-31",
+                    keyword = "午餐", returnedCount = 1, hasMore = false, explicitDetails = true,
+                    rows = listOf(snapshot)
+                )
+            )
+        )
+        val clarification = AiClarificationCard(
+            id = "clarify-test", ledgerId = 2L, sessionId = sessionId,
+            createdAtMillis = 1234L,
+            type = 0, date = "2026-12-24", categoryId = 3L,
+            categoryPath = "医疗 / 药品", description = "买药",
+            amount = null, amountHint = "6.00", assetResolved = false,
+            paymentHint = "支付宝", question = "请确认"
+        )
+        val id = databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.ASSISTANT, content = content,
+            reasoning = "思考", createdAt = 10L, isLocalOnly = true,
+            toolCards = cards, transcriptPrefixLength = receipt.length,
+            localNotice = AiLocalNotice.FOLLOWUP_FAILED, clarification = clarification,
+            foldProcessCards = true, explicitReplyRequest = true
+        ))
+        val loaded = databaseHelper.getAiChatMessages(sessionId).single()
+        assertEquals(cards, loaded.toolCards)
+        assertEquals("模型答复", loaded.visibleContent)
+        assertEquals(receipt.length, loaded.transcriptPrefixLength)
+        assertEquals("思考", loaded.reasoning)
+        assertEquals(AiLocalNotice.FOLLOWUP_FAILED, loaded.localNotice)
+        assertEquals(clarification, loaded.clarification)
+        assertTrue(loaded.foldProcessCards)
+        assertTrue(loaded.explicitReplyRequest)
+        val rawSupplement = databaseHelper.readableDatabase.rawQuery(
+            "SELECT reasoning_content FROM ai_chat_messages WHERE id = ?", arrayOf(id.toString())
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
+        }
+        assertFalse("active API-derived fingerprint must never be persisted", rawSupplement.contains("config_fingerprint"))
+        assertFalse("API key itself must never be persisted in cards", rawSupplement.contains("test-key-no-network"))
+
+        val badFeeSession = databaseHelper.addAiChatSession("坏手续费", createdAt = 9_000L, updatedAt = 9_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = badFeeSession, role = AiChatRole.ASSISTANT, content = "坏手续费",
+            createdAt = 9_000L, isLocalOnly = true,
+            clarification = clarification.copy(id = "bad-fee", sessionId = badFeeSession, fee = "bad")
+        ))
+        val invalidCard = databaseHelper.getAiChatMessages(badFeeSession).single()
+        assertNull("invalid persisted fee must drop the local card instead of defaulting to zero", invalidCard.clarification)
+
+        val updatedContent = "$receipt\n\n最终答复"
+        assertEquals(1, databaseHelper.updateAiChatMessage(loaded.copy(content = updatedContent, isError = true)))
+        val messages = databaseHelper.getAiChatMessages(sessionId)
+        assertEquals(1, messages.size)
+        assertEquals(id, messages.single().id)
+        assertEquals(updatedContent, messages.single().content)
+        assertEquals("最终答复", messages.single().visibleContent)
+        assertEquals(cards, messages.single().toolCards)
+        assertEquals(clarification, messages.single().clarification)
+        assertTrue(messages.single().explicitReplyRequest)
+        assertTrue(messages.single().isError)
+    }
+
+    @Test
+    fun malformedToolCardMetadata_fallsBackToReadableTranscript() {
+        val sessionId = databaseHelper.addAiChatSession("损坏元数据", createdAt = 1_000L, updatedAt = 1_000L)
+        val content = "本机回执\n\n正文"
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.ASSISTANT, content = content,
+            createdAt = 3_000L, isLocalOnly = true
+        ))
+        val malformed = "CardTally/chat-analysis/v1:" + JSONObject()
+            .put("tool_cards", JSONArray().put(JSONObject().put("type", "unknown")))
+            .put("transcript_prefix_length", 4)
+            .toString()
+        databaseHelper.writableDatabase.execSQL(
+            "UPDATE ai_chat_messages SET reasoning_content = ? WHERE session_id = ?",
+            arrayOf(malformed, sessionId)
+        )
+        val message = databaseHelper.getAiChatMessages(sessionId).single()
+        assertNull(message.reasoning)
+        assertTrue(message.toolCards.isEmpty())
+        assertNull(message.transcriptPrefixLength)
+        assertEquals(content, message.visibleContent)
+
+        val nonLocalId = databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.ASSISTANT, content = "异常元数据正文",
+            reasoning = "CardTally/chat-analysis/v1:" + "{\"transcript_prefix_length\":4}",
+            createdAt = 4_000L, isLocalOnly = false
+        ))
+        val repaired = databaseHelper.getAiChatMessages(sessionId).single { it.id == nonLocalId }
+        assertNull("local metadata must never leak as reasoning", repaired.reasoning)
+        assertTrue(repaired.toolCards.isEmpty())
+        assertNull(repaired.transcriptPrefixLength)
+        assertEquals("异常元数据正文", repaired.visibleContent)
     }
 }

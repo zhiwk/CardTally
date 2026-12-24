@@ -2,10 +2,16 @@ package com.example.cardtally
 
 import android.content.Context
 import android.view.View
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.atomic.AtomicReference
+import com.example.cardtally.util.AiAssistantSettingsHelper
+import com.example.cardtally.util.AiEntryStyle
+import com.example.cardtally.util.BottomNavigationPreferences
 import com.example.cardtally.util.QuickAddHelper
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
@@ -130,42 +136,113 @@ class MainActivityFabLayoutTest {
     }
 
     @Test
-    fun agentSessionDrawer_hidesFloatingNavigationShellWhileExpanded() {
+    fun aiPageHidesShell_drawerNeverRestoresIt_andBackReturnsToRealSource() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val previousAiEnabled = AiAssistantSettingsHelper.getAiAssistantEnabled(context)
+        val previousAiStyle = BottomNavigationPreferences.getAiEntryStyle(context)
+        try {
+            AiAssistantSettingsHelper.saveAiAssistantEnabled(context, true)
+            BottomNavigationPreferences.saveAiEntryStyle(context, AiEntryStyle.IN_MENU)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val bottomNavigation = activity.findViewById<BottomNavigationView>(R.id.bottom_navigation)
+                    requireNotNull(bottomNavigation.findViewById<View>(R.id.nav_agent)).performClick()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val navShell = activity.findViewById<View>(R.id.nav_shell)
+                    val bottomNavigation = activity.findViewById<BottomNavigationView>(R.id.bottom_navigation)
+                    val agentView = requireNotNull(
+                        activity.supportFragmentManager.findFragmentById(R.id.fragment_container)?.view
+                    )
+                    assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is AgentFragment)
+                    assertEquals(View.GONE, navShell.visibility)
+                    assertEquals(View.GONE, bottomNavigation.visibility)
 
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            instrumentation.waitForIdleSync()
+                    // System bars, IME and large text: composer and drawer stay inside safe areas.
+                    val density = activity.resources.displayMetrics.density
+                    val topInset = (24 * density).toInt()
+                    val bottomInset = (24 * density).toInt()
+                    val imeInset = (240 * density).toInt()
+                    val insets = WindowInsetsCompat.Builder()
+                        .setInsets(WindowInsetsCompat.Type.systemBars(),
+                            Insets.of(0, topInset, 0, bottomInset))
+                        .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imeInset))
+                        .build()
+                    ViewCompat.dispatchApplyWindowInsets(agentView, insets)
+                    val header = agentView.findViewById<View>(R.id.appbar)
+                    val composer = agentView.findViewById<View>(R.id.layout_agent_composer_container)
+                    val composerShell = agentView.findViewById<View>(R.id.layout_agent_composer_shell)
+                    val drawer = agentView.findViewById<View>(R.id.layout_agent_session_drawer)
+                    assertTrue(header.paddingTop >= topInset)
+                    assertTrue(composer.paddingBottom >= imeInset)
+                    assertTrue(drawer.paddingBottom >= bottomInset)
+                    assertTrue(composerShell.background != null)
 
-            scenario.onActivity { activity ->
-                val bottomNavigation = activity.findViewById<BottomNavigationView>(R.id.bottom_navigation)
-                bottomNavigation.selectedItemId = R.id.nav_agent
+                    val history = agentView.findViewById<View>(R.id.button_agent_history)
+                    history.performClick()
+                    assertEquals(View.VISIBLE, drawer.visibility)
+                    assertEquals(View.GONE, navShell.visibility)
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val navShell = activity.findViewById<View>(R.id.nav_shell)
+                    val agentView = requireNotNull(
+                        activity.supportFragmentManager.findFragmentById(R.id.fragment_container)?.view
+                    )
+                    // Closing the drawer must keep the immersive page and hidden shell.
+                    agentView.findViewById<View>(R.id.view_agent_session_overlay).performClick()
+                    assertEquals(View.GONE, navShell.visibility)
+                    assertEquals(View.GONE, activity.findViewById<View>(R.id.bottom_navigation).visibility)
+                    assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is AgentFragment)
+                    // Top-left back returns to Ledger and restores the correct highlight.
+                    agentView.findViewById<View>(R.id.button_agent_back).performClick()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val navShell = activity.findViewById<View>(R.id.nav_shell)
+                    val bottomNavigation = activity.findViewById<BottomNavigationView>(R.id.bottom_navigation)
+                    assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is LedgerFragment)
+                    assertEquals(View.VISIBLE, navShell.visibility)
+                    assertEquals(R.id.nav_ledger, bottomNavigation.selectedItemId)
+                    assertTrue(bottomNavigation.menu.findItem(R.id.nav_ledger).isChecked)
+                    requireNotNull(bottomNavigation.findViewById<View>(R.id.nav_agent)).performClick()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val agentView = requireNotNull(
+                        activity.supportFragmentManager.findFragmentById(R.id.fragment_container)?.view
+                    )
+                    agentView.findViewById<View>(R.id.button_agent_history).performClick()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val navShell = activity.findViewById<View>(R.id.nav_shell)
+                    val agentView = requireNotNull(
+                        activity.supportFragmentManager.findFragmentById(R.id.fragment_container)?.view
+                    )
+                    assertEquals(View.VISIBLE,
+                        agentView.findViewById<View>(R.id.layout_agent_session_drawer).visibility)
+                    activity.onBackPressedDispatcher.onBackPressed()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val navShell = activity.findViewById<View>(R.id.nav_shell)
+                    // The first Back closes the drawer, not the AI page.
+                    assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is AgentFragment)
+                    assertEquals(View.GONE, navShell.visibility)
+                    activity.onBackPressedDispatcher.onBackPressed()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.nav_shell).visibility)
+                    assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is LedgerFragment)
+                }
             }
-            instrumentation.waitForIdleSync()
-
-            scenario.onActivity { activity ->
-                val navShell = activity.findViewById<View>(R.id.nav_shell)
-                val agentFragmentView = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)?.view
-                val buttonMenu = requireNotNull(agentFragmentView?.findViewById<View>(R.id.button_agent_menu))
-
-                assertEquals(View.VISIBLE, navShell.visibility)
-                buttonMenu.performClick()
-            }
-            instrumentation.waitForIdleSync()
-
-            scenario.onActivity { activity ->
-                val navShell = activity.findViewById<View>(R.id.nav_shell)
-                val agentFragmentView = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)?.view
-                val overlay = requireNotNull(agentFragmentView?.findViewById<View>(R.id.view_agent_session_overlay))
-
-                assertEquals(View.GONE, navShell.visibility)
-                overlay.performClick()
-            }
-            instrumentation.waitForIdleSync()
-
-            scenario.onActivity { activity ->
-                val navShell = activity.findViewById<View>(R.id.nav_shell)
-                assertEquals(View.VISIBLE, navShell.visibility)
-            }
+        } finally {
+            BottomNavigationPreferences.saveAiEntryStyle(context, previousAiStyle)
+            AiAssistantSettingsHelper.saveAiAssistantEnabled(context, previousAiEnabled)
         }
     }
 

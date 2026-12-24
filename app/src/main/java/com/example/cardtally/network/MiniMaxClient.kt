@@ -97,7 +97,9 @@ class MiniMaxClient(
 
         val requestBody = MiniMaxPayloadParser.buildRequestBody(
             model = normalizedConfig.model,
-            messages = messages
+            messages = messages,
+            requestUrl = normalizedConfig.requestUrl,
+            thinkingEffort = normalizedConfig.thinkingEffort
         ).toRequestBody(JSON_MEDIA_TYPE)
 
         val request = try {

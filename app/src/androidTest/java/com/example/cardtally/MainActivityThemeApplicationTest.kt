@@ -185,6 +185,7 @@ class MainActivityThemeApplicationTest {
                     R.id.card_income_expense_color to R.id.text_income_expense_color,
                     R.id.card_week_start to R.id.text_week_start,
                     R.id.card_record_entry_mode to R.id.text_record_entry_mode,
+                    R.id.card_startup_destination to R.id.text_startup_destination,
                     R.id.card_default_expense_asset to R.id.text_default_expense_asset,
                     R.id.card_default_income_asset to R.id.text_default_income_asset,
                     R.id.card_ai_api_key to R.id.text_ai_api_key_status,

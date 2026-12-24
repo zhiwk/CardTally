@@ -12,7 +12,12 @@ object MiniMaxPayloadParser {
         val miniMaxStatusCode: Int?
     )
 
-    fun buildRequestBody(model: String, messages: List<AiChatMessage>): String {
+    fun buildRequestBody(
+        model: String,
+        messages: List<AiChatMessage>,
+        requestUrl: String = "",
+        thinkingEffort: AiThinkingEffort = AiThinkingEffort.SERVER_DEFAULT
+    ): String {
         val jsonMessages = JSONArray()
         messages
             .filter { !it.isError && !it.isLocalOnly && it.content.isNotBlank() }
@@ -24,11 +29,11 @@ object MiniMaxPayloadParser {
                 )
             }
 
-        return JSONObject()
+        val body = JSONObject()
             .put("model", model.trim())
             .put("messages", jsonMessages)
             .put("stream", true)
-            .toString()
+        return AiThinkingProfiles.applyTo(body, model, requestUrl, thinkingEffort).toString()
     }
 
     fun parseAssistantReply(responseBody: String): MiniMaxChatResult {

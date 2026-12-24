@@ -2,17 +2,19 @@ package com.example.cardtally.util
 
 import android.content.Context
 
+/**
+ * Legacy quick-add compatibility facade. Startup choice now lives in
+ * [StartupDestinationPreferences] on the same preference file; saving still mirrors
+ * quick_add_enabled for old backups and older app versions.
+ */
 object QuickAddHelper {
-    private const val PREFS_NAME = "quick_add_prefs"
-    private const val KEY_QUICK_ADD = "quick_add_enabled"
-
     fun saveQuickAdd(context: Context, enabled: Boolean) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_QUICK_ADD, enabled).apply()
+        StartupDestinationPreferences.save(
+            context,
+            if (enabled) StartupDestination.ADD_RECORD else StartupDestination.LEDGER
+        )
     }
 
-    fun getQuickAdd(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_QUICK_ADD, false)
-    }
+    fun getQuickAdd(context: Context): Boolean =
+        StartupDestinationPreferences.get(context) == StartupDestination.ADD_RECORD
 }

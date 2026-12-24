@@ -244,6 +244,7 @@
     <!-- 导航文本 - 选中 -->
     <style name="TextAppearance.CardTally.NavSelected" parent="TextAppearance.CardTally.Nav">
         <item name="android:textColor">@color/onSurface_light</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textStyle">normal</item>
     </style>
     

@@ -3,24 +3,28 @@ package com.example.cardtally
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import java.util.WeakHashMap
 import android.view.ViewTreeObserver
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import com.example.cardtally.util.AiAssistantSettingsHelper
 import com.example.cardtally.util.AssetDisplayHelper
-import com.example.cardtally.util.AiEntryStyle
 import com.example.cardtally.util.AiEntryPosition
 import com.example.cardtally.util.BottomNavigationPreferences
 import com.example.cardtally.util.LanguageHelper
-import com.example.cardtally.util.QuickAddHelper
 import com.example.cardtally.util.RecurringRecordScheduler
+import com.example.cardtally.util.StartupDestination
+import com.example.cardtally.util.StartupDestinationPreferences
 import com.example.cardtally.util.ThemeHelper
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.diagnostics.AppDiagnostics
 import com.example.cardtally.diagnostics.DiagnosticEvent
-import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.example.cardtally.view.AiNavigationButton
+import com.example.cardtally.view.BottomNavigationShellRenderer
+import com.example.cardtally.view.ElasticBottomNavigationView
 
 class MainActivity : AppCompatActivity() {
 
@@ -42,14 +46,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private lateinit var bottomNavigationView: BottomNavigationView
-    private lateinit var navShell: View
-    private lateinit var aiNavigationButton: View
+    private lateinit var bottomNavigationView: ElasticBottomNavigationView
+    private lateinit var navShell: LinearLayout
+    private lateinit var aiNavigationButton: AiNavigationButton
     private lateinit var fragmentContainer: View
     private lateinit var localeTransitionOverlay: View
     private val floatingViewBaselines = WeakHashMap<View, Int>()
-    private var isBottomNavigationTemporarilyHidden = false
     private var pendingPrimaryDestination: Int? = null
+    private var backNavigationPending = false
+    private var lastNavShellWidth = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applyTheme()
@@ -69,30 +74,48 @@ class MainActivity : AppCompatActivity() {
         aiNavigationButton.setOnClickListener { openPrimaryDestination(R.id.nav_agent) }
         fragmentContainer = findViewById(R.id.fragment_container)
         localeTransitionOverlay = findViewById(R.id.locale_transition_overlay)
-        navShell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        navShell.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val width = right - left
+            if (width != oldRight - oldLeft || width != lastNavShellWidth) {
+                lastNavShellWidth = width
+                updateBottomNavigationDockWidth()
+            }
             applyFloatingNavigationInsets()
         }
 
         updateBottomNavigationVisibility()
         handlePendingLocaleTransition()
 
-        supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
-            override fun onFragmentResumed(fm: androidx.fragment.app.FragmentManager, f: Fragment) {
+        supportFragmentManager.registerFragmentLifecycleCallbacks(object : FragmentManager.FragmentLifecycleCallbacks() {
+            override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
                 if (f.id == R.id.fragment_container) {
+                    pendingPrimaryDestination = null
+                    backNavigationPending = false
                     AppDiagnostics.event(DiagnosticEvent.SCREEN, screen = f.javaClass)
                     updateBottomNavigationForFragment(f)
                 }
             }
         }, false)
+        supportFragmentManager.addOnBackStackChangedListener {
+            backNavigationPending = false
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (pendingPrimaryDestination != null || backNavigationPending) return
                 if (supportFragmentManager.backStackEntryCount > 0) {
+                    backNavigationPending = true
                     supportFragmentManager.popBackStack()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                    return
                 }
+                val current = supportFragmentManager.findFragmentById(R.id.fragment_container)
+                if (current is AgentFragment) {
+                    // AI cold start has no origin page: Back first lands on Ledger, then exits.
+                    openDestinationWithoutHistory(R.id.nav_ledger)
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
             }
         })
         
@@ -102,49 +125,108 @@ class MainActivity : AppCompatActivity() {
 
         bottomNavigationView.setOnItemReselectedListener { }
 
-        val restoredDestination = when (supportFragmentManager.findFragmentById(R.id.fragment_container)) {
+        val restoredFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+        val restoredDestination = when (restoredFragment) {
             is AssetFragment -> R.id.nav_asset
             is StatisticsFragment -> R.id.nav_statistics
-            is AgentFragment -> R.id.nav_agent
-            is SettingsFragment, is AppearanceSettingsFragment, is AboutFragment, is BottomNavigationSettingsFragment, is com.example.cardtally.cloud.CloudBackupFragment -> R.id.nav_settings
+            is SettingsFragment, is AppearanceSettingsFragment, is AboutFragment,
+            is BottomNavigationSettingsFragment, is StartupDestinationSettingsFragment,
+            is com.example.cardtally.cloud.CloudBackupFragment -> R.id.nav_settings
             else -> R.id.nav_ledger
         }
         bottomNavigationView.menu.findItem(restoredDestination).isChecked = true
+        if (restoredFragment != null && !isPrimaryPage(restoredFragment)) {
+            // Do not flash the navigation shell while a restored secondary or AI page inflates.
+            setNavigationShellVisible(false)
+        }
 
         if (savedInstanceState == null) {
-            val initialFragment = if (QuickAddHelper.getQuickAdd(this)) {
-                AddRecordFragment()
-            } else {
-                LedgerFragment()
+            val startupDestination = StartupDestinationPreferences.normalize(this)
+            val initialFragment = when (startupDestination) {
+                StartupDestination.ADD_RECORD -> {
+                    setNavigationShellVisible(false)
+                    AddRecordFragment()
+                }
+                StartupDestination.AGENT -> {
+                    setNavigationShellVisible(false)
+                    AgentFragment()
+                }
+                StartupDestination.LEDGER -> LedgerFragment()
             }
             supportFragmentManager.beginTransaction()
                 .replace(R.id.fragment_container, initialFragment)
                 .commit()
         } else {
-            supportFragmentManager.findFragmentById(R.id.fragment_container)?.let {
+            restoredFragment?.let {
                 updateBottomNavigationForFragment(it)
             }
         }
     }
 
+    private fun isPrimaryPage(fragment: Fragment?): Boolean =
+        fragment is LedgerFragment || fragment is AssetFragment ||
+            fragment is StatisticsFragment || fragment is SettingsFragment
+
+    private fun setNavigationShellVisible(visible: Boolean) {
+        val visibility = if (visible) View.VISIBLE else View.GONE
+        if (navShell.visibility != visibility) navShell.visibility = visibility
+        if (bottomNavigationView.visibility != visibility) bottomNavigationView.visibility = visibility
+    }
+
     private fun openPrimaryDestination(destination: Int): Boolean {
+        if (destination == R.id.nav_agent) return openAiAssistant()
         val fragment = when (destination) {
             R.id.nav_ledger -> LedgerFragment()
             R.id.nav_asset -> AssetFragment()
             R.id.nav_statistics -> StatisticsFragment()
-            R.id.nav_agent -> AgentFragment()
             R.id.nav_settings -> SettingsFragment()
             else -> return false
         }
         val current = supportFragmentManager.findFragmentById(R.id.fragment_container)
         if (pendingPrimaryDestination == destination ||
             (pendingPrimaryDestination == null && current?.javaClass == fragment.javaClass)) return true
+        if (current is AgentFragment) {
+            supportFragmentManager.popBackStackImmediate(
+                AI_BACK_STACK_NAME,
+                FragmentManager.POP_BACK_STACK_INCLUSIVE
+            )
+        }
         pendingPrimaryDestination = destination
         supportFragmentManager.beginTransaction().replace(R.id.fragment_container, fragment)
             .runOnCommit {
                 if (pendingPrimaryDestination == destination) pendingPrimaryDestination = null
             }.commit()
         return true
+    }
+
+    private fun openAiAssistant(): Boolean {
+        val current = supportFragmentManager.findFragmentById(R.id.fragment_container)
+        if (current is AgentFragment || pendingPrimaryDestination == R.id.nav_agent) return true
+        pendingPrimaryDestination = R.id.nav_agent
+        // Hide the entire shell before the transaction so tapping either AI entry never
+        // flashes the bottom bar over the immersive page. The pending guard is cleared by
+        // onFragmentResumed: runOnCommit cannot be combined with addToBackStack.
+        setNavigationShellVisible(false)
+        refreshBottomNavigationStyle()
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.fragment_container, AgentFragment())
+            .addToBackStack(AI_BACK_STACK_NAME)
+            .commit()
+        return true
+    }
+
+    private fun openDestinationWithoutHistory(destination: Int) {
+        if (pendingPrimaryDestination != null || backNavigationPending) return
+        val fragment = when (destination) {
+            R.id.nav_ledger -> LedgerFragment()
+            else -> return
+        }
+        pendingPrimaryDestination = destination
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.fragment_container, fragment)
+            .runOnCommit {
+                if (pendingPrimaryDestination == destination) pendingPrimaryDestination = null
+            }.commit()
     }
 
     private fun applyTheme() {
@@ -197,34 +279,27 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun updateBottomNavigationVisibility() {
-        applyBottomNavigationOrder()
-        val showAiAssistant = AiAssistantSettingsHelper.getAiAssistantEnabled(this)
-        val showAsset = AssetDisplayHelper.getShowAsset(this)
+    private fun currentCheckedDestination(): Int? {
         val menu = bottomNavigationView.menu
-        val aiItem = menu.findItem(R.id.nav_agent)
-        val assetItem = menu.findItem(R.id.nav_asset)
-        val separateAi = showAiAssistant && BottomNavigationPreferences.getAiEntryStyle(this) == AiEntryStyle.SEPARATE_CIRCLE
-        aiItem.isVisible = showAiAssistant && !separateAi
-        aiNavigationButton.visibility = if (separateAi) View.VISIBLE else View.GONE
-        assetItem.isVisible = showAsset
+        return (0 until menu.size()).map { menu.getItem(it) }.firstOrNull { it.isChecked }?.itemId
     }
 
-    private fun applyBottomNavigationOrder() {
-        val menu = bottomNavigationView.menu
-        val order = BottomNavigationPreferences.getMenuOrder(this)
-        if ((0 until menu.size()).map { menu.getItem(it).itemId } == order.map { it.menuId }) return
-        val selected = (0 until menu.size()).map { menu.getItem(it) }
-            .firstOrNull { it.isChecked }?.itemId ?: R.id.nav_ledger
-        // Check items directly instead of invoking selectedItemId: sorting must never navigate.
-        menu.clear()
-        order.forEachIndexed { index, destination ->
-            menu.add(0, destination.menuId, index, destination.titleRes).apply {
-                setIcon(destination.iconRes)
-                isCheckable = true
-            }
-        }
-        menu.findItem(selected)?.isChecked = true
+    private fun updateBottomNavigationVisibility() {
+        BottomNavigationShellRenderer.rebuildMenu(
+            bottomNavigationView,
+            BottomNavigationPreferences.getMenuOrder(this),
+            currentCheckedDestination()
+        )
+        val showAiAssistant = AiAssistantSettingsHelper.getAiAssistantEnabled(this)
+        val showAsset = AssetDisplayHelper.getShowAsset(this)
+        val aiStyle = BottomNavigationPreferences.getAiEntryStyle(this)
+        BottomNavigationShellRenderer.applyVisibility(
+            bottomNavigationView,
+            aiNavigationButton,
+            showAiAssistant,
+            showAsset,
+            aiStyle
+        )
     }
 
     private fun syncNavigationSelection() {
@@ -233,64 +308,52 @@ class MainActivity : AppCompatActivity() {
             is LedgerFragment -> R.id.nav_ledger
             is StatisticsFragment -> R.id.nav_statistics
             is AssetFragment -> R.id.nav_asset
-            is AgentFragment -> R.id.nav_agent
             is SettingsFragment -> R.id.nav_settings
             else -> null
         }
-        // Keep the hidden native AI item checked: visible menu destinations must not look selected.
-        destination?.let { bottomNavigationView.menu.findItem(it).isChecked = true }
-        val externalSelected = aiNavigationButton.visibility == View.VISIBLE && fragment is AgentFragment
-        aiNavigationButton.isSelected = externalSelected
-        (bottomNavigationView as? com.example.cardtally.view.ElasticBottomNavigationView)
-            ?.setExternalDestinationSelected(externalSelected)
+        val selected = destination ?: currentCheckedDestination() ?: R.id.nav_ledger
+        BottomNavigationShellRenderer.applySelection(
+            bottomNavigationView,
+            aiNavigationButton,
+            selected
+        )
     }
 
     private fun updateBottomNavigationForFragment(fragment: Fragment) {
-        val isTopLevel = fragment is LedgerFragment ||
-            fragment is AssetFragment ||
-            fragment is StatisticsFragment ||
-            fragment is AgentFragment ||
-            fragment is SettingsFragment
-
-        val visibility = if (isTopLevel && !isBottomNavigationTemporarilyHidden) View.VISIBLE else View.GONE
-        navShell.visibility = visibility
-        bottomNavigationView.visibility = visibility
+        val isTopLevel = isPrimaryPage(fragment)
+        setNavigationShellVisible(isTopLevel)
         refreshBottomNavigationStyle()
         fragment.view?.post { applyFloatingNavigationInsets() }
+    }
+
+    private fun applyNavigationShellAppearance() {
+        val docked = BottomNavigationPreferences.isDocked(this)
+        val separateAi = aiNavigationButton.visibility == View.VISIBLE
+        val aiOnLeft = BottomNavigationPreferences.getAiEntryPosition(this) == AiEntryPosition.LEFT
+        val availableWidth = navShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        lastNavShellWidth = availableWidth
+        BottomNavigationShellRenderer.applyAppearance(
+            navShell,
+            aiNavigationButton,
+            bottomNavigationView,
+            docked,
+            separateAi,
+            aiOnLeft,
+            availableWidth
+        )
+    }
+
+    private fun updateBottomNavigationDockWidth() {
+        if (!::navShell.isInitialized || !::aiNavigationButton.isInitialized ||
+            !::bottomNavigationView.isInitialized) return
+        applyNavigationShellAppearance()
     }
 
     fun refreshBottomNavigationStyle() {
         updateBottomNavigationVisibility()
         syncNavigationSelection()
+        applyNavigationShellAppearance()
         val docked = BottomNavigationPreferences.isDocked(this)
-        val side = if (docked) 0 else (21 * resources.displayMetrics.density + 0.5f).toInt()
-        val top = if (docked) 0 else (8 * resources.displayMetrics.density + 0.5f).toInt()
-        val bottom = if (docked) 0 else resources.getDimensionPixelSize(R.dimen.floating_nav_shell_bottom_padding)
-        navShell.setPaddingRelative(side, top, side, bottom)
-        val separateAi = aiNavigationButton.visibility == View.VISIBLE
-        val aiOnLeft = BottomNavigationPreferences.getAiEntryPosition(this) == AiEntryPosition.LEFT
-        val shell = navShell as android.widget.LinearLayout
-        val aiIndex = if (aiOnLeft) 0 else shell.childCount - 1
-        if (shell.indexOfChild(aiNavigationButton) != aiIndex) {
-            // Move the existing destination view, keeping its selection and click/accessibility behavior.
-            shell.removeView(aiNavigationButton)
-            shell.addView(aiNavigationButton, aiIndex)
-        }
-        val aiParams = aiNavigationButton.layoutParams as android.widget.LinearLayout.LayoutParams
-        val edge = if (docked) (8 * resources.displayMetrics.density + .5f).toInt() else 0
-        val gap = (12 * resources.displayMetrics.density + .5f).toInt()
-        aiParams.marginStart = if (aiOnLeft) edge else gap
-        aiParams.marginEnd = if (aiOnLeft) gap else edge
-        aiParams.topMargin = if (docked) (4 * resources.displayMetrics.density + .5f).toInt() else 0
-        aiParams.bottomMargin = aiParams.topMargin
-        aiNavigationButton.layoutParams = aiParams
-        // Docked mode still paints one full-width bottom card, including the space around AI.
-        navShell.background = if (docked && separateAi) android.graphics.drawable.GradientDrawable().apply {
-            setColor(com.example.cardtally.util.ThemeColorHelper.resolveCardSurface(this@MainActivity) or 0xFF000000.toInt())
-            val radius = 12 * resources.displayMetrics.density
-            cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
-        } else null
-        (bottomNavigationView as? com.example.cardtally.view.ElasticBottomNavigationView)?.setDocked(docked)
         val pageParams = fragmentContainer.layoutParams as androidx.constraintlayout.widget.ConstraintLayout.LayoutParams
         val reserve = docked && navShell.visibility == View.VISIBLE
         pageParams.bottomToTop = if (reserve) R.id.nav_shell else androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET
@@ -314,16 +377,6 @@ class MainActivity : AppCompatActivity() {
                 params.bottomMargin = target
                 fab.layoutParams = params
             }
-        }
-        if (fragment is AgentFragment) {
-            root.findViewById<View>(R.id.layout_agent_main_surface)?.let { surface ->
-                val baseline = floatingViewBaselines.getOrPut(surface) { surface.paddingBottom }
-                val target = baseline + inset
-                if (surface.paddingBottom != target) surface.setPaddingRelative(
-                    surface.paddingStart, surface.paddingTop, surface.paddingEnd, target
-                )
-            }
-            return
         }
         if (fragment !is LedgerFragment && fragment !is StatisticsFragment &&
             fragment !is AssetFragment && fragment !is SettingsFragment) return
@@ -350,14 +403,7 @@ class MainActivity : AppCompatActivity() {
         updateScrollTail(root)
     }
 
-    fun setBottomNavigationTemporarilyHidden(hidden: Boolean) {
-        if (isBottomNavigationTemporarilyHidden == hidden) {
-            return
-        }
-
-        isBottomNavigationTemporarilyHidden = hidden
-        supportFragmentManager.findFragmentById(R.id.fragment_container)?.let {
-            updateBottomNavigationForFragment(it)
-        }
+    private companion object {
+        const val AI_BACK_STACK_NAME = "ai_assistant"
     }
 }

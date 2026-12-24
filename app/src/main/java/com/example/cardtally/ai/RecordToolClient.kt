@@ -3,6 +3,7 @@ package com.example.cardtally.ai
 import com.example.cardtally.diagnostics.AppDiagnostics
 import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.example.cardtally.diagnostics.DiagnosticOutcome
+import com.example.cardtally.network.AiThinkingProfiles
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.network.MiniMaxErrorType
 import com.example.cardtally.network.MiniMaxPayloadParser
@@ -30,10 +31,17 @@ class RecordToolClient {
     private val client = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
 
-    fun send(config: MiniMaxConfig, messages: JSONArray, allowWrites: Boolean = true, callback: (Result) -> Unit): Call {
-        AppDiagnostics.event(DiagnosticEvent.AI_TOOLS, DiagnosticOutcome.STARTED)
+    internal fun buildRequestBody(config: MiniMaxConfig, messages: JSONArray, allowWrites: Boolean): JSONObject {
         val body = JSONObject().put("model", config.model).put("messages", JSONArray(messages.toString()))
             .put("tools", RecordToolProtocol.tools(allowWrites)).put("tool_choice", "auto").put("stream", false)
+        return AiThinkingProfiles.applyTo(
+            body, config.model, config.requestUrl, config.thinkingEffort
+        )
+    }
+
+    fun send(config: MiniMaxConfig, messages: JSONArray, allowWrites: Boolean = true, callback: (Result) -> Unit): Call {
+        AppDiagnostics.event(DiagnosticEvent.AI_TOOLS, DiagnosticOutcome.STARTED)
+        val body = buildRequestBody(config, messages, allowWrites)
         val request = Request.Builder().url(config.requestUrl)
             .header("Authorization", "Bearer ${config.apiKey}").header("Accept", "application/json")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()

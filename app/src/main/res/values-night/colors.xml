@@ -43,6 +43,8 @@
     <color name="navSelected_light">#7CDCE6</color>
     <color name="navUnselected_light">#A1AAB5</color>
     <color name="navIndicator_light">#00000000</color>
+    <color name="navigation_selected_light">#353C45</color>
+    <color name="navigation_outline_light">#4A525C</color>
     <color name="divider_light">#00FFFFFF</color>
     <color name="shadow_light">#33000000</color>
     <color name="overlay_light">#99000000</color>

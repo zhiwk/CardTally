@@ -3,8 +3,12 @@ package com.example.cardtally.ai
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.model.AiRecordChangeFields
+import com.example.cardtally.model.AiToolCardType
+import com.example.cardtally.model.AiToolStatus
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Record
+import com.example.cardtally.util.AiRecordAnchor
 import com.example.cardtally.testing.IsolatedTestGuard
 import org.json.JSONObject
 import org.junit.After
@@ -224,5 +228,150 @@ class AiRecordEngineTest {
         assertEquals("咖啡", receipt.page?.key?.keyword)
         assertTrue(receipt.billScope.orEmpty().contains("咖啡"))
         assertTrue(receipt.billScope.orEmpty().contains(categoryId.toString()))
+    }
+
+    @Test fun writePreviewAndCards_useTrustedSnapshotsDiffsAndSharedLedgerOnly() {
+        val currentLedger = requireNotNull(db.getCurrentLedger())
+        requireNotNull(db.createLedgerInAssetGroup("Other", currentLedger.id))
+        val createPlan = plan("create_record", creation("12.50").put("description", "午餐"))
+        val createPreview = requireNotNull(createPlan.preview)
+        assertEquals(AiToolCardType.RECORD_CREATE, createPreview.action)
+        assertNull(createPreview.before)
+        val previewAfter = requireNotNull(createPreview.after)
+        assertEquals("12.50", previewAfter.amount)
+        assertEquals("Test wallet", previewAfter.assetName)
+        assertEquals("午餐", previewAfter.description)
+        assertEquals(currentLedger.name, previewAfter.ledgerName)
+        assertEquals(1, createPreview.balanceChanges.size)
+        assertEquals("100.00", createPreview.balanceChanges.single().beforeYuan)
+        assertEquals("87.50", createPreview.balanceChanges.single().afterYuan)
+        assertEquals(listOf("Other"), createPreview.sharedLedgerNames)
+
+        val createExec = engine.executeWithReceipt(createPlan, register(createPlan))
+        val createCard = requireNotNull(createExec.card)
+        assertEquals(AiToolCardType.RECORD_CREATE, createCard.type)
+        assertEquals(AiToolStatus.SUCCESS, createCard.status)
+        val created = requireNotNull(db.getRecordById(createExec.result.getLong("record_id")))
+        assertEquals(AiRecordAnchor.of(created), createCard.after?.anchor)
+
+        val updatePlan = plan("update_record", JSONObject().put("record_id", created.id).put("amount", "20.00"))
+        val updatePreview = requireNotNull(updatePlan.preview)
+        assertEquals(created.id, updatePreview.recordId)
+        assertEquals(listOf(AiRecordChangeFields.AMOUNT), updatePreview.changedFields)
+        assertEquals("12.50", updatePreview.before?.amount)
+        assertEquals("20.00", updatePreview.after?.amount)
+        assertEquals("87.50", updatePreview.balanceChanges.single().beforeYuan)
+        assertEquals("80.00", updatePreview.balanceChanges.single().afterYuan)
+        val updateExec = engine.executeWithReceipt(updatePlan, register(updatePlan))
+        val updateCard = requireNotNull(updateExec.card)
+        assertEquals(AiToolCardType.RECORD_UPDATE, updateCard.type)
+        assertEquals(listOf(AiRecordChangeFields.AMOUNT), updateCard.changedFields)
+        assertEquals(created.id, updateCard.before?.recordId)
+        assertEquals(created.id, updateCard.after?.recordId)
+        assertEquals("20.00", updateCard.after?.amount)
+        assertEquals(AiRecordAnchor.of(requireNotNull(db.getRecordById(created.id))), updateCard.after?.anchor)
+
+        val otherCategory = db.getLeafCategoriesByType(0).first { it.id != categoryId }
+        val categoryPlan = plan("update_record", JSONObject().put("record_id", created.id).put("category_id", otherCategory.id))
+        val categoryPreview = requireNotNull(categoryPlan.preview)
+        assertTrue("unchanged asset balance must not show a zero effect", categoryPreview.balanceChanges.isEmpty())
+        assertTrue("no balance change must not report shared balance impact", categoryPreview.sharedLedgerNames.isEmpty())
+        assertEquals(listOf(AiRecordChangeFields.CATEGORY), categoryPreview.changedFields)
+
+        val deletePlan = plan("delete_record", JSONObject().put("record_id", created.id))
+        val deletePreview = requireNotNull(deletePlan.preview)
+        assertEquals(AiToolCardType.RECORD_DELETE, deletePreview.action)
+        assertEquals(created.id, deletePreview.recordId)
+        assertEquals("20.00", deletePreview.before?.amount)
+        assertNull(deletePreview.after)
+        assertEquals(listOf("Other"), deletePreview.sharedLedgerNames)
+        val deleteExec = engine.executeWithReceipt(deletePlan, register(deletePlan))
+        val deleteCard = requireNotNull(deleteExec.card)
+        assertEquals(AiToolCardType.RECORD_DELETE, deleteCard.type)
+        assertEquals(created.id, deleteCard.before?.recordId)
+        assertNull(deleteCard.after)
+        assertNull(db.getRecordById(created.id))
+    }
+
+    @Test fun queryReadAndOptionsCards_keepScopeRowsPartialPageAndNoMetadataInToolResult() {
+        val category = db.getCategoryById(categoryId)!!
+        repeat(21) { index ->
+            assertTrue(db.addRecord(Record(date = "2026-12-02", amount = 1.0, type = 0,
+                category = category.name, categoryId = categoryId, assetId = assetId,
+                description = "咖啡 第${index}笔")) > 0)
+        }
+        val readableBefore = db.readableDatabase
+        val args = JSONObject().put("start_date", "2026-12-01").put("end_date", "2026-12-31")
+            .put("keyword", "咖啡")
+        val firstPlan = plan("query_records", args)
+        val firstExec = engine.executeWithReceipt(firstPlan, register(firstPlan))
+        val firstCard = requireNotNull(firstExec.card)
+        assertEquals(AiToolCardType.QUERY, firstCard.type)
+        assertEquals(AiToolStatus.SUCCESS, firstCard.status)
+        val query = requireNotNull(firstCard.query)
+        assertEquals(requireNotNull(db.getCurrentLedger()).name, query.ledgerName)
+        assertEquals(20, query.returnedCount)
+        assertTrue(query.hasMore)
+        assertTrue(query.explicitDetails)
+        assertEquals(20, query.rows.size)
+        assertEquals("咖啡 第0笔", query.rows.first().description)
+        assertEquals("Test wallet", query.rows.first().assetName)
+        assertFalse(firstExec.result.toString().contains("anchor"))
+        assertFalse(firstExec.result.toString().contains("tool_cards"))
+
+        val nextPlan = plan("query_records", JSONObject(args.toString())
+            .put("after", firstExec.result.getJSONObject("next_cursor")))
+        val secondExec = engine.executeWithReceipt(nextPlan, register(nextPlan))
+        val secondQuery = requireNotNull(secondExec.card?.query)
+        assertEquals(1, secondQuery.returnedCount)
+        assertFalse(secondQuery.hasMore)
+
+        val emptyPlan = plan("query_records", JSONObject().put("keyword", "不存在的关键词"))
+        val emptyExec = engine.executeWithReceipt(emptyPlan, register(emptyPlan))
+        assertEquals(AiToolStatus.EMPTY, emptyExec.card?.status)
+        assertEquals(0, emptyExec.card?.query?.returnedCount)
+
+        val targetId = query.rows.first().recordId
+        val readPlan = plan("get_record", JSONObject().put("record_id", targetId))
+        val readExec = engine.executeWithReceipt(readPlan, register(readPlan))
+        assertEquals(AiToolCardType.RECORD_READ, readExec.card?.type)
+        assertEquals(targetId, readExec.card?.after?.recordId)
+        assertEquals("咖啡 第0笔", readExec.card?.after?.description)
+
+        val optionsPlan = plan("record_options", JSONObject())
+        val optionsOp = register(optionsPlan)
+        val optionsExec = engine.executeWithReceipt(optionsPlan, optionsOp)
+        assertEquals(AiToolCardType.OPTIONS, optionsExec.card?.type)
+        assertEquals(1, optionsExec.card?.options?.assetCount)
+        assertTrue((optionsExec.card?.options?.categoryCount ?: 0) > 0)
+        assertEquals(requireNotNull(db.getCurrentLedger()).name, optionsExec.card?.options?.ledgerName)
+        assertEquals("success", AiRecordAuditStore(db.readableDatabase).state(optionsOp))
+        assertSame("read/card snapshots must not close the engine database connection", readableBefore, db.readableDatabase)
+        assertSame("transaction writes must keep the same open helper connection", readableBefore, db.writableDatabase)
+    }
+
+    @Test fun executeWithReceipt_rollsBackWriteAuditAndReceiptCallbackTogether() {
+        val createPlan = plan("create_record", creation("12.50"))
+        val op = register(createPlan)
+        val before = db.getAllRecords().size
+        assertThrows(IllegalStateException::class.java) {
+            engine.executeWithReceipt(createPlan, op) {
+                throw IllegalStateException("receipt persistence failed")
+            }
+        }
+        assertEquals("receipt callback failure must roll back the record", before, db.getAllRecords().size)
+        assertEquals("audit success must roll back with the write", "proposed",
+            AiRecordAuditStore(db.readableDatabase).state(op))
+    }
+
+    @Test fun recordAnchor_changesWhenRecordEditedOrDeleted() {
+        val id = execute("create_record", creation()).getLong("record_id")
+        val original = requireNotNull(db.getRecordById(id))
+        val anchor = AiRecordAnchor.of(original)
+        assertEquals(1, db.updateRecord(original.copy(amount = 20.0)))
+        val edited = requireNotNull(db.getRecordById(id))
+        assertNotEquals(anchor, AiRecordAnchor.of(edited))
+        execute("delete_record", JSONObject().put("record_id", id))
+        assertNull(db.getRecordById(id))
     }
 }

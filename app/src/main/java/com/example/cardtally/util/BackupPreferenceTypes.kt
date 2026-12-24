@@ -5,10 +5,14 @@ internal fun expectedPreferenceType(name: String, key: String): String? = when (
     "ai_assistant_settings_prefs" -> when (key) {
         "ai_assistant_enabled", "explicit_api_config", "record_tools_enabled" -> "boolean"
         "active_session_id" -> "long"
-        "ai_api_key", "minimax_model", "minimax_base_url" -> "string"
+        "ai_api_key", "minimax_model", "minimax_base_url", "thinking_effort" -> "string"
         else -> null
     }
-    "quick_add_prefs" -> if (key == "quick_add_enabled") "boolean" else null
+    "quick_add_prefs" -> when (key) {
+        "quick_add_enabled" -> "boolean"
+        "startup_destination" -> "string"
+        else -> null
+    }
     "asset_display_prefs" -> if (key == "show_asset_enabled") "boolean" else null
     "scroll_top_fab_prefs" -> if (key == "scroll_top_fab_enabled") "boolean" else null
     "category_hierarchy_settings_prefs" -> if (key == "category_hierarchy_max_depth") "int" else null

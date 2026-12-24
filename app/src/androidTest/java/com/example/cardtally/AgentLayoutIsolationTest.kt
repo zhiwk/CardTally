@@ -42,10 +42,20 @@ class AgentLayoutIsolationTest {
                 val header = root.findViewById<View>(R.id.appbar)
                 val content = root.findViewById<View>(R.id.layout_agent_content)
                 val composer = root.findViewById<View>(R.id.layout_agent_composer_container)
+                val back = root.findViewById<View>(R.id.button_agent_back)
+                val history = root.findViewById<View>(R.id.button_agent_history)
+                val newSession = root.findViewById<View>(R.id.button_agent_new_session)
+                val title = root.findViewById<android.widget.TextView>(R.id.text_agent_title)
                 assertTrue("header overlaps content at $scale", header.bottom <= content.top)
                 assertTrue("content overlaps composer at $scale", content.bottom <= composer.top)
                 assertTrue("composer outside page at $scale", composer.bottom <= root.height)
                 assertTrue("content collapsed at $scale", content.height > 0)
+                assertTrue("back action below 48dp at $scale", back.width >= (48 * density).toInt() && back.height >= (48 * density).toInt())
+                assertTrue("history action below 48dp at $scale", history.width >= (48 * density).toInt() && history.height >= (48 * density).toInt())
+                assertTrue("new session action below 48dp at $scale", newSession.width >= (48 * density).toInt() && newSession.height >= (48 * density).toInt())
+                assertEquals(android.view.Gravity.CENTER_HORIZONTAL,
+                    title.gravity and android.view.Gravity.HORIZONTAL_GRAVITY_MASK)
+                assertEquals(android.view.View.VISIBLE, composer.findViewById<View>(R.id.layout_agent_composer_shell).visibility)
             }
         }
     }

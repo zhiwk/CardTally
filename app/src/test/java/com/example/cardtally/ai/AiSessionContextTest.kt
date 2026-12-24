@@ -3,6 +3,12 @@ package com.example.cardtally.ai
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
+import com.example.cardtally.model.AiClarificationCard
+import com.example.cardtally.model.AiLocalNotice
+import com.example.cardtally.model.AiRecordSnapshot
+import com.example.cardtally.model.AiToolCard
+import com.example.cardtally.model.AiToolCardType
+import com.example.cardtally.model.AiToolStatus
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -44,5 +50,32 @@ class AiSessionContextTest {
         val restored = AiSessionContext.history((1..100).map { user("$it") } + user("其他", 2), 1)
         assertEquals(AiSessionContext.MAX_MESSAGES, restored.size)
         assertEquals("100", restored.last().content)
+    }
+
+    @Test fun toolCardSnapshotsAndNotesStayOutOfModelContext() {
+        val receipt = "已完成：新增账单"
+        val snapshot = AiRecordSnapshot(
+            recordId = 1, ledgerId = 1, ledgerName = "日常", amount = "12.50",
+            date = "2026-12-02", categoryPath = "餐饮", description = "私密备注", anchor = "a"
+        )
+        val card = AiToolCard(AiToolCardType.RECORD_CREATE, AiToolStatus.SUCCESS, after = snapshot)
+        val message = AiChatMessage(
+            sessionId = 1, role = AiChatRole.ASSISTANT, content = "$receipt\n\n答复",
+            isLocalOnly = true, toolCards = listOf(card), transcriptPrefixLength = receipt.length,
+            localNotice = AiLocalNotice.FOLLOWUP_FAILED, localStatus = "正在分析…",
+            clarification = AiClarificationCard(
+                id = "c", ledgerId = 1, sessionId = 1, createdAtMillis = 1,
+                type = 0, date = "2026-12-24", amountHint = "6.00"
+            ),
+            foldProcessCards = true, explicitReplyRequest = true
+        )
+        val restored = AiSessionContext.history(listOf(user("记一笔"), message), 1)
+        assertEquals(listOf("记一笔", "$receipt\n\n答复"), restored.map { it.content })
+        assertTrue(restored.all {
+            it.toolCards.isEmpty() && it.transcriptPrefixLength == null && it.analysis == null &&
+                it.localNotice == null && it.localStatus == null && it.clarification == null &&
+                !it.foldProcessCards && !it.explicitReplyRequest && !it.isLocalOnly
+        })
+        assertFalse(restored.joinToString("|") { it.content }.contains("私密备注"))
     }
 }

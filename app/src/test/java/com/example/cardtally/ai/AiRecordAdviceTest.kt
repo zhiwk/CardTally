@@ -68,4 +68,30 @@ class AiRecordAdviceTest {
             assertEquals(request, folds, AiRecordAdvice.matches(request))
         }
     }
+
+    @Test
+    fun explicitReplyRequests_keepNativeResultsAndProseDirectWithoutMatchingPlainSingleRecordPhrase() {
+        listOf(
+            "删除这笔",
+            "把这条账单删掉",
+            "今天买药6元",
+            "查询本月账单",
+            "hello"
+        ).forEach { assertFalse(it, AiRecordAdvice.requestsExplicitReply(it)) }
+        listOf(
+            "删除这笔并列出今天所有消费",
+            "删掉后给我本月消费分析",
+            "把今天流水展开看看",
+            "继续",
+            "展开看看",
+            "显示明细",
+            "再给我详细说说"
+        ).forEach { assertTrue(it, AiRecordAdvice.requestsExplicitReply(it)) }
+        listOf(
+            "Delete this record and show my other expenses today.",
+            "After that analyze my spending this month.",
+            "continue",
+            "show me the breakdown"
+        ).forEach { assertTrue(it, AiRecordAdvice.requestsExplicitReply(it)) }
+    }
 }

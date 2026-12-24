@@ -5,6 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="?attr/pageBackgroundColor"
+    android:focusableInTouchMode="true"
     tools:context=".AgentFragment">
 
     <LinearLayout
@@ -19,17 +20,17 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="8dp"
+            android:paddingStart="4dp"
             android:paddingTop="4dp"
-            android:paddingEnd="8dp"
+            android:paddingEnd="4dp"
             android:paddingBottom="4dp">
 
             <FrameLayout
-                android:id="@+id/button_agent_menu"
+                android:id="@+id/button_agent_back"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:clickable="true"
-                android:contentDescription="@string/agent_menu_content_description"
+                android:contentDescription="@string/content_description_back"
                 android:focusable="true"
                 android:foreground="?attr/selectableItemBackgroundBorderless"
                 android:outlineProvider="background">
@@ -39,18 +40,23 @@
                     android:layout_height="22dp"
                     android:layout_gravity="center"
                     android:contentDescription="@null"
-                    android:src="@drawable/ic_menu"
-                    app:tint="?attr/colorPrimary" />
+                    android:src="@drawable/ic_arrow_back"
+                    app:tint="?attr/colorOnSurface" />
             </FrameLayout>
 
             <TextView
+                android:id="@+id/text_agent_title"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:maxLines="2"
                 android:text="@string/agent_title"
-                android:textColor="?attr/colorPrimary"
-                android:textSize="22sp"
+                android:textColor="?attr/colorOnSurface"
+                android:textSize="20sp"
                 android:textStyle="bold" />
 
             <FrameLayout
@@ -69,7 +75,26 @@
                     android:layout_gravity="center"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_add"
-                    app:tint="?attr/colorPrimary" />
+                    app:tint="?attr/colorOnSurface" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/button_agent_history"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:clickable="true"
+                android:contentDescription="@string/agent_history_content_description"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackgroundBorderless"
+                android:outlineProvider="background">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/tabler_history"
+                    app:tint="?attr/colorOnSurface" />
             </FrameLayout>
         </LinearLayout>
 
@@ -88,12 +113,12 @@
                 android:id="@+id/text_agent_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="16dp"
+                android:layout_marginBottom="12dp"
                 android:fontFamily="sans-serif"
-                android:lineSpacingExtra="4dp"
+                android:lineSpacingExtra="2dp"
                 android:text="@string/agent_status_configuration_required"
                 android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="12sp"
+                android:textSize="14sp"
                 android:textStyle="normal" />
 
             <androidx.core.widget.NestedScrollView
@@ -110,46 +135,46 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/agent_config_missing_title"
-                    android:textColor="?attr/colorOnSurface"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:lineSpacingExtra="4dp"
-                    android:text="@string/agent_config_missing_body"
-                    android:textColor="?attr/colorOnSurfaceVariant"
-                    android:textSize="14sp" />
-
-                <LinearLayout
-                    android:id="@+id/button_open_ai_settings"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:background="@drawable/shape_button_primary"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:foreground="?attr/selectableItemBackground"
-                    android:minHeight="48dp"
-                    android:gravity="center"
-                    android:orientation="horizontal"
-                    android:paddingHorizontal="28dp"
-                    android:paddingVertical="14dp">
-
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="@string/agent_config_missing_cta"
-                        android:textColor="?attr/colorOnPrimary"
-                        android:textSize="14sp"
+                        android:text="@string/agent_config_missing_title"
+                        android:textColor="?attr/colorOnSurface"
+                        android:textSize="18sp"
                         android:textStyle="bold" />
-                </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:lineSpacingExtra="4dp"
+                        android:text="@string/agent_config_missing_body"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="14sp" />
+
+                    <LinearLayout
+                        android:id="@+id/button_open_ai_settings"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:background="@drawable/shape_button_primary"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:foreground="?attr/selectableItemBackground"
+                        android:gravity="center"
+                        android:minHeight="48dp"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="28dp"
+                        android:paddingVertical="14dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/agent_config_missing_cta"
+                            android:textColor="?attr/colorOnPrimary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                 </LinearLayout>
             </androidx.core.widget.NestedScrollView>
 
@@ -160,7 +185,7 @@
                 android:layout_weight="1"
                 android:clipToPadding="false"
                 android:overScrollMode="never"
-                android:paddingBottom="24dp"
+                android:paddingBottom="12dp"
                 tools:listitem="@layout/item_agent_message" />
 
         </LinearLayout>
@@ -173,7 +198,7 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:paddingStart="16dp"
-            android:paddingTop="16dp"
+            android:paddingTop="8dp"
             android:paddingEnd="16dp"
             android:paddingBottom="8dp">
 
@@ -181,7 +206,7 @@
                 android:id="@+id/layout_agent_composer_shell"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@drawable/bg_card_surface"
+                android:background="@drawable/bg_agent_composer_shell"
                 android:elevation="0dp"
                 android:gravity="center_vertical"
                 android:minHeight="@dimen/agent_composer_shell_resting_height"
@@ -224,7 +249,8 @@
                     android:clickable="true"
                     android:contentDescription="@string/agent_send_content_description"
                     android:focusable="true"
-                    android:foreground="?attr/selectableItemBackgroundBorderless">
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:outlineProvider="background">
 
                     <ImageView
                         android:id="@+id/image_agent_send"
@@ -264,15 +290,15 @@
         android:layout_width="288dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
-        android:background="@color/background_light"
+        android:background="?attr/colorSurface"
         android:clickable="true"
         android:elevation="0dp"
         android:focusable="true"
         android:orientation="vertical"
         android:paddingStart="24dp"
-        android:paddingTop="32dp"
+        android:paddingTop="16dp"
         android:paddingEnd="20dp"
-        android:paddingBottom="136dp"
+        android:paddingBottom="16dp"
         android:visibility="gone"
         tools:visibility="visible">
 

@@ -51,6 +51,22 @@ internal object AiRecordAdvice {
         """\b(?:don't|do not|no need to)\s+(?:list|show|itemi[sz]e)\b[^,.!?\n]*""",
         RegexOption.IGNORE_CASE
     )
+    private val explicitReplyIntent = Regex(
+        """明细|详情|逐笔|每一?笔|一笔笔|列出|列一下|列出来|列清楚|展示|显示|展开|清单|列表|表格|报表|汇总|统计|对比|分析|复盘|建议|为什么|为何|继续|接着|还有呢?|然后呢|具体(?:是|说说|呢)?|详细(?:说说|一点|呢)?|其他(?:消费|流水|支出|收入|账单|记录|交易)|所有(?:消费|流水|账单|记录|交易)|全部(?:消费|流水|账单|记录|交易)|""" +
+            """\b(?:list|show|display|expand|details?|itemi[sz]e|breakdown|analy[sz]e|analysis|review|advice|suggest\w*|report|summary|summarize|continue|go on|what else|why|how come|explain|more details|tell me more)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val continuationOnly = Regex(
+        """^(?:继续|接着|然后呢|还有呢|还有吗|展开|展开看看|详细点|具体呢|为什么呢?|为啥|怎么说|什么意思|真的吗|continue|go on|what else|why|how come|more|tell me more|expand|and then)[\s\S]{0,24}$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Explicit analysis/detail/composite request or a user-initiated continuation keeps replies direct. */
+    fun requestsExplicitReply(request: String): Boolean {
+        val trimmed = request.trim()
+        if (trimmed.isEmpty()) return false
+        return continuationOnly.matches(trimmed) || explicitReplyIntent.containsMatchIn(trimmed)
+    }
 
     fun matches(request: String): Boolean {
         val requestsDetails = chineseItemized.findAll(request).any { it.groups[1] == null } ||

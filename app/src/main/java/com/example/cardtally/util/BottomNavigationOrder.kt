@@ -8,11 +8,11 @@ enum class BottomNavigationDestination(
     val titleRes: Int,
     val iconRes: Int
 ) {
-    LEDGER("ledger", R.id.nav_ledger, R.string.nav_ledger, R.drawable.ic_book),
-    STATISTICS("statistics", R.id.nav_statistics, R.string.nav_statistics, R.drawable.ic_statistics),
-    ASSETS("assets", R.id.nav_asset, R.string.nav_assets, R.drawable.ic_asset),
-    AGENT("agent", R.id.nav_agent, R.string.nav_agent, R.drawable.ic_agent),
-    SETTINGS("settings", R.id.nav_settings, R.string.nav_me, R.drawable.ic_settings)
+    LEDGER("ledger", R.id.nav_ledger, R.string.nav_ledger, R.drawable.ic_nav_ledger),
+    STATISTICS("statistics", R.id.nav_statistics, R.string.nav_statistics, R.drawable.ic_nav_statistics),
+    ASSETS("assets", R.id.nav_asset, R.string.nav_assets, R.drawable.ic_nav_assets),
+    AGENT("agent", R.id.nav_agent, R.string.nav_agent, R.drawable.ic_nav_agent),
+    SETTINGS("settings", R.id.nav_settings, R.string.nav_me, R.drawable.ic_nav_profile)
 }
 
 /** Stable keys, never generated resource IDs or translated labels, are persisted. */

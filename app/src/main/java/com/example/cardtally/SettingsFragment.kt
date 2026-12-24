@@ -21,9 +21,10 @@ import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.util.AiAssistantSettingsHelper
 import com.example.cardtally.util.AssetDisplayHelper
 import com.example.cardtally.util.LanguageHelper
-import com.example.cardtally.util.QuickAddHelper
 import com.example.cardtally.util.RecordEntryMode
 import com.example.cardtally.util.RecordEntryModePreferences
+import com.example.cardtally.util.StartupDestination
+import com.example.cardtally.util.StartupDestinationPreferences
 import com.example.cardtally.util.RecordPhotoSettingsHelper
 import com.example.cardtally.util.ScrollTopFabHelper
 import com.example.cardtally.util.IncomeExpenseColorScheme
@@ -35,8 +36,8 @@ import com.example.cardtally.util.ThemeHelper
 import java.util.concurrent.Executors
 
 class SettingsFragment : Fragment() {
-    private lateinit var cardQuickAdd: View
-    private lateinit var switchQuickAdd: Switch
+    private lateinit var cardStartupDestination: View
+    private lateinit var textStartupDestination: TextView
     private lateinit var cardAiApiKey: View
     private lateinit var switchAiAssistant: Switch
     private lateinit var cardShowAsset: View
@@ -303,8 +304,8 @@ class SettingsFragment : Fragment() {
         val view = inflater.inflate(R.layout.fragment_settings_v2, container, false)
         com.example.cardtally.util.SettingsRowLayout.bind(view)
 
-        cardQuickAdd = view.findViewById(R.id.card_quick_add)
-        switchQuickAdd = view.findViewById(R.id.switch_quick_add)
+        cardStartupDestination = view.findViewById(R.id.card_startup_destination)
+        textStartupDestination = view.findViewById(R.id.text_startup_destination)
         cardAiApiKey = view.findViewById(R.id.card_ai_api_key)
         switchAiAssistant = view.findViewById(R.id.switch_ai_assistant)
         cardShowAsset = view.findViewById(R.id.card_show_asset)
@@ -330,7 +331,7 @@ class SettingsFragment : Fragment() {
         textDefaultIncomeAsset = view.findViewById(R.id.text_default_income_asset)
         databaseHelper = DatabaseHelper(requireContext())
 
-        switchQuickAdd.isChecked = QuickAddHelper.getQuickAdd(requireContext())
+        StartupDestinationPreferences.normalize(requireContext())
         switchAiAssistant.isChecked = AiAssistantSettingsHelper.getAiAssistantEnabled(requireContext())
         switchShowAsset.isChecked = AssetDisplayHelper.getShowAsset(requireContext())
         switchScrollTopFab.isChecked = ScrollTopFabHelper.isEnabled(requireContext())
@@ -342,14 +343,20 @@ class SettingsFragment : Fragment() {
         updateIncomeExpenseColorText()
         updateWeekStartText()
         updateRecordEntryModeText()
+        updateStartupDestinationText()
         updateDefaultRecordAssetText()
 
-        switchQuickAdd.setOnClickListener {
-            QuickAddHelper.saveQuickAdd(requireContext(), switchQuickAdd.isChecked)
+        cardStartupDestination.setOnClickListener {
+            parentFragmentManager.beginTransaction()
+                .replace(R.id.fragment_container, StartupDestinationSettingsFragment())
+                .addToBackStack(null)
+                .commit()
         }
 
         switchAiAssistant.setOnClickListener {
             AiAssistantSettingsHelper.saveAiAssistantEnabled(requireContext(), switchAiAssistant.isChecked)
+            StartupDestinationPreferences.normalize(requireContext())
+            updateStartupDestinationText()
             updateBottomNavigation()
         }
 
@@ -477,7 +484,7 @@ class SettingsFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        if (view == null || !::switchQuickAdd.isInitialized || !::switchScrollTopFab.isInitialized) {
+        if (view == null || !::textStartupDestination.isInitialized || !::switchScrollTopFab.isInitialized) {
             return
         }
         refreshSettingsFromStorage()
@@ -488,8 +495,13 @@ class SettingsFragment : Fragment() {
             R.string.navigation_style_docked else R.string.navigation_style_floating
         val aiEntryStyle = if (com.example.cardtally.util.BottomNavigationPreferences.getAiEntryStyle(requireContext()) ==
             com.example.cardtally.util.AiEntryStyle.SEPARATE_CIRCLE) R.string.ai_entry_style_circle else R.string.ai_entry_style_menu
-        view?.findViewById<TextView>(R.id.text_bottom_navigation_style)?.text = getString(
-            R.string.navigation_style_summary, getString(navigationPosition), getString(aiEntryStyle))
+        val navigationSummary = if (AiAssistantSettingsHelper.getAiAssistantEnabled(requireContext())) {
+            getString(R.string.navigation_style_summary,
+                getString(navigationPosition), getString(aiEntryStyle))
+        } else {
+            getString(R.string.navigation_style_summary_hidden_ai, getString(navigationPosition))
+        }
+        view?.findViewById<TextView>(R.id.text_bottom_navigation_style)?.text = navigationSummary
 
         updateThemeText()
         updateCurrentLanguageText()
@@ -498,8 +510,8 @@ class SettingsFragment : Fragment() {
         updateIncomeExpenseColorText()
         updateWeekStartText()
         updateRecordEntryModeText()
+        updateStartupDestinationText()
         updateDefaultRecordAssetText()
-        switchQuickAdd.isChecked = QuickAddHelper.getQuickAdd(requireContext())
         switchAiAssistant.isChecked = AiAssistantSettingsHelper.getAiAssistantEnabled(requireContext())
         switchShowAsset.isChecked = AssetDisplayHelper.getShowAsset(requireContext())
         switchScrollTopFab.isChecked = ScrollTopFabHelper.isEnabled(requireContext())
@@ -547,6 +559,17 @@ class SettingsFragment : Fragment() {
             when (RecordEntryModePreferences.getMode(requireContext())) {
                 RecordEntryMode.QUICK -> R.string.record_entry_mode_quick_title
                 else -> R.string.record_entry_mode_standard_title
+            }
+        )
+    }
+
+    private fun updateStartupDestinationText() {
+        if (!::textStartupDestination.isInitialized || !isAdded) return
+        textStartupDestination.text = getString(
+            when (StartupDestinationPreferences.normalize(requireContext())) {
+                StartupDestination.ADD_RECORD -> R.string.startup_destination_add_record
+                StartupDestination.AGENT -> R.string.startup_destination_agent
+                else -> R.string.startup_destination_ledger
             }
         )
     }

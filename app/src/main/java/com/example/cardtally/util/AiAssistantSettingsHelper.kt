@@ -1,6 +1,7 @@
 package com.example.cardtally.util
 
 import android.content.Context
+import com.example.cardtally.network.AiThinkingEffort
 import com.example.cardtally.network.MiniMaxConfig
 
 object AiAssistantSettingsHelper {
@@ -10,6 +11,7 @@ object AiAssistantSettingsHelper {
     private const val KEY_MINIMAX_MODEL = "minimax_model"
     private const val KEY_MINIMAX_REQUEST_URL = "minimax_base_url"
     private const val KEY_EXPLICIT_CONFIG = "explicit_api_config"
+    private const val KEY_THINKING_EFFORT = "thinking_effort"
     private const val KEY_ACTIVE_SESSION_ID = "active_session_id"
 
     fun getRecordToolsEnabled(context: Context): Boolean =
@@ -23,6 +25,9 @@ object AiAssistantSettingsHelper {
     fun saveAiAssistantEnabled(context: Context, enabled: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_AI_ASSISTANT_ENABLED, enabled).apply()
+        if (!enabled) {
+            StartupDestinationPreferences.onAiAssistantDisabled(context)
+        }
     }
 
     fun getAiAssistantEnabled(context: Context): Boolean {
@@ -85,15 +90,20 @@ object AiAssistantSettingsHelper {
             .putString(KEY_AI_API_KEY, normalized.apiKey)
             .putString(KEY_MINIMAX_MODEL, normalized.model)
             .putString(KEY_MINIMAX_REQUEST_URL, normalized.requestUrl)
+            .putString(KEY_THINKING_EFFORT, normalized.thinkingEffort.storageValue)
             .putBoolean(KEY_EXPLICIT_CONFIG, true)
             .apply()
     }
 
     fun getMiniMaxConfig(context: Context): MiniMaxConfig {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return MiniMaxConfig(
             apiKey = getApiKey(context),
             model = getModel(context),
-            requestUrl = getRequestUrl(context)
+            requestUrl = getRequestUrl(context),
+            thinkingEffort = AiThinkingEffort.fromStorage(
+                prefs.getString(KEY_THINKING_EFFORT, "").orEmpty()
+            )
         ).normalized()
     }
 

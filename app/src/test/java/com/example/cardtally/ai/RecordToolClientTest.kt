@@ -1,6 +1,12 @@
 package com.example.cardtally.ai
 
+import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiChatRole
+import com.example.cardtally.network.AiThinkingEffort
+import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.network.MiniMaxErrorType
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -41,5 +47,72 @@ class RecordToolClientTest {
         ]}}]}"""
         val result = client.decodeResponse(200, body) as RecordToolClient.Result.Success
         assertEquals(listOf("accounts", "categories"), result.reply.calls.map { it.id })
+    }
+
+    @Test fun toolRequestBody_appliesDeepSeekThinkingOnlyForSupportedProfile() {
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hello"))
+        val deepSeek = RecordToolClient().buildRequestBody(
+            MiniMaxConfig(
+                apiKey = "test-key",
+                model = "deepseek-v4-pro",
+                requestUrl = "https://api.deepseek.com/chat/completions",
+                thinkingEffort = AiThinkingEffort.MAX
+            ),
+            messages,
+            allowWrites = true
+        )
+        assertEquals("enabled", deepSeek.getJSONObject("thinking").getString("type"))
+        assertEquals("max", deepSeek.getString("reasoning_effort"))
+        assertEquals("auto", deepSeek.getString("tool_choice"))
+        assertFalse(deepSeek.getBoolean("stream"))
+
+        val unsupported = RecordToolClient().buildRequestBody(
+            MiniMaxConfig(
+                apiKey = "test-key",
+                model = "M2-her",
+                requestUrl = "https://api.minimax.io/v1/text/chatcompletion_v2",
+                thinkingEffort = AiThinkingEffort.HIGH
+            ),
+            messages,
+            allowWrites = true
+        )
+        assertFalse(unsupported.has("thinking"))
+        assertFalse(unsupported.has("reasoning_effort"))
+    }
+
+    @Test fun deepSeekToolRequestBody_keepsToolsAndContainsHistoryOnlyInsideUserBlock() {
+        val history = listOf(
+            AiChatMessage(sessionId = 1, role = AiChatRole.USER, content = "之前问过午餐"),
+            AiChatMessage(sessionId = 1, role = AiChatRole.ASSISTANT, content = "之前答复：午餐 12 元",
+                reasoning = "历史思考不应发送")
+        )
+        val messages = JSONArray()
+            .put(RecordToolProtocol.systemMessage("2026-12-23", readOnlyHistoryContext = true))
+        RecordToolProtocol.appendToolUserContext(messages, history, "本轮查账", flattenHistory = true)
+        val body = RecordToolClient().buildRequestBody(
+            MiniMaxConfig(
+                apiKey = "test-key",
+                model = "deepseek-flash",
+                requestUrl = "https://api.deepseek.com/chat/completions",
+                thinkingEffort = AiThinkingEffort.SERVER_DEFAULT
+            ),
+            messages,
+            allowWrites = true
+        )
+        assertFalse(body.has("thinking"))
+        assertFalse(body.has("reasoning_effort"))
+        assertTrue(body.getJSONArray("tools").length() > 0)
+        assertEquals("auto", body.getString("tool_choice"))
+        val sent = body.getJSONArray("messages")
+        assertEquals(listOf("system", "user"), (0 until sent.length()).map {
+            sent.getJSONObject(it).getString("role")
+        })
+        val userBlock = JSONObject(sent.getJSONObject(1).getString("content"))
+        assertEquals("本轮查账", userBlock.getString("current_user_request"))
+        val prior = userBlock.getJSONObject("read_only_history").getJSONArray("messages")
+        assertEquals(listOf("user", "assistant"), (0 until prior.length()).map {
+            prior.getJSONObject(it).getString("role")
+        })
+        assertFalse(body.toString().contains("历史思考不应发送"))
     }
 }

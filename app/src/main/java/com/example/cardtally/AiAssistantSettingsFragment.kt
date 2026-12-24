@@ -15,6 +15,8 @@ import com.example.cardtally.ai.AiRecordAuditStore
 import com.example.cardtally.database.DatabaseHelper
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.example.cardtally.network.AiThinkingEffort
+import com.example.cardtally.network.AiThinkingProfiles
 import com.example.cardtally.network.ApiEndpoints
 import com.example.cardtally.network.ApiModelClient
 import com.example.cardtally.network.ApiModelsResult
@@ -29,6 +31,9 @@ class AiAssistantSettingsFragment : Fragment() {
     private lateinit var editAiApiKey: EditText
     private lateinit var editAiModel: MaterialAutoCompleteTextView
     private lateinit var modelInput: TextInputLayout
+    private lateinit var editAiThinkingEffort: MaterialAutoCompleteTextView
+    private lateinit var layoutAiThinkingEffort: TextInputLayout
+    private lateinit var textAiThinkingEffortHint: TextView
     private lateinit var editAiRequestUrl: EditText
     private lateinit var buttonSaveAiApiKey: MaterialButton
     private lateinit var buttonFetchModels: MaterialButton
@@ -37,6 +42,8 @@ class AiAssistantSettingsFragment : Fragment() {
     private var modelCall: Call? = null
     private var requestGeneration = 0L
     private var models = emptyList<String>()
+    private var thinkingOptions: List<AiThinkingEffort> = emptyList()
+    private var selectedThinkingEffort: AiThinkingEffort = AiThinkingEffort.SERVER_DEFAULT
     private var savedRequestUrl = ""
     private var loading = false
     private var auditDialog: AlertDialog? = null
@@ -51,6 +58,9 @@ class AiAssistantSettingsFragment : Fragment() {
         editAiApiKey = root.findViewById(R.id.edit_ai_api_key)
         editAiModel = root.findViewById(R.id.edit_ai_model)
         modelInput = root.findViewById(R.id.layout_ai_model)
+        editAiThinkingEffort = root.findViewById(R.id.edit_ai_thinking_effort)
+        layoutAiThinkingEffort = root.findViewById(R.id.layout_ai_thinking_effort)
+        textAiThinkingEffortHint = root.findViewById(R.id.text_ai_thinking_effort_hint)
         editAiRequestUrl = root.findViewById(R.id.edit_ai_base_url)
         buttonSaveAiApiKey = root.findViewById(R.id.button_save_ai_api_key)
         buttonFetchModels = root.findViewById(R.id.button_fetch_ai_models)
@@ -62,6 +72,7 @@ class AiAssistantSettingsFragment : Fragment() {
         }
         root.findViewById<View>(R.id.button_ai_record_audit).setOnClickListener { showRecordAudit() }
         editAiModel.keyListener = null
+        editAiThinkingEffort.keyListener = null
         loading = false
         models = emptyList()
 
@@ -73,12 +84,24 @@ class AiAssistantSettingsFragment : Fragment() {
         editAiRequestUrl.setText(saved.requestUrl)
         editAiApiKey.setText(saved.apiKey)
         setModels(if (saved.isComplete()) listOf(saved.model) else emptyList(), saved.model)
+        configureThinkingEffort(editAiModel.text.toString(), effectiveRequestUrl(), saved.thinkingEffort)
         textAiSettingsStatus.setText(
             if (saved.isComplete()) R.string.ai_settings_saved_status else R.string.ai_settings_models_prompt
         )
         editAiRequestUrl.doAfterTextChanged { invalidateModels() }
         editAiApiKey.doAfterTextChanged { invalidateModels() }
-        editAiModel.setOnItemClickListener { _, _, _, _ -> updateButtons() }
+        editAiModel.setOnItemClickListener { _, _, _, _ ->
+            // A different model must not inherit a previous model's thinking-effort choice.
+            selectedThinkingEffort = AiThinkingEffort.SERVER_DEFAULT
+            configureThinkingEffort(
+                editAiModel.text.toString(), effectiveRequestUrl(), AiThinkingEffort.SERVER_DEFAULT
+            )
+            updateButtons()
+        }
+        editAiThinkingEffort.setOnItemClickListener { _, _, position, _ ->
+            selectedThinkingEffort = thinkingOptions.getOrNull(position) ?: AiThinkingEffort.SERVER_DEFAULT
+            editAiThinkingEffort.setText(getString(thinkingLabelRes(selectedThinkingEffort)), false)
+        }
         buttonFetchModels.setOnClickListener { fetchModels(root) }
         buttonSaveAiApiKey.setOnClickListener { saveConfiguration() }
         updateButtons()
@@ -98,10 +121,42 @@ class AiAssistantSettingsFragment : Fragment() {
         modelCall = null
         loading = false
         setModels(emptyList())
+        selectedThinkingEffort = AiThinkingEffort.SERVER_DEFAULT
+        configureThinkingEffort("", effectiveRequestUrl(), AiThinkingEffort.SERVER_DEFAULT)
         editAiRequestUrl.error = null
         editAiApiKey.error = null
         textAiSettingsStatus.setText(R.string.ai_settings_models_prompt)
         updateButtons()
+    }
+
+    private fun effectiveRequestUrl(): String {
+        val raw = editAiRequestUrl.text.toString()
+        val endpoints = ApiEndpoints.from(raw) ?: return ""
+        return if (raw.trim() == savedRequestUrl) savedRequestUrl else endpoints.chat.toString()
+    }
+
+    private fun configureThinkingEffort(model: String, requestUrl: String, selected: AiThinkingEffort) {
+        val supported = AiThinkingProfiles.supports(model, requestUrl)
+        thinkingOptions = AiThinkingProfiles.availableEfforts(model, requestUrl)
+        selectedThinkingEffort = AiThinkingProfiles.normalize(model, requestUrl, selected)
+        val labels = thinkingOptions.map { getString(thinkingLabelRes(it)) }
+        editAiThinkingEffort.setAdapter(ArrayAdapter(requireContext(), R.layout.item_ai_model, labels))
+        editAiThinkingEffort.setText(getString(thinkingLabelRes(selectedThinkingEffort)), false)
+        textAiThinkingEffortHint.setText(
+            when {
+                model.isBlank() -> R.string.ai_settings_thinking_effort_hint_no_model
+                !supported -> R.string.ai_settings_thinking_effort_hint_unsupported
+                else -> R.string.ai_settings_thinking_effort_hint_supported
+            }
+        )
+    }
+
+    private fun thinkingLabelRes(effort: AiThinkingEffort): Int = when (effort) {
+        AiThinkingEffort.SERVER_DEFAULT -> R.string.ai_settings_thinking_default
+        AiThinkingEffort.NONE -> R.string.ai_settings_thinking_none
+        AiThinkingEffort.LOW -> R.string.ai_settings_thinking_low
+        AiThinkingEffort.HIGH -> R.string.ai_settings_thinking_high
+        AiThinkingEffort.MAX -> R.string.ai_settings_thinking_max
     }
 
     private fun fetchModels(root: View) {
@@ -132,6 +187,9 @@ class AiAssistantSettingsFragment : Fragment() {
                     is ApiModelsResult.Success -> {
                         val selected = editAiModel.text.toString()
                         setModels(result.models, selected)
+                        configureThinkingEffort(
+                            editAiModel.text.toString(), effectiveRequestUrl(), selectedThinkingEffort
+                        )
                         textAiSettingsStatus.text = getString(R.string.ai_settings_models_success, result.models.size)
                     }
                     is ApiModelsResult.Failure -> {
@@ -158,6 +216,13 @@ class AiAssistantSettingsFragment : Fragment() {
             ApiEndpoints.from(editAiRequestUrl.text.toString()) != null &&
             ApiEndpoints.isValidApiKey(editAiApiKey.text.toString())
         buttonSaveAiApiKey.alpha = if (buttonSaveAiApiKey.isEnabled) 1f else 0.5f
+        val thinkingEnabled = !loading && editAiModel.text.toString().isNotBlank() &&
+            AiThinkingProfiles.supports(editAiModel.text.toString(), effectiveRequestUrl())
+        layoutAiThinkingEffort.isEnabled = thinkingEnabled
+        editAiThinkingEffort.isEnabled = thinkingEnabled
+        if (!loading) {
+            editAiThinkingEffort.setText(getString(thinkingLabelRes(selectedThinkingEffort)), false)
+        }
     }
 
     private fun saveConfiguration() {
@@ -169,8 +234,10 @@ class AiAssistantSettingsFragment : Fragment() {
         } else {
             endpoints.chat.toString()
         }
+        val effort = AiThinkingProfiles.normalize(model, requestUrl, selectedThinkingEffort)
         AiAssistantSettingsHelper.saveConfiguration(requireContext(), MiniMaxConfig(
-            apiKey = editAiApiKey.text.toString(), model = model, requestUrl = requestUrl
+            apiKey = editAiApiKey.text.toString(), model = model, requestUrl = requestUrl,
+            thinkingEffort = effort
         ))
         Toast.makeText(requireContext(), R.string.toast_ai_api_key_saved, Toast.LENGTH_SHORT).show()
     }

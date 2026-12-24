@@ -89,4 +89,31 @@ class MiniMaxConfigTest {
             ).hasValidRequestUrl()
         )
     }
+
+    @Test
+    fun normalized_sanitizesUnsupportedThinkingEffortAndPreservesSupportedChoice() {
+        val supported = MiniMaxConfig(
+            apiKey = "secret-key",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/chat/completions",
+            thinkingEffort = AiThinkingEffort.HIGH
+        ).normalized()
+        assertEquals(AiThinkingEffort.HIGH, supported.thinkingEffort)
+
+        val unsupportedModel = MiniMaxConfig(
+            apiKey = "secret-key",
+            model = "M2-her",
+            requestUrl = "https://api.minimax.io/v1/text/chatcompletion_v2",
+            thinkingEffort = AiThinkingEffort.MAX
+        ).normalized()
+        assertEquals(AiThinkingEffort.SERVER_DEFAULT, unsupportedModel.thinkingEffort)
+
+        val unsupportedHost = MiniMaxConfig(
+            apiKey = "secret-key",
+            model = "deepseek-flash",
+            requestUrl = "https://proxy.example/v1/chat/completions",
+            thinkingEffort = AiThinkingEffort.LOW
+        ).normalized()
+        assertEquals(AiThinkingEffort.SERVER_DEFAULT, unsupportedHost.thinkingEffort)
+    }
 }

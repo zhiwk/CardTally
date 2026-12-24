@@ -3,6 +3,7 @@ package com.example.cardtally.util
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.cardtally.network.AiThinkingEffort
 import com.example.cardtally.network.MiniMaxConfig
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
@@ -48,5 +49,37 @@ class AiAssistantSettingsHelperTest {
         AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(""))
         assertEquals("", AiAssistantSettingsHelper.getModel(context))
         assertEquals("", AiAssistantSettingsHelper.getRequestUrl(context))
+    }
+
+    @Test
+    fun thinkingEffort_roundTripsAndOldOrUnsupportedConfigsFollowServer() {
+        val deepSeek = MiniMaxConfig(
+            apiKey = "test-key",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/chat/completions",
+            thinkingEffort = AiThinkingEffort.HIGH
+        )
+        AiAssistantSettingsHelper.saveConfiguration(context, deepSeek)
+        assertEquals(deepSeek, AiAssistantSettingsHelper.getMiniMaxConfig(context))
+
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key",
+            model = "M2-her",
+            requestUrl = "https://api.minimax.io/v1/text/chatcompletion_v2",
+            thinkingEffort = AiThinkingEffort.MAX
+        ))
+        assertEquals(AiThinkingEffort.SERVER_DEFAULT,
+            AiAssistantSettingsHelper.getMiniMaxConfig(context).thinkingEffort)
+
+        // Legacy configuration has no thinking_effort key: follow the server without attaching fields.
+        context.getSharedPreferences("ai_assistant_settings_prefs", Context.MODE_PRIVATE).edit()
+            .clear()
+            .putString("ai_api_key", "test-key")
+            .putString("minimax_model", "deepseek-flash")
+            .putString("minimax_base_url", "https://api.deepseek.com/chat/completions")
+            .commit()
+        val legacy = AiAssistantSettingsHelper.getMiniMaxConfig(context)
+        assertEquals(AiThinkingEffort.SERVER_DEFAULT, legacy.thinkingEffort)
+        assertEquals("deepseek-flash", legacy.model)
     }
 }

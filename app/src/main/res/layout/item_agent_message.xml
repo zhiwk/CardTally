@@ -33,19 +33,20 @@
 
         <LinearLayout
             android:id="@+id/row_agent_reasoning_header"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
-            android:minHeight="32dp"
+            android:minHeight="48dp"
             android:orientation="horizontal">
 
             <ImageView
                 android:id="@+id/image_agent_reasoning_chevron"
                 android:layout_width="16dp"
                 android:layout_height="16dp"
-                android:src="@drawable/tabler_chevron_down"
+                android:contentDescription="@null"
+                android:src="@drawable/tabler_chevron_right"
                 app:tint="?attr/colorOnSurfaceVariant" />
 
             <TextView
@@ -53,10 +54,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
+                android:fontFamily="sans-serif-medium"
                 android:text="@string/agent_reasoning_title"
                 android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:textSize="14sp" />
         </LinearLayout>
 
         <TextView
@@ -70,6 +71,28 @@
             android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="14sp" />
     </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/layout_agent_record_cards"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="44dp"
+        android:layout_marginBottom="8dp"
+        android:orientation="vertical"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/text_agent_coverage_notice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_ai_notice"
+        android:lineSpacingExtra="2dp"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="10dp"
+        android:textColor="@color/warning_primary"
+        android:textSize="14sp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/text_agent_message_body"
@@ -87,5 +110,17 @@
         android:paddingBottom="12dp"
         android:textColor="?attr/colorOnSurface"
         android:textSize="16sp" />
+
+    <TextView
+        android:id="@+id/text_agent_local_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="4dp"
+        android:layout_marginTop="2dp"
+        android:accessibilityLiveRegion="polite"
+        android:lineSpacingExtra="2dp"
+        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textSize="14sp"
+        android:visibility="gone" />
 
 </LinearLayout>

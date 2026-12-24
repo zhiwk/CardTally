@@ -25,6 +25,9 @@ internal class BottomNavigationOrderAdapter(
     private var touchHelper: ItemTouchHelper? = null
     private var dirty = false
 
+    /** Live list order while dragging; persistence still waits for finishMove(). */
+    var onOrderPreview: ((List<BottomNavigationDestination>) -> Unit)? = null
+
     fun attach(list: RecyclerView) {
         list.layoutManager = LinearLayoutManager(list.context)
         list.isNestedScrollingEnabled = false
@@ -54,6 +57,7 @@ internal class BottomNavigationOrderAdapter(
         items.add(to, items.removeAt(from))
         dirty = true
         notifyItemMoved(from, to)
+        onOrderPreview?.invoke(items.toList())
         return true
     }
 

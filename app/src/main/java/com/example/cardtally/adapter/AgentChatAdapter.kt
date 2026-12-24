@@ -8,21 +8,36 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.R
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
+import com.example.cardtally.model.AiClarificationAction
+import com.example.cardtally.model.AiClarificationCard
+import com.example.cardtally.model.AiLocalNotice
+import com.example.cardtally.model.AiRecordSnapshot
+import com.example.cardtally.model.AiToolCard
+import com.example.cardtally.model.AiToolCardType
+import com.example.cardtally.util.AiReplyMarkdown
 import com.example.cardtally.util.ThemeColorHelper
 import kotlin.math.roundToInt
 
-class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHolder>() {
+class AgentChatAdapter(
+    private val onClarificationAction: ((String, AiClarificationAction) -> Unit)? = null,
+    private val isClarificationActive: (AiClarificationCard) -> Boolean = { false },
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val onOpenRecord: ((AiRecordSnapshot) -> Unit)? = null
+) : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHolder>() {
 
     private val messages = mutableListOf<AiChatMessage>()
     private var streamingMessageIndex: Int = -1
     // This list only appends and removes its last draft. Positions survive streaming replacements,
     // while new sessions (including their unsaved, id=0 rows) always start with fresh state.
     private val expandedProcesses = mutableMapOf<Int, Boolean>()
+    private val expandedToolProcesses = mutableMapOf<Int, Boolean>()
+    private val expandedReplies = mutableMapOf<Int, Boolean>()
 
     /**
      * Replaces all messages (used for initial load or complete refresh).
@@ -32,6 +47,8 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         messages.addAll(newMessages)
         streamingMessageIndex = -1
         expandedProcesses.clear()
+        expandedToolProcesses.clear()
+        expandedReplies.clear()
         notifyDataSetChanged()
     }
 
@@ -71,22 +88,50 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         }
     }
 
+    /** Replaces the streaming draft with a structured local update (cards, prefix, body). */
+    fun updateStreamingMessage(message: AiChatMessage) {
+        if (streamingMessageIndex in messages.indices) {
+            messages[streamingMessageIndex] = message
+            notifyItemChanged(streamingMessageIndex)
+        }
+    }
+
     /**
      * Finalizes the streaming message with final content and reasoning.
      * If isError is true, marks it as an error message.
      */
     fun finalizeStreamingMessage(
-        finalContent: String, reasoning: String = "", isError: Boolean = false, analysis: AiChatAnalysis? = null
+        finalContent: String,
+        reasoning: String = "",
+        isError: Boolean = false,
+        analysis: AiChatAnalysis? = null,
+        toolCards: List<AiToolCard> = emptyList(),
+        transcriptPrefixLength: Int? = null,
+        localNotice: AiLocalNotice? = null,
+        clarification: AiClarificationCard? = null,
+        foldProcessCards: Boolean = false,
+        explicitReplyRequest: Boolean = false
     ) {
         if (streamingMessageIndex >= 0 && streamingMessageIndex < messages.size) {
             val finalMessage = messages[streamingMessageIndex].copy(
                 content = finalContent,
                 reasoning = reasoning.takeIf { it.isNotBlank() },
                 isError = isError,
-                analysis = analysis
+                analysis = analysis,
+                toolCards = toolCards,
+                transcriptPrefixLength = transcriptPrefixLength,
+                localNotice = localNotice,
+                localStatus = null,
+                clarification = clarification,
+                foldProcessCards = foldProcessCards,
+                explicitReplyRequest = explicitReplyRequest
             )
             messages[streamingMessageIndex] = finalMessage
-            if (analysis != null) expandedProcesses.remove(streamingMessageIndex)
+            if (analysis != null || toolCards.isNotEmpty()) {
+                expandedProcesses.remove(streamingMessageIndex)
+                expandedToolProcesses.remove(streamingMessageIndex)
+            }
+            expandedReplies.remove(streamingMessageIndex)
             notifyItemChanged(streamingMessageIndex)
             streamingMessageIndex = -1
         }
@@ -101,6 +146,8 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         if (streamingMessageIndex in 0 until messages.size) {
             messages.removeAt(streamingMessageIndex)
             expandedProcesses.remove(streamingMessageIndex)
+            expandedToolProcesses.remove(streamingMessageIndex)
+            expandedReplies.remove(streamingMessageIndex)
             notifyItemRemoved(streamingMessageIndex)
             streamingMessageIndex = -1
         }
@@ -130,14 +177,95 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         val bubbleLayoutParams = holder.textMessage.layoutParams as LinearLayout.LayoutParams
         val roleLayoutParams = holder.textRole.layoutParams as LinearLayout.LayoutParams
         val roleOffset = 12.dp(context)
-
-        holder.textMessage.text = if (message.analysis?.partial == true) {
-            val notice = message.analysis.partialScope?.takeIf { it.isNotBlank() }?.let { scope ->
+        val display = AiReplyPresentation.display(context, message)
+        val visibleText = display.text
+        val clarification = message.clarification
+        val clarificationProse = if (clarification != null) {
+            AiReplyPresentation.clarificationProse(visibleText, clarification)
+        } else null
+        val displayText = clarificationProse?.text ?: visibleText
+        val now = nowMillis()
+        val clarificationActive = message.role == AiChatRole.ASSISTANT &&
+            clarification != null && !clarification.isExpiredAt(now) &&
+            isClarificationActive(clarification)
+        val foldsProcessCards = message.role == AiChatRole.ASSISTANT &&
+            AiReplyPresentation.foldsProcessCards(message)
+        val hiddenPartialQuery = foldsProcessCards &&
+            message.toolCards.any {
+                it.type == AiToolCardType.QUERY && it.query?.hasMore == true
+            }
+        val partialNotice = when {
+            message.analysis?.partial == true -> message.analysis.partialScope?.takeIf { it.isNotBlank() }?.let { scope ->
                 context.getString(R.string.ai_record_analysis_partial_scope, scope)
             } ?: context.getString(R.string.ai_record_analysis_partial)
-            message.visibleContent + "\n\n" + notice
+            hiddenPartialQuery -> context.getString(R.string.ai_query_has_more)
+            else -> null
+        }
+        val unconfirmedWriteNotice = AiReplyPresentation.needsUnconfirmedWriteNotice(message, visibleText)
+        val standaloneNotice = display.notice != null &&
+            message.toolCards.none { it.type == AiToolCardType.STATUS }
+        val showCards = message.role == AiChatRole.ASSISTANT &&
+            (message.toolCards.isNotEmpty() || clarification != null ||
+                unconfirmedWriteNotice || standaloneNotice)
+        val statusOnly = message.role == AiChatRole.ASSISTANT &&
+            message.toolCards.size == 1 &&
+            message.toolCards.single().type == AiToolCardType.STATUS &&
+            message.transcriptPrefixLength == null &&
+            message.analysis == null && clarification == null && !message.foldProcessCards
+        val replyPlan = if (message.role == AiChatRole.ASSISTANT && clarification == null) {
+            AiReplyPresentation.planReply(message, visibleText, partialNotice, display.notice != null)
+        } else null
+        val foldableReply = showCards && position != streamingMessageIndex && if (clarification != null) {
+            clarificationProse?.mode == AiReplyPresentation.ProseMode.FOLDABLE
         } else {
-            message.visibleContent
+            replyPlan != null && replyPlan.mode != AiReplyPresentation.ReplyMode.DIRECT
+        }
+        val replyExpanded = foldableReply && (expandedReplies[position] ?: false)
+        val renderedReplyText = when {
+            message.role != AiChatRole.ASSISTANT -> displayText
+            clarification != null -> displayText
+            replyPlan == null -> displayText
+            replyPlan.mode == AiReplyPresentation.ReplyMode.MIXED -> {
+                if (replyExpanded) replyPlan.fullText else replyPlan.collapsedText
+            }
+            replyPlan.mode == AiReplyPresentation.ReplyMode.FOLDED -> {
+                if (replyExpanded) replyPlan.fullText else ""
+            }
+            else -> replyPlan.fullText
+        }
+        holder.textRole.visibility = View.GONE
+        holder.textMessage.text = if (message.role == AiChatRole.ASSISTANT) {
+            AiReplyMarkdown.format(context, renderedReplyText)
+        } else {
+            renderedReplyText
+        }
+        holder.textMessage.visibility = when {
+            message.role != AiChatRole.ASSISTANT -> View.VISIBLE
+            clarification != null -> when (clarificationProse?.mode) {
+                AiReplyPresentation.ProseMode.DIRECT -> View.VISIBLE
+                AiReplyPresentation.ProseMode.FOLDABLE -> if (replyExpanded) View.VISIBLE else View.GONE
+                else -> View.GONE
+            }
+            replyPlan?.mode == AiReplyPresentation.ReplyMode.MIXED -> View.VISIBLE
+            statusOnly || (showCards && renderedReplyText.isBlank()) -> View.GONE
+            message.localStatus?.isNotBlank() == true && renderedReplyText.isBlank() -> View.GONE
+            foldableReply && !replyExpanded -> View.GONE
+            else -> View.VISIBLE
+        }
+        if (message.role == AiChatRole.ASSISTANT && !partialNotice.isNullOrBlank()) {
+            holder.textCoverageNotice.visibility = View.VISIBLE
+            holder.textCoverageNotice.text = partialNotice
+        } else {
+            holder.textCoverageNotice.visibility = View.GONE
+            holder.textCoverageNotice.text = null
+        }
+        val localStatus = message.localStatus.orEmpty()
+        if (message.role == AiChatRole.ASSISTANT && localStatus.isNotBlank()) {
+            holder.textLocalStatus.visibility = View.VISIBLE
+            holder.textLocalStatus.text = localStatus
+        } else {
+            holder.textLocalStatus.visibility = View.GONE
+            holder.textLocalStatus.text = null
         }
 
         if (message.role == AiChatRole.USER) {
@@ -173,13 +301,84 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         holder.textRole.layoutParams = roleLayoutParams
         holder.textMessage.layoutParams = bubbleLayoutParams
 
+        holder.layoutRecordCards.visibility = if (showCards) View.VISIBLE else View.GONE
+        if (showCards) {
+            val processExpanded = expandedToolProcesses[position] ?: false
+            val toggleProcess: () -> Unit = toggle@{
+                val currentPosition = holder.bindingAdapterPosition
+                    .takeIf { it != RecyclerView.NO_POSITION }
+                    ?: position.takeIf { holder.itemView.parent == null }
+                    ?: return@toggle
+                if (messages.getOrNull(currentPosition) !== message) return@toggle
+                expandedToolProcesses[currentPosition] =
+                    !(expandedToolProcesses[currentPosition] ?: processExpanded)
+                notifyItemChanged(currentPosition, Unit)
+            }
+            val toggleReply: (() -> Unit)? = if (foldableReply) {
+                toggle@{
+                    val currentPosition = holder.bindingAdapterPosition
+                        .takeIf { it != RecyclerView.NO_POSITION }
+                        ?: position.takeIf { holder.itemView.parent == null }
+                        ?: return@toggle
+                    if (messages.getOrNull(currentPosition) !== message) return@toggle
+                    expandedReplies[currentPosition] =
+                        !(expandedReplies[currentPosition] ?: replyExpanded)
+                    notifyItemChanged(currentPosition, Unit)
+                }
+            } else null
+            val clarificationCallback: ((AiClarificationAction) -> Unit)? =
+                if (clarification != null && clarificationActive) {
+                    { action -> onClarificationAction?.invoke(clarification.id, action) }
+                } else null
+            AiToolCardRenderer.render(
+                holder.layoutRecordCards, message, onOpenRecord,
+                processExpanded, toggleProcess,
+                foldableReply, replyExpanded, toggleReply,
+                display = display,
+                unconfirmedWriteNotice = unconfirmedWriteNotice,
+                clarificationActive = clarificationActive,
+                onClarificationAction = clarificationCallback,
+                nowMillis = now
+            )
+        } else {
+            holder.layoutRecordCards.removeAllViews()
+        }
+        val mixedCollapsed = clarification == null &&
+            replyPlan?.mode == AiReplyPresentation.ReplyMode.MIXED && !replyExpanded
+        val desiredOrder = if (message.role == AiChatRole.ASSISTANT && message.analysis != null) {
+            listOf(
+                holder.textRole, holder.textMessage, holder.textCoverageNotice,
+                holder.layoutRecordCards, holder.layoutReasoning, holder.textLocalStatus
+            )
+        } else if (mixedCollapsed) {
+            listOf(
+                holder.textRole, holder.layoutReasoning, holder.textCoverageNotice,
+                holder.textMessage, holder.layoutRecordCards, holder.textLocalStatus
+            )
+        } else {
+            listOf(
+                holder.textRole, holder.layoutReasoning, holder.textCoverageNotice,
+                holder.layoutRecordCards, holder.textMessage, holder.textLocalStatus
+            )
+        }
+        ensureChildOrder(holder.container, desiredOrder)
         bindProcess(holder, message, position)
+    }
+
+    private fun ensureChildOrder(container: LinearLayout, desired: List<View>) {
+        if (container.childCount == desired.size &&
+            desired.indices.all { container.getChildAt(it) === desired[it] }
+        ) return
+        // bringToFront requests layout every call; only reorder when the recycled row differs.
+        desired.forEach { it.bringToFront() }
     }
 
     private fun bindProcess(holder: AgentChatViewHolder, message: AiChatMessage, position: Int) {
         val context = holder.itemView.context
         val analysis = message.analysis
-        val reasoning = message.reasoning.orEmpty()
+        val reasoning = message.reasoning
+            ?.takeUnless { it.startsWith("CardTally/chat-analysis/v1:") }
+            .orEmpty()
         val hasProcess = message.role == AiChatRole.ASSISTANT && (analysis != null || reasoning.isNotBlank())
         holder.layoutReasoning.visibility = if (hasProcess) View.VISIBLE else View.GONE
         if (!hasProcess) {
@@ -188,13 +387,12 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
             return
         }
 
-        // An advisory answer comes first. Ordinary model reasoning keeps its existing position and preview.
-        if (analysis != null) holder.layoutReasoning.bringToFront() else holder.textMessage.bringToFront()
+        // The visual order is applied in bindMessage so cards, advice, reasoning and answer stay deterministic.
         val processLayout = holder.layoutReasoning.layoutParams as LinearLayout.LayoutParams
         processLayout.topMargin = if (analysis != null) 8.dp(context) else 0
         processLayout.bottomMargin = if (analysis == null) 8.dp(context) else 0
         holder.layoutReasoning.layoutParams = processLayout
-        holder.rowReasoningHeader.minimumHeight = if (analysis != null) 48.dp(context) else 32.dp(context)
+        holder.rowReasoningHeader.minimumHeight = 48.dp(context)
         holder.textReasoningTitle.setText(
             if (analysis != null) R.string.ai_record_analysis_title else R.string.agent_reasoning_title
         )
@@ -227,6 +425,10 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
                 else -> R.string.agent_reasoning_expand
             }
         )
+        ViewCompat.setStateDescription(
+            holder.rowReasoningHeader,
+            context.getString(if (expanded) R.string.ai_disclosure_expanded else R.string.ai_disclosure_collapsed)
+        )
         holder.rowReasoningHeader.setOnClickListener {
             val currentPosition = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }
                 ?: position.takeIf { holder.itemView.parent == null }
@@ -241,7 +443,7 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         holder.textReasoningBody.maxLines = if (expanded) Int.MAX_VALUE else 2
         holder.textReasoningBody.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
         holder.imageReasoningChevron.setImageResource(
-            if (expanded) R.drawable.tabler_chevron_up else R.drawable.tabler_chevron_down
+            if (expanded) R.drawable.tabler_chevron_down else R.drawable.tabler_chevron_right
         )
     }
 
@@ -254,8 +456,26 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
     internal fun messageSnapshot(): List<Pair<AiChatRole, String>> =
         messages.map { it.role to it.visibleContent }
 
+    internal fun displayedTextSnapshot(context: android.content.Context): List<Pair<AiChatRole, String>> =
+        messages.map { it.role to AiReplyPresentation.display(context, it).text }
+
     internal fun reasoningSnapshot(): List<String?> =
         messages.map { it.reasoning }
+
+    internal fun toolCardsSnapshot(): List<List<AiToolCard>> =
+        messages.map { it.toolCards }
+
+    internal fun localNoticeSnapshot(): List<AiLocalNotice?> =
+        messages.map { it.localNotice }
+
+    internal fun clarificationSnapshot(): AiClarificationCard? =
+        messages.lastOrNull()?.clarification
+
+    internal fun replaceMessageAt(position: Int, message: AiChatMessage) {
+        if (position !in messages.indices) return
+        messages[position] = message
+        notifyItemChanged(position)
+    }
 
     class AgentChatViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val container: LinearLayout = itemView.findViewById(R.id.layout_agent_message_container)
@@ -265,7 +485,10 @@ class AgentChatAdapter : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHold
         val textReasoningTitle: TextView = itemView.findViewById(R.id.text_agent_reasoning_title)
         val textReasoningBody: TextView = itemView.findViewById(R.id.text_agent_reasoning_body)
         val imageReasoningChevron: ImageView = itemView.findViewById(R.id.image_agent_reasoning_chevron)
+        val layoutRecordCards: LinearLayout = itemView.findViewById(R.id.layout_agent_record_cards)
         val textMessage: TextView = itemView.findViewById(R.id.text_agent_message_body)
+        val textCoverageNotice: TextView = itemView.findViewById(R.id.text_agent_coverage_notice)
+        val textLocalStatus: TextView = itemView.findViewById(R.id.text_agent_local_status)
     }
 
     private fun Int.dp(viewContext: android.content.Context): Int {

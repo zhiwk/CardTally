@@ -405,4 +405,44 @@ class MiniMaxPayloadParserTest {
         assertEquals("Hello", success.reply)
         assertEquals("thinking", success.reasoning)
     }
+
+    @Test
+    fun buildRequestBody_appliesDeepSeekThinkingOnlyForSupportedOfficialProfile() {
+        val messages = listOf(AiChatMessage(role = AiChatRole.USER, content = "Hello"))
+        val body = JSONObject(MiniMaxPayloadParser.buildRequestBody(
+            model = "deepseek-flash",
+            messages = messages,
+            requestUrl = "https://api.deepseek.com/chat/completions",
+            thinkingEffort = AiThinkingEffort.HIGH
+        ))
+        assertEquals("enabled", body.getJSONObject("thinking").getString("type"))
+        assertEquals("high", body.getString("reasoning_effort"))
+
+        val offBody = JSONObject(MiniMaxPayloadParser.buildRequestBody(
+            model = "deepseek-flash",
+            messages = messages,
+            requestUrl = "https://api.deepseek.com/chat/completions",
+            thinkingEffort = AiThinkingEffort.NONE
+        ))
+        assertEquals("disabled", offBody.getJSONObject("thinking").getString("type"))
+        assertFalse(offBody.has("reasoning_effort"))
+
+        val serverDefault = JSONObject(MiniMaxPayloadParser.buildRequestBody(
+            model = "deepseek-flash",
+            messages = messages,
+            requestUrl = "https://api.deepseek.com/chat/completions",
+            thinkingEffort = AiThinkingEffort.SERVER_DEFAULT
+        ))
+        assertFalse(serverDefault.has("thinking"))
+        assertFalse(serverDefault.has("reasoning_effort"))
+
+        val unsupported = JSONObject(MiniMaxPayloadParser.buildRequestBody(
+            model = "deepseek-flash",
+            messages = messages,
+            requestUrl = "https://proxy.example/v1/chat/completions",
+            thinkingEffort = AiThinkingEffort.MAX
+        ))
+        assertFalse(unsupported.has("thinking"))
+        assertFalse(unsupported.has("reasoning_effort"))
+    }
 }

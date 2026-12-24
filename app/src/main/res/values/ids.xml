@@ -5,4 +5,7 @@
     <item name="button_record_category_parent_icon" type="id" />
     <item name="button_record_category_choose_parent" type="id" />
     <item name="btn_fork" type="id" />
+    <item name="navigation_preview_shell" type="id" />
+    <item name="navigation_preview_dock" type="id" />
+    <item name="navigation_preview_ai" type="id" />
 </resources>
