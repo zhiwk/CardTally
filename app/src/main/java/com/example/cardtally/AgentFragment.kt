@@ -1,6 +1,5 @@
 package com.example.cardtally
 
-import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.Dialog
 import android.graphics.Bitmap
@@ -26,6 +25,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.DialogFragment
@@ -82,6 +82,7 @@ import com.example.cardtally.util.AiChatThumbnailCoordinator
 import com.example.cardtally.util.AiChatThumbnailLoader
 import com.example.cardtally.util.AiChatThumbnailStore
 import com.example.cardtally.util.AiRecordAnchor
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.CategorySheetUi
 import com.example.cardtally.util.RecordCategoryDisplay
 import com.example.cardtally.util.recordDeletionBlockedMessage
@@ -169,8 +170,8 @@ class AgentFragment : Fragment() {
     private val visionDirectoriesByRequest = mutableMapOf<Long, AiRecordLocalDirectory>()
     private var consentedVisionUri: Uri? = null
     private var consentedVisionConfig: MiniMaxConfig? = null
-    private var visionConsentDialog: AlertDialog? = null
-    private var textDirectoryConsentDialog: AlertDialog? = null
+    private var visionConsentDialog: androidx.appcompat.app.AlertDialog? = null
+    private var textDirectoryConsentDialog: androidx.appcompat.app.AlertDialog? = null
     private val chooseVisionImage = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -198,12 +199,12 @@ class AgentFragment : Fragment() {
     private var composerDraft: String? = null
     private var composerDraftSessionId = 0L
     private var pageLedgerId = 0L
-    private var legacySessionDialog: AlertDialog? = null
+    private var legacySessionDialog: BottomSheetDialog? = null
     private var isSessionDrawerOpen = false
     private var showingArchivedSessions = false
     private var sessionActionDialog: BottomSheetDialog? = null
-    private var sessionNameDialog: AlertDialog? = null
-    private var sessionDeleteDialog: AlertDialog? = null
+    private var sessionNameDialog: androidx.appcompat.app.AlertDialog? = null
+    private var sessionDeleteDialog: androidx.appcompat.app.AlertDialog? = null
     private var sessionUndoSnackbar: Snackbar? = null
     private var sessionMutationInProgress = false
     // Monotonically increasing request identity. A callback is only applied when
@@ -215,21 +216,21 @@ class AgentFragment : Fragment() {
     /** Live-only config check; never persisted in cards or backups. */
     private var activeClarificationFingerprint: String? = null
     private var pendingClarificationAssetCardId: String? = null
-    private var clarificationDialog: AlertDialog? = null
+    private var clarificationDialog: androidx.appcompat.app.AlertDialog? = null
     private var clarificationDateDialog: DatePickerDialog? = null
     private var clarificationPickerDialog: BottomSheetDialog? = null
     private var localClarificationDialog: LocalClarificationDialog? = null
-    private var contextProposalDialog: AlertDialog? = null
+    private var contextProposalDialog: androidx.appcompat.app.AlertDialog? = null
     private var contextProposalResolved = false
     private var contextProposalAuditId: String? = null
     private var contextProposalDraft: String? = null
     private var contextProposalRestoreDraft = true
-    private var contextMissingDialog: AlertDialog? = null
+    private var contextMissingDialog: androidx.appcompat.app.AlertDialog? = null
     private var createProposalEditSession: CreateProposalEditSession? = null
     private var pendingCreateEditAsset: PendingCreateEditAsset? = null
     private var proposalEditPickerDialog: BottomSheetDialog? = null
     private var proposalEditDateDialog: DatePickerDialog? = null
-    private var proposalEditValueDialog: AlertDialog? = null
+    private var proposalEditValueDialog: androidx.appcompat.app.AlertDialog? = null
     private var chatThumbnailDialog: Dialog? = null
     internal var clarificationNowForTest: (() -> Long)? = null
     internal var localClarificationUiRefreshForTest: (() -> Unit)? = null
@@ -1097,7 +1098,7 @@ class AgentFragment : Fragment() {
                 )
             })
         }
-        val builder = AlertDialog.Builder(requireContext())
+        val builder = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.agent_image_consent_title)
             .setView(content)
             .setNegativeButton(R.string.dialog_cancel, null)
@@ -1148,7 +1149,7 @@ class AgentFragment : Fragment() {
     private fun showTextDirectorySendConsent(config: MiniMaxConfig, ledgerId: Long) {
         if (!isAdded || textDirectoryConsentDialog?.isShowing == true) return
         val directoryFingerprint = AiRecordLocalDirectory.current(databaseHelper).scopeFingerprint()
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.ai_directory_share_consent_title)
             .setMessage(
                 getString(
@@ -1745,7 +1746,7 @@ class AgentFragment : Fragment() {
                 FrameLayout.LayoutParams.WRAP_CONTENT
             ))
         }
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.ai_clarification_edit_description)
             .setView(container)
             .setNegativeButton(R.string.dialog_cancel, null)
@@ -1868,7 +1869,7 @@ class AgentFragment : Fragment() {
                 FrameLayout.LayoutParams.WRAP_CONTENT
             ))
         }
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.ai_clarification_amount_title)
             .setView(container)
             .setNegativeButton(R.string.dialog_cancel, null)
@@ -2308,7 +2309,7 @@ class AgentFragment : Fragment() {
         }
         proposalEditValueDialog?.setOnDismissListener(null)
         proposalEditValueDialog?.dismiss()
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(titleRes)
             .setView(container)
             .setNegativeButton(R.string.dialog_cancel, null)
@@ -2359,7 +2360,7 @@ class AgentFragment : Fragment() {
         }
         proposalEditValueDialog?.setOnDismissListener(null)
         proposalEditValueDialog?.dismiss()
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.ai_preview_edit_description)
             .setView(container)
             .setNegativeButton(R.string.dialog_cancel, null)
@@ -3178,16 +3179,18 @@ class AgentFragment : Fragment() {
         if (session.ledgerId == null) {
             val ledgers = databaseHelper.getLedgers()
             legacySessionDialog?.dismiss()
-            legacySessionDialog = AlertDialog.Builder(requireContext())
-                .setTitle(R.string.agent_session_assign_title)
-                .setItems(ledgers.map { it.name }.toTypedArray()) { _, index ->
-                    if (databaseHelper.bindAiChatSession(sessionId, ledgers[index].id)) {
-                        refreshSessionList()
-                        if (ledgers[index].id == pageLedgerId) switchToSession(sessionId)
-                    }
+            legacySessionDialog = null
+            if (ledgers.isEmpty()) return
+            legacySessionDialog = AppDialogs.singleChoice(
+                requireContext(),
+                getString(R.string.agent_session_assign_title),
+                ledgers.map { it.name },
+            ) { index ->
+                if (databaseHelper.bindAiChatSession(sessionId, ledgers[index].id)) {
+                    refreshSessionList()
+                    if (ledgers[index].id == pageLedgerId) switchToSession(sessionId)
                 }
-                .setNegativeButton(R.string.dialog_cancel, null)
-                .show()
+            }.also { it.show() }
             return
         }
         if (session.ledgerId != pageLedgerId) return
@@ -3305,48 +3308,22 @@ class AgentFragment : Fragment() {
         initialValue: String,
         onConfirm: (String) -> Unit
     ) {
-        val input = EditText(requireContext()).apply {
-            setText(initialValue)
-            setSelection(text.length)
-            hint = getString(R.string.agent_session_name_hint)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            maxLines = 1
-        }
-
-        val horizontalPadding = resources.getDimensionPixelSize(R.dimen.spacing_xl)
-        val verticalPadding = resources.getDimensionPixelSize(R.dimen.spacing_m)
-        val container = FrameLayout(requireContext()).apply {
-            setPadding(horizontalPadding, verticalPadding, horizontalPadding, 0)
-            addView(
-                input,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
-        }
-
-        val dialog = AlertDialog.Builder(requireContext())
-            .setTitle(title)
-            .setView(container)
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .setPositiveButton(positiveButtonText, null)
-            .create()
+        val dialog = AppDialogs.textInput(
+            context = requireContext(),
+            title = title,
+            label = getString(R.string.agent_session_name_hint),
+            confirmLabel = positiveButtonText,
+            initialValue = initialValue,
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+            cancelLabel = getString(R.string.dialog_cancel),
+            validate = { value ->
+                if (value.isBlank()) getString(R.string.agent_session_name_empty) else null
+            },
+            onConfirmed = { value -> onConfirm(value.trim()) }
+        )
         sessionNameDialog?.dismiss()
         sessionNameDialog = dialog
         dialog.setOnDismissListener { if (sessionNameDialog === dialog) sessionNameDialog = null }
-
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val trimmedTitle = input.text.toString().trim()
-                if (trimmedTitle.isBlank()) {
-                    input.error = getString(R.string.agent_session_name_empty)
-                } else {
-                    onConfirm(trimmedTitle)
-                    dialog.dismiss()
-                }
-            }
-        }
         dialog.show()
     }
 
@@ -3424,17 +3401,21 @@ class AgentFragment : Fragment() {
         sessionDeleteDialog?.dismiss()
         var handled = false
         lateinit var dialog: AlertDialog
-        dialog = AlertDialog.Builder(requireContext())
-            .setTitle(R.string.agent_session_delete_title)
-            .setMessage(getString(R.string.agent_session_delete_message, session.title))
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .setPositiveButton(R.string.agent_session_delete_confirm) { _, _ ->
-                if (handled) return@setPositiveButton
-                handled = true
-                if (sessionDeleteDialog === dialog) sessionDeleteDialog = null
-                performDeleteSession(sessionId, capturedLedger)
-            }
-            .create()
+        dialog = AppDialogs.confirm(
+            requireContext(),
+            getString(R.string.agent_session_delete_title),
+            getString(R.string.agent_session_delete_message, session.title),
+            getString(R.string.agent_session_delete_confirm),
+            onConfirm = {
+                if (!handled) {
+                    handled = true
+                    if (sessionDeleteDialog === dialog) sessionDeleteDialog = null
+                    performDeleteSession(sessionId, capturedLedger)
+                }
+            },
+            cancelLabel = getString(R.string.dialog_cancel),
+            dangerous = true
+        )
         sessionDeleteDialog = dialog
         dialog.setOnDismissListener { if (sessionDeleteDialog === dialog) sessionDeleteDialog = null }
         dialog.show()
@@ -3838,7 +3819,7 @@ class AgentFragment : Fragment() {
     private fun showContextMissingDialog(content: String) {
         if (contextMissingDialog?.isShowing == true) return
         var openedSettings = false
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.ai_context_command_missing_title)
             .setMessage(R.string.ai_context_command_missing_message)
             .setNegativeButton(R.string.dialog_cancel, null)
@@ -3889,7 +3870,7 @@ class AgentFragment : Fragment() {
         editWindow.setText((proposal.windowTokens ?: current.windowTokens).toString())
         editTrigger.setText((proposal.triggerPercent ?: current.triggerPercent).toString())
 
-        val dialog = AlertDialog.Builder(context)
+        val dialog = AppDialogs.alertBuilder(context)
             .setTitle(R.string.ai_context_command_title)
             .setView(view)
             .setNegativeButton(R.string.dialog_cancel, null)

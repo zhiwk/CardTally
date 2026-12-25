@@ -1,8 +1,8 @@
 package com.example.cardtally.util
 
-import android.app.AlertDialog
 import android.content.Context
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import com.example.cardtally.R
 import com.example.cardtally.database.DatabaseHelper
 
@@ -21,7 +21,7 @@ internal object ArchivedAssetActions {
         assetId: Long,
         assetName: String,
         onSuccess: () -> Unit
-    ): AlertDialog = AlertDialog.Builder(context)
+    ): AlertDialog = AppDialogs.alertBuilder(context, dangerous = true)
         .setTitle(R.string.asset_dialog_delete_title)
         .setMessage(context.getString(R.string.asset_dialog_delete_archived_message, assetName))
         .setNegativeButton(R.string.dialog_cancel, null)

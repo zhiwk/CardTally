@@ -7,6 +7,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import com.example.cardtally.R
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.backupPreviewText
 import com.example.cardtally.util.cloudRestoreText
 import com.google.android.material.button.MaterialButton
@@ -36,14 +37,14 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
         }
         view.findViewById<View>(R.id.cloud_save).setOnClickListener {
             val config = config() ?: return@setOnClickListener
-            dialog = AlertDialog.Builder(requireContext()).setMessage(R.string.cloud_save_consent)
-                .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.cloud_save) { _, _ ->
+            dialog = AppDialogs.confirm(requireContext(), getString(R.string.cloud_title),
+                getString(R.string.cloud_save_consent), getString(R.string.cloud_save), {
                     try {
                         CloudSettings.save(requireContext(), config.copy(password = if (view.findViewById<CheckBox>(R.id.cloud_remember).isChecked) config.password else ""))
                         stopUnsupportedTarget()
                         toast(R.string.cloud_saved)
                     } catch (_: Exception) { toast(R.string.cloud_config_failed) }
-                }.show()
+                }, getString(android.R.string.cancel)).also { it.show() }
         }
         view.findViewById<View>(R.id.cloud_test).setOnClickListener { run("test") }
         view.findViewById<View>(R.id.cloud_list).setOnClickListener { run("list") }
@@ -52,11 +53,11 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
         }
         view.findViewById<View>(R.id.cloud_cancel).setOnClickListener { model.cancel() }
         view.findViewById<View>(R.id.cloud_disconnect).setOnClickListener {
-            dialog = AlertDialog.Builder(requireContext()).setMessage(R.string.cloud_disconnect_hint)
-                .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.cloud_disconnect) { _, _ ->
+            dialog = AppDialogs.confirm(requireContext(), getString(R.string.cloud_title),
+                getString(R.string.cloud_disconnect_hint), getString(R.string.cloud_disconnect), {
                     try { CloudSettings.disconnect(requireContext()); loadConfig(); toast(R.string.cloud_disconnected) }
                     catch (_: Exception) { toast(R.string.cloud_config_failed) }
-                }.show()
+                }, getString(android.R.string.cancel), dangerous = true).also { it.show() }
         }
         qr.bind(view)
         model.state.observe(viewLifecycleOwner) { ui -> render(ui) }
@@ -161,7 +162,7 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
     }
     private fun consentNetwork(action: () -> Unit) {
         if (CloudNetwork.isWifi(requireContext())) action()
-        else dialog = AlertDialog.Builder(requireContext()).setMessage(R.string.cloud_mobile_consent)
+        else dialog = AppDialogs.alertBuilder(requireContext()).setMessage(R.string.cloud_mobile_consent)
             .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok) { _, _ -> action() }.show()
     }
     private fun message(code: String): String = getString(when (code) {
@@ -214,8 +215,11 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
                 buttons.addView(MaterialButton(requireContext()).apply { setText(R.string.cloud_restore); minHeight = (48 * resources.displayMetrics.density).toInt()
                     setOnClickListener { consentNetwork { run("preview", snapshot) } } }, LinearLayout.LayoutParams(0, -2, 1f))
                 buttons.addView(MaterialButton(requireContext()).apply { setText(R.string.cloud_delete)
-                    setOnClickListener { dialog = AlertDialog.Builder(requireContext()).setMessage(R.string.cloud_delete_hint)
-                        .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.cloud_delete) { _, _ -> run("delete", snapshot) }.show() }
+                    setOnClickListener {
+                        dialog = AppDialogs.confirm(requireContext(), getString(R.string.cloud_delete),
+                            getString(R.string.cloud_delete_hint), getString(R.string.cloud_delete),
+                            { run("delete", snapshot) }, getString(android.R.string.cancel), dangerous = true).also { it.show() }
+                    }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(buttons); list.addView(row)
             }
@@ -226,7 +230,7 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
             val result = ui.preview
             list.addView(TextView(requireContext()).apply { text = context.backupPreviewText(result) })
             list.addView(MaterialButton(requireContext()).apply { setText(R.string.cloud_confirm_restore)
-                setOnClickListener { dialog = AlertDialog.Builder(requireContext()).setMessage(context.cloudRestoreText(result))
+                setOnClickListener { dialog = AppDialogs.alertBuilder(requireContext()).setMessage(context.cloudRestoreText(result))
                     .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.cloud_confirm_restore) { _, _ ->
                         config()?.let { model.start(requireContext(), it, "restore", ui.snapshot, approval = result.approval) }
                     }.show() } })
@@ -234,7 +238,7 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
         } else if (ui.message == "balance_conflict" && ui.snapshot != null) {
             list.removeAllViews()
             list.addView(MaterialButton(requireContext()).apply { setText(R.string.settings_backup_use_backup_balance)
-                setOnClickListener { dialog = AlertDialog.Builder(requireContext()).setMessage(R.string.settings_backup_asset_conflict_choice)
+                setOnClickListener { dialog = AppDialogs.alertBuilder(requireContext()).setMessage(R.string.settings_backup_asset_conflict_choice)
                     .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok) { _, _ ->
                         consentNetwork { run("preview", ui.snapshot, true) }
                     }.show() } })

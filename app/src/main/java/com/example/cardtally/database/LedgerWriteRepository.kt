@@ -47,7 +47,10 @@ internal class LedgerWriteRepository(
     )
 
     fun addLedger(name: String, subtitle: String = "", iconName: String = "tabler_book"): Long =
-        writableDatabase().insertOrThrow(columns.ledgersTable, null, ContentValues().apply {
+        addLedger(writableDatabase(), name, subtitle, iconName)
+
+    fun addLedger(db: SQLiteDatabase, name: String, subtitle: String = "", iconName: String = "tabler_book"): Long =
+        db.insertOrThrow(columns.ledgersTable, null, ContentValues().apply {
             put(columns.ledgerName, name)
             put(columns.ledgerSubtitle, subtitle.ifBlank { "${name}账本" })
             put(columns.ledgerSortOrder, getLedgers().size)
@@ -137,8 +140,12 @@ internal class LedgerWriteRepository(
 
     fun updateLedgerDetails(ledgerId: Long, iconName: String?, name: String?): Boolean {
         if (ledgerId != currentLedgerId()) return false
+        return updateLedgerDetails(writableDatabase(), ledgerId, iconName, name)
+    }
+
+    fun updateLedgerDetails(db: SQLiteDatabase, ledgerId: Long, iconName: String?, name: String?): Boolean {
         if (iconName == null && name == null) return true
-        return writableDatabase().update(
+        return db.update(
             columns.ledgersTable,
             ledgerValues(iconName, name),
             "${columns.ledgerId} = ?",
@@ -215,6 +222,12 @@ internal class LedgerWriteRepository(
                 db.delete("asset_ledger_allow", "ledger_id = ?", arrayOf(id.toString()))
                 db.delete("ledger_asset_override", "ledger_id = ?", arrayOf(id.toString()))
             }
+            db.update(
+                "ai_chat_sessions",
+                ContentValues().apply { putNull("ledger_id") },
+                "ledger_id IN (${ledgerIds.joinToString { "?" }})",
+                ledgerIds.map(Long::toString).toTypedArray()
+            )
             db.delete(
                 columns.ledgersTable,
                 "${columns.ledgerId} IN (${ledgerIds.joinToString { "?" }})",
@@ -291,8 +304,14 @@ internal class LedgerWriteRepository(
                     "${columns.sharedSourceLedgerId} = ?",
                     arrayOf(sourceLedgerId.toString())
                 )
-                // Keep AI sessions scoped to the removed source ID. Making them global or moving
-                // them to the target could silently expand their ledger authorization.
+                // Sessions of the removed source become pending attribution without moving
+                // them to the target or expanding their ledger authorization.
+                db.update(
+                    "ai_chat_sessions",
+                    ContentValues().apply { putNull("ledger_id") },
+                    "ledger_id = ?",
+                    arrayOf(sourceLedgerId.toString())
+                )
                 db.delete("ledger_asset_policy", "ledger_id = ?", arrayOf(sourceLedgerId.toString()))
                 db.delete("ledger_asset_allow", "ledger_id = ?", arrayOf(sourceLedgerId.toString()))
                 db.delete("asset_ledger_allow", "ledger_id = ?", arrayOf(sourceLedgerId.toString()))

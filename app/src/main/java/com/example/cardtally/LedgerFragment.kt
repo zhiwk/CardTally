@@ -1,6 +1,5 @@
 package com.example.cardtally
 
-import android.app.AlertDialog
 import android.os.Bundle
 import android.os.Parcelable
 import android.view.LayoutInflater
@@ -25,6 +24,7 @@ import com.example.cardtally.util.LedgerMonthIndex
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecordAssetDisplay
 import com.example.cardtally.util.ScrollTopFabHelper
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.deleteRecordSafely
 import com.example.cardtally.util.isSuccessfulDeletion
 import com.example.cardtally.util.recordDeletionFailureMessage
@@ -160,7 +160,7 @@ class LedgerFragment : Fragment() {
         override fun onOpenDetails(record: Record) = open(RecordDetailFragment.newInstance(record.id))
         override fun onEdit(record: Record) = open(EditRecordFragment.newInstance(record.id))
         override fun onDelete(record: Record) {
-            AlertDialog.Builder(requireContext()).setTitle(R.string.delete_record_title)
+            AppDialogs.alertBuilder(requireContext(), dangerous = true).setTitle(R.string.delete_record_title)
                 .setMessage(R.string.delete_record_message).setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.dialog_confirm) { _, _ ->
                     val result = databaseHelper.deleteRecordSafely(record.id)
@@ -336,7 +336,7 @@ class LedgerFragment : Fragment() {
         val month = picker.findViewById<NumberPicker>(R.id.picker_month).apply {
             minValue = 1; maxValue = 12; value = selected % 12 + 1; wrapSelectorWheel = true
         }
-        AlertDialog.Builder(requireContext()).setView(picker).setNegativeButton(R.string.dialog_cancel, null)
+        AppDialogs.alertBuilder(requireContext()).setView(picker).setNegativeButton(R.string.dialog_cancel, null)
             .setPositiveButton(R.string.dialog_confirm) { _, _ ->
                 pager?.setCurrentItem((year.value - 1) * 12 + month.value - 1, false)
             }.show()

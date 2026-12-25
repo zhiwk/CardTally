@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="52dp"
+    android:background="?attr/selectableItemBackground"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="12dp">
+    <ImageView
+        android:id="@+id/image_asset_history_filter_ledger"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:src="@drawable/tabler_books"
+        android:contentDescription="@null"
+        android:importantForAccessibility="no"
+        android:visibility="gone" />
+    <ImageView
+        android:id="@+id/image_asset_history_filter_unlinked"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:src="@drawable/tabler_unlink"
+        android:contentDescription="@null"
+        android:importantForAccessibility="no"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/text_asset_history_filter_option"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:paddingStart="12dp"
+        android:textColor="?attr/colorOnSurface"
+        android:textSize="16sp" />
+    <ImageView
+        android:id="@+id/image_asset_history_filter_check"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:src="@drawable/ic_check"
+        android:contentDescription="@string/selected"
+        android:importantForAccessibility="no" />
+</LinearLayout>

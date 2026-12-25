@@ -406,6 +406,17 @@ class DatabaseHelper(
         val explicitOverrideDeniedNames: List<String>,
         val hasChanges: Boolean,
         internal val selectedIds: Set<Long>,
+        internal val expectedRevision: String,
+        internal val targetIncludeFuture: Boolean = targetAll,
+        internal val forceExplicitRange: Boolean = false
+    )
+
+    data class NewLedgerAvailabilityPreview internal constructor(
+        val addedNames: List<String>,
+        val removedNames: List<String>,
+        val includeFuture: Boolean,
+        val hasChanges: Boolean,
+        internal val selectedIds: Set<Long>,
         internal val expectedRevision: String
     )
 
@@ -1963,6 +1974,68 @@ class DatabaseHelper(
             assetIds,
             (getAllAssets() + getArchivedAssets()).mapTo(mutableSetOf()) { it.id }
         )
+
+    fun getLedgerIncludesFutureAssets(ledgerId: Long): Boolean =
+        assetAvailabilityRepository.ledgerIncludesFutureAssets(ledgerId)
+
+    fun getNewLedgerDefaultAssetIds(): Set<Long> =
+        assetAvailabilityRepository.newLedgerDefaultAssetIds()
+
+    fun previewLedgerAssetScope(
+        ledgerId: Long,
+        assetIds: Set<Long>,
+        includeFuture: Boolean
+    ): AssetAvailabilityChangePreview =
+        assetAvailabilityRepository.previewLedgerScope(ledgerId, assetIds, includeFuture)
+
+    fun previewNewLedgerAssetScope(
+        assetIds: Set<Long>,
+        includeFuture: Boolean
+    ): NewLedgerAvailabilityPreview =
+        assetAvailabilityRepository.previewNewLedgerScope(assetIds, includeFuture)
+
+    /** Saves ledger identity and availability policy together after revision revalidation. */
+    fun saveLedgerSettings(
+        ledgerId: Long,
+        name: String,
+        iconName: String,
+        preview: AssetAvailabilityChangePreview
+    ): Boolean = AppDiagnostics.operation(DiagnosticEvent.LEDGER_EDIT, { it }) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (preview.ledgerId != ledgerId || preview.assetId != null ||
+                !assetAvailabilityRepository.revisionMatches(db, preview.expectedRevision)
+            ) return@operation false
+            if (!ledgerWriteRepository.updateLedgerDetails(db, ledgerId, iconName, name.trim())) return@operation false
+            if (!assetAvailabilityRepository.applyLedgerSettings(db, preview)) return@operation false
+            db.setTransactionSuccessful()
+            true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Creates the ledger and applies its optional scope in one transaction; creation never copies assets. */
+    fun createLedgerWithSettings(
+        name: String,
+        iconName: String,
+        preview: NewLedgerAvailabilityPreview
+    ): Long? = AppDiagnostics.operation(DiagnosticEvent.LEDGER_ADD, { (it ?: 0L) > 0L }) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (!assetAvailabilityRepository.revisionMatches(db, preview.expectedRevision)) return@operation null
+            val id = ledgerWriteRepository.addLedger(db, name.trim(), iconName = iconName)
+            if (preview.hasChanges) {
+                assetAvailabilityRepository.applyNewLedgerScope(db, id, preview.selectedIds, preview.includeFuture)
+            }
+            db.setTransactionSuccessful()
+            id
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     fun updateAssetLedgerAvailability(assetId: Long, allLedgers: Boolean, ledgerIds: Set<Long>) =
         assetAvailabilityRepository.updateAssetPolicy(

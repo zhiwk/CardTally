@@ -1,151 +1,139 @@
 package com.example.cardtally
 
-import android.os.Bundle
+import android.content.Context
 import android.app.Dialog
+import android.os.Bundle
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
-import android.view.WindowManager
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.AppCompatCheckBox
 import androidx.core.widget.doAfterTextChanged
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
-import com.example.cardtally.adapter.AssetGroupPickerAdapter
 import com.example.cardtally.adapter.IconPickerDialog
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.model.Asset
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.LedgerSession
 import com.example.cardtally.util.TablerIconCatalog
-import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
-/**
- * Creates a ledger (name, icon and which asset group it uses) or edits an
- * existing ledger's name and icon.
- *
- * New ledgers choose directly between starting an independent asset group and
- * joining one of the existing (de-duplicated) groups; editing never touches the
- * asset relationship.
- */
 class LedgerSetupFragment : Fragment() {
     companion object {
         private const val ARG_LEDGER_ID = "ledger_id"
-        private const val STATE_NAME = "state_ledger_name"
-        private const val STATE_ICON = "state_ledger_icon"
-        private const val STATE_MODE = "state_ledger_asset_mode"
-        private const val STATE_GROUP_ROOT = "state_ledger_group_root"
-        private const val MODE_EXISTING = "existing"
-        private const val MODE_INDEPENDENT = "independent"
+        private const val STATE_NAME = "ledger_draft_name"
+        private const val STATE_ICON = "ledger_draft_icon"
+        private const val STATE_ASSETS = "ledger_draft_assets"
+        private const val STATE_FUTURE = "ledger_draft_future"
+
+        fun newCreateInstance() = LedgerSetupFragment()
 
         fun newEditInstance(ledgerId: Long) = LedgerSetupFragment().apply {
             arguments = Bundle().apply { putLong(ARG_LEDGER_ID, ledgerId) }
         }
     }
 
-    private lateinit var databaseHelper: DatabaseHelper
+    private lateinit var database: DatabaseHelper
     private lateinit var nameInput: EditText
+    private lateinit var titleView: TextView
     private lateinit var iconView: ImageView
-    private lateinit var groupSummary: TextView
-    private lateinit var groupName: TextView
-    private lateinit var groupRow: View
-    private lateinit var assetList: View
-    private lateinit var independentRow: View
-    private lateinit var existingRow: View
-    private lateinit var independentRadio: android.widget.RadioButton
-    private lateinit var existingRadio: android.widget.RadioButton
-    private lateinit var saveButton: View
-
+    private lateinit var accountContainer: LinearLayout
+    private lateinit var accountCount: TextView
+    private lateinit var selectAllButton: TextView
+    private lateinit var futureSwitch: com.google.android.material.materialswitch.MaterialSwitch
+    private lateinit var saveButton: com.google.android.material.button.MaterialButton
+    private lateinit var previewPanel: View
+    private lateinit var previewText: TextView
     private var selectedIconName = "tabler_book"
-    private var useExistingGroup = true
-    private var selectedGroupRootId: Long? = null
+    private val selectedAssetIds = linkedSetOf<Long>()
+    private var initialAssetIds = emptySet<Long>()
+    private var includeFuture = true
+    private var initialIncludeFuture = true
+    private var initialName = ""
+    private var initialIcon = "tabler_book"
+    private var previewVisible = false
     private var submitting = false
     private var saved = false
-    private var activePicker: Dialog? = null
+    private var pendingEditPreview: DatabaseHelper.AssetAvailabilityChangePreview? = null
+    private var pendingCreatePreview: DatabaseHelper.NewLedgerAvailabilityPreview? = null
+    private var iconPicker: Dialog? = null
     private var discardDialog: AlertDialog? = null
-    private data class Draft(val name: String, val icon: String, val existing: Boolean, val root: Long?)
-    private var initialDraft = Draft("", "tabler_book", true, null)
 
-    private val editingLedgerId: Long? by lazy {
-        arguments?.getLong(ARG_LEDGER_ID, -1L)?.takeIf { it > 0L }
-    }
+    private val editingLedgerId: Long?
+        get() = arguments?.getLong(ARG_LEDGER_ID, -1L)?.takeIf { it > 0L }
 
-    override fun onCreateView(
-        inflater: LayoutInflater,
-        container: ViewGroup?,
-        savedInstanceState: Bundle?
-    ): View {
-        val view = inflater.inflate(R.layout.fragment_ledger_setup, container, false)
-        databaseHelper = DatabaseHelper(requireContext())
+    private val isCreate: Boolean get() = editingLedgerId == null
 
-        nameInput = view.findViewById(R.id.ledger_setup_name)
-        iconView = view.findViewById(R.id.ledger_setup_icon)
-        groupSummary = view.findViewById(R.id.ledger_setup_group_summary)
-        groupName = view.findViewById(R.id.ledger_setup_group_name)
-        groupRow = view.findViewById(R.id.ledger_setup_group_row)
-        assetList = view.findViewById(R.id.ledger_setup_asset_list)
-        independentRow = view.findViewById(R.id.ledger_setup_independent_row)
-        existingRow = view.findViewById(R.id.ledger_setup_existing_row)
-        independentRadio = view.findViewById(R.id.ledger_setup_independent_assets)
-        existingRadio = view.findViewById(R.id.ledger_setup_share_other_assets)
-        saveButton = view.findViewById(R.id.button_ledger_setup_save)
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
+        val root = inflater.inflate(R.layout.fragment_ledger_setup, container, false)
+        database = DatabaseHelper(requireContext())
+        nameInput = root.findViewById(R.id.ledger_setup_name)
+        titleView = root.findViewById(R.id.ledger_setup_title)
+        iconView = root.findViewById(R.id.ledger_setup_icon)
+        accountContainer = root.findViewById(R.id.ledger_setup_accounts)
+        accountCount = root.findViewById(R.id.ledger_setup_accounts_title)
+        selectAllButton = root.findViewById(R.id.ledger_setup_toggle_all)
+        futureSwitch = root.findViewById(R.id.ledger_setup_future)
+        saveButton = root.findViewById(R.id.button_ledger_setup_save)
+        previewPanel = root.findViewById(R.id.ledger_setup_preview)
+        previewText = root.findViewById(R.id.ledger_setup_preview_text)
 
-        val isEditing = editingLedgerId != null
-        val original = editingLedgerId?.let { id -> databaseHelper.getLedgers().firstOrNull { it.id == id } }
-        initialDraft = Draft(original?.name.orEmpty(), original?.iconName ?: "tabler_book", true, databaseHelper.getMasterLedgerId())
-        submitting = false
-        saved = false
-        // Asset groups are replaced by global assets with independently editable availability.
-        view.findViewById<View>(R.id.ledger_setup_asset_relation_section).visibility = View.GONE
-        view.findViewById<View>(R.id.ledger_setup_create_note).visibility = if (isEditing) View.GONE else View.VISIBLE
-
-        view.findViewById<TextView>(R.id.ledger_setup_title).setText(
-            if (isEditing) R.string.ledger_setup_edit_title else R.string.ledger_setup_title
-        )
-        (saveButton as? com.google.android.material.button.MaterialButton)?.setText(
-            if (isEditing) R.string.ledger_setup_update else R.string.ledger_setup_save
-        )
-
-        view.findViewById<View>(R.id.button_ledger_setup_back).setOnClickListener {
-            requestClose()
+        initializeDraft(state)
+        titleView.text = if (isCreate) getString(R.string.ledger_direct_create_title)
+            else nameInput.text.toString().ifBlank { initialName }
+        root.findViewById<ImageButton>(R.id.button_ledger_setup_back).setOnClickListener { requestClose() }
+        root.findViewById<ImageButton>(R.id.ledger_setup_edit_identity).setOnClickListener {
+            nameInput.requestFocus()
+            (requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                ?.showSoftInput(nameInput, InputMethodManager.SHOW_IMPLICIT)
         }
-        view.findViewById<View>(R.id.ledger_setup_icon_picker).setOnClickListener {
-            hideSoftKeyboard()
-            activePicker?.dismiss()
-            activePicker = IconPickerDialog.show(requireContext(), initialSelectedIcon = selectedIconName) { icon ->
-                selectedIconName = icon ?: "tabler_book"
-                renderIcon()
-            }
+        root.findViewById<View>(R.id.ledger_setup_icon_picker).apply {
+            contentDescription = getString(R.string.ledger_setup_change_icon)
+            setOnClickListener { openIconPicker() }
         }
-        view.findViewById<View>(R.id.ledger_setup_icon_picker).contentDescription =
-            getString(R.string.ledger_setup_icon_picker_accessibility)
-        independentRow.setOnClickListener { selectIndependentGroup() }
-        existingRow.setOnClickListener { selectExistingGroup() }
-        groupRow.setOnClickListener { openGroupPicker() }
-        saveButton.setOnClickListener { saveLedger() }
-
-        independentRadio.isClickable = false
-        existingRadio.isClickable = false
-
-        applyInsets()
-        restoreState(savedInstanceState, isEditing)
-        if (!isEditing) useExistingGroup = false
-        renderIcon()
-        renderGroupState()
         nameInput.doAfterTextChanged {
-            nameInput.error = null
-            updateSaveState()
+            clearPendingPreview()
+            if (!isCreate) titleView.text = it?.toString()?.ifBlank { initialName } ?: initialName
+            updateActions()
         }
-        updateSaveState()
-        focusNameWithoutOpeningKeyboard()
-        return view
+        selectAllButton.setOnClickListener {
+            clearPendingPreview()
+            val activeIds = database.getAllAssets().mapTo(mutableSetOf()) { it.id }
+            if (selectedAssetIds.containsAll(activeIds)) selectedAssetIds.clear()
+            else {
+                selectedAssetIds.clear()
+                selectedAssetIds.addAll(activeIds)
+            }
+            renderAccounts()
+            updateActions()
+        }
+        futureSwitch.setOnCheckedChangeListener { _, checked ->
+            clearPendingPreview()
+            includeFuture = checked
+            updateActions()
+        }
+        root.findViewById<View>(R.id.ledger_setup_preview_cancel).setOnClickListener {
+            previewVisible = false
+            pendingEditPreview = null
+            pendingCreatePreview = null
+            renderPreview()
+            updateActions()
+        }
+        root.findViewById<View>(R.id.ledger_setup_preview_confirm).setOnClickListener { saveSettings(confirmScope = true) }
+        saveButton.setOnClickListener { saveSettings(confirmScope = false) }
+        renderIcon()
+        renderAccounts()
+        renderPreview()
+        updateActions()
+        return root
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -155,110 +143,31 @@ class LedgerSetupFragment : Fragment() {
         })
     }
 
-    private fun requestClose() {
-        if (submitting || discardDialog?.isShowing == true) return
-        val dirty = nameInput.text.toString().trim() != initialDraft.name.trim() || selectedIconName != initialDraft.icon ||
-            (editingLedgerId == null && (useExistingGroup != initialDraft.existing ||
-                (useExistingGroup && selectedGroupRootId != initialDraft.root)))
-        if (saved || !dirty) {
+    private fun initializeDraft(state: Bundle?) {
+        val ledger = editingLedgerId?.let { id -> database.getLedgers().firstOrNull { it.id == id } }
+        if (editingLedgerId != null && ledger == null) {
             parentFragmentManager.popBackStack()
             return
         }
-        discardDialog = MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.ledger_setup_discard_title)
-            .setMessage(R.string.ledger_setup_discard_message)
-            .setNegativeButton(R.string.ledger_setup_continue_editing, null)
-            .setPositiveButton(R.string.ledger_setup_discard) { _, _ -> parentFragmentManager.popBackStack() }
-            .create().also { dialog ->
-                dialog.setOnDismissListener { discardDialog = null }
-                dialog.show()
-            }
-    }
-
-    private fun updateSaveState() {
-        saveButton.isEnabled = !submitting && !saved && nameInput.text.toString().isNotBlank() &&
-            (editingLedgerId != null || !useExistingGroup || groupRow.isEnabled)
-        saveButton.alpha = if (saveButton.isEnabled) 1f else .4f
-    }
-
-    private fun focusNameWithoutOpeningKeyboard() {
-        requireActivity().window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-        nameInput.post {
-            nameInput.requestFocus()
-            val imm = requireContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
-                as? InputMethodManager
-            imm?.hideSoftInputFromWindow(nameInput.windowToken, 0)
+        initialName = ledger?.name.orEmpty()
+        initialIcon = ledger?.iconName ?: "tabler_book"
+        selectedIconName = initialIcon
+        nameInput.setText(initialName)
+        initialAssetIds = if (isCreate) database.getNewLedgerDefaultAssetIds()
+        else database.getLedgerAvailableAssets(requireNotNull(editingLedgerId)).mapTo(mutableSetOf()) { it.id }
+        initialIncludeFuture = if (isCreate) true else database.getLedgerIncludesFutureAssets(requireNotNull(editingLedgerId))
+        if (state != null) {
+            nameInput.setText(state.getString(STATE_NAME, initialName))
+            selectedIconName = state.getString(STATE_ICON, initialIcon) ?: initialIcon
+            selectedAssetIds.clear()
+            selectedAssetIds.addAll(state.getLongArray(STATE_ASSETS)?.toList() ?: initialAssetIds.toList())
+            includeFuture = state.getBoolean(STATE_FUTURE, initialIncludeFuture)
+        } else {
+            selectedAssetIds.clear()
+            selectedAssetIds.addAll(initialAssetIds)
+            includeFuture = initialIncludeFuture
         }
-    }
-
-    private fun applyInsets() {
-        val density = resources.displayMetrics.density
-        ViewCompat.setOnApplyWindowInsetsListener(saveButton) { target, insets ->
-            val bottomInset = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
-            val imeInset = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val extra = ((maxOf(bottomInset, imeInset) - (16 * density)).toInt()).coerceAtLeast(0)
-            val params = target.layoutParams as? ViewGroup.MarginLayoutParams
-            if (params != null && params.bottomMargin != (16 * density).toInt() + extra) {
-                params.bottomMargin = (16 * density).toInt() + extra
-                target.layoutParams = params
-            }
-            insets
-        }
-        ViewCompat.requestApplyInsets(saveButton)
-    }
-
-    private fun hideSoftKeyboard() {
-        val imm = requireContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
-            as? InputMethodManager
-        imm?.hideSoftInputFromWindow(nameInput.windowToken, 0)
-        nameInput.clearFocus()
-    }
-
-    private fun restoreState(savedInstanceState: Bundle?, isEditing: Boolean) {
-        if (savedInstanceState != null) {
-            nameInput.setText(savedInstanceState.getString(STATE_NAME).orEmpty())
-            selectedIconName = savedInstanceState.getString(STATE_ICON) ?: "tabler_book"
-            useExistingGroup = savedInstanceState.getString(STATE_MODE) == MODE_EXISTING
-            selectedGroupRootId = savedInstanceState.getLong(STATE_GROUP_ROOT, -1L).takeIf { it > 0L }
-            if (selectedGroupRootId == null && useExistingGroup) {
-                selectedGroupRootId = databaseHelper.getMasterLedgerId()
-            }
-            return
-        }
-        if (isEditing) {
-            val ledger = databaseHelper.getLedgers().firstOrNull { it.id == editingLedgerId }
-            nameInput.setText(ledger?.name.orEmpty())
-            selectedIconName = ledger?.iconName ?: "tabler_book"
-            return
-        }
-        useExistingGroup = true
-        selectedGroupRootId = databaseHelper.getMasterLedgerId()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString(STATE_NAME, nameInput.text.toString())
-        outState.putString(STATE_ICON, selectedIconName)
-        outState.putString(STATE_MODE, if (useExistingGroup) MODE_EXISTING else MODE_INDEPENDENT)
-        outState.putLong(STATE_GROUP_ROOT, selectedGroupRootId ?: -1L)
-        super.onSaveInstanceState(outState)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::groupSummary.isInitialized) renderGroupState()
-    }
-
-    private fun selectIndependentGroup() {
-        useExistingGroup = false
-        renderGroupState()
-    }
-
-    private fun selectExistingGroup() {
-        if (selectedGroupRootId == null) {
-            selectedGroupRootId = databaseHelper.getMasterLedgerId()
-        }
-        useExistingGroup = true
-        renderGroupState()
+        futureSwitch.isChecked = includeFuture
     }
 
     private fun renderIcon() {
@@ -267,127 +176,209 @@ class LedgerSetupFragment : Fragment() {
         )
     }
 
-    private fun renderGroupState() {
-        if (editingLedgerId != null) return
-        independentRadio.isChecked = !useExistingGroup
-        existingRadio.isChecked = useExistingGroup
-        ViewCompat.setStateDescription(independentRow, getString(if (useExistingGroup) R.string.ledger_ui_unchecked else R.string.ledger_ui_checked))
-        ViewCompat.setStateDescription(existingRow, getString(if (useExistingGroup) R.string.ledger_ui_checked else R.string.ledger_ui_unchecked))
-        assetList.visibility = if (useExistingGroup) View.VISIBLE else View.GONE
-
-        val groups = databaseHelper.getAssetGroups()
-        // Keep the last existing-group choice even while the independent option hides it.
-        val selected = groups.firstOrNull { it.rootLedgerId == selectedGroupRootId }
-            ?: groups.firstOrNull { it.isMaster }
-            ?: groups.firstOrNull()
-        selectedGroupRootId = selected?.rootLedgerId
-
-        if (selected == null) {
-            groupName.text = getString(R.string.ledger_asset_group_empty)
-            groupSummary.text = ""
-            groupRow.isEnabled = false
-        } else {
-            groupName.text = displayNameFor(selected)
-            val members = selected.memberLedgerNames
-            groupSummary.text = if (members.size > 2) getString(R.string.ledger_setup_group_compact,
-                members.take(2).joinToString("、"), members.size, selected.assetCount)
-            else getString(R.string.ledger_setup_group_summary, members.joinToString("、"), selected.assetCount)
-            groupRow.isEnabled = true
-        }
-        groupRow.contentDescription = getString(
-            R.string.ledger_asset_group_row_accessibility,
-            groupName.text,
-            selected?.let { getString(R.string.ledger_asset_group_members_assets, it.memberLedgerNames.joinToString("、"), it.assetCount) }.orEmpty()
-        )
-        updateSaveState()
+    private fun renderAccounts() {
+        val assets = database.getAllAssets()
+        selectedAssetIds.retainAll(assets.mapTo(mutableSetOf()) { it.id })
+        accountContainer.removeAllViews()
+        accountCount.text = getString(R.string.ledger_direct_accounts_count, selectedAssetIds.size, assets.size)
+        val allSelected = assets.isNotEmpty() && assets.all { it.id in selectedAssetIds }
+        selectAllButton.setText(if (allSelected) R.string.ledger_direct_clear_all else R.string.ledger_direct_select_all)
+        assets.forEach { asset -> accountContainer.addView(accountRow(asset)) }
     }
 
-    private fun displayNameFor(group: DatabaseHelper.AssetGroupDescriptor): String {
-        if (group.isMaster) return getString(R.string.ledger_asset_master_group)
-        return getString(R.string.ledger_asset_group_label, group.rootLedgerName)
+    private fun accountRow(asset: Asset): View {
+        val context = requireContext()
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            isClickable = true
+            isFocusable = true
+        }
+        val icon = ImageView(context).apply {
+            val iconId = TablerIconCatalog.resourceId(asset.categoryIconName).takeIf { it != 0 } ?: R.drawable.ic_book
+            setImageResource(iconId)
+            imageTintList = androidx.core.content.ContextCompat.getColorStateList(context, R.color.onSurfaceVariant_light)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(com.example.cardtally.util.ThemeColorHelper.resolveThemeAwareResource(context, R.color.surface_container_high))
+                cornerRadius = dp(12).toFloat()
+            }
+        }
+        row.addView(icon)
+        row.addView(TextView(context).apply {
+            text = asset.name
+            textSize = 15f
+            setTextColor(com.example.cardtally.util.ThemeColorHelper.resolveThemeAwareResource(context, R.color.onSurface_light))
+            setPadding(dp(12), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val check = AppCompatCheckBox(context).apply {
+            isChecked = asset.id in selectedAssetIds
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        row.addView(check, LinearLayout.LayoutParams(dp(48), dp(48)))
+        row.setOnClickListener {
+            clearPendingPreview()
+            if (!selectedAssetIds.add(asset.id)) selectedAssetIds.remove(asset.id)
+            check.isChecked = asset.id in selectedAssetIds
+            renderAccounts()
+            updateActions()
+        }
+        row.contentDescription = "${asset.name}, ${getString(if (asset.id in selectedAssetIds) {
+            R.string.ledger_direct_checked
+        } else R.string.ledger_direct_unchecked)}"
+        return row
     }
 
-    private fun openGroupPicker() {
-        hideSoftKeyboard()
-        val groups = databaseHelper.getAssetGroups()
-        if (groups.isEmpty()) {
-            Toast.makeText(requireContext(), R.string.ledger_asset_group_empty, Toast.LENGTH_SHORT).show()
-            return
-        }
-        val dialog = BottomSheetDialog(requireContext())
-        activePicker?.dismiss()
-        activePicker = dialog
-        dialog.setOnDismissListener { if (activePicker === dialog) activePicker = null }
-        val sheet = layoutInflater.inflate(R.layout.bottom_sheet_asset_group_picker, null)
-        val recycler = sheet.findViewById<RecyclerView>(R.id.recycler_asset_groups)
-        val empty = sheet.findViewById<TextView>(R.id.text_asset_group_empty)
-        empty.visibility = View.GONE
-        recycler.layoutManager = LinearLayoutManager(requireContext())
-        recycler.adapter = AssetGroupPickerAdapter(
-            groups = groups,
-            selectedRootId = selectedGroupRootId,
-            primaryLabel = { group -> displayNameFor(group) },
-            secondaryLabel = { group ->
-                getString(
-                    R.string.ledger_asset_group_members_assets,
-                    group.memberLedgerNames.joinToString("、"),
-                    group.assetCount
-                )
-            },
-            onSelected = { group ->
-                selectedGroupRootId = group.rootLedgerId
-                useExistingGroup = true
-                renderGroupState()
-                dialog.dismiss()
+    private fun updateActions() {
+        if (!::saveButton.isInitialized || saved) return
+        val identityChanged = nameInput.text.toString().trim() != initialName.trim() || selectedIconName != initialIcon
+        val scopeChanged = selectedAssetIds != initialAssetIds || includeFuture != initialIncludeFuture
+        val dirty = identityChanged || scopeChanged
+        saveButton.visibility = if (dirty && !previewVisible) View.VISIBLE else View.GONE
+        saveButton.isEnabled = !submitting && nameInput.text.toString().isNotBlank()
+        saveButton.text = getString(
+            when {
+                scopeChanged -> R.string.ledger_direct_view_changes
+                isCreate -> R.string.ledger_direct_save_create
+                else -> R.string.ledger_direct_save_edit
             }
         )
-        sheet.findViewById<View>(R.id.btn_close_asset_group_picker).setOnClickListener { dialog.dismiss() }
-        dialog.setContentView(sheet)
-        dialog.show()
+        futureSwitch.isChecked = includeFuture
     }
 
-    private fun saveLedger() {
+    private fun saveSettings(confirmScope: Boolean) {
         if (submitting || saved) return
         val name = nameInput.text.toString().trim()
-        if (name.isEmpty()) {
-            nameInput.error = getString(R.string.ledger_setup_name_required)
+        if (name.isBlank()) {
+            nameInput.error = getString(R.string.ledger_direct_name_required)
             nameInput.requestFocus()
             return
         }
-        if (editingLedgerId == null && useExistingGroup && databaseHelper.getAssetGroups().none { it.rootLedgerId == selectedGroupRootId }) {
-            renderGroupState()
-            Toast.makeText(requireContext(), R.string.ledger_setup_group_changed, Toast.LENGTH_SHORT).show()
+        val editPreview = if (isCreate) null else if (confirmScope) pendingEditPreview else database.previewLedgerAssetScope(
+            requireNotNull(editingLedgerId), selectedAssetIds, includeFuture
+        )
+        val createPreview = if (!isCreate) null else if (confirmScope) pendingCreatePreview
+            else database.previewNewLedgerAssetScope(selectedAssetIds, includeFuture)
+        if (confirmScope && editPreview == null && createPreview == null) return
+        val hasScopeChanges = editPreview?.hasChanges ?: createPreview?.hasChanges ?: false
+        if (hasScopeChanges && !confirmScope) {
+            pendingEditPreview = editPreview
+            pendingCreatePreview = createPreview
+            previewVisible = true
+            previewText.text = buildPreviewText(
+                editPreview?.addedNames ?: createPreview?.addedNames.orEmpty(),
+                editPreview?.removedNames ?: createPreview?.removedNames.orEmpty()
+            )
+            renderPreview()
+            updateActions()
             return
         }
         submitting = true
-        updateSaveState()
-        try {
-            val editingId = editingLedgerId
-            if (editingId != null) {
-                if (!databaseHelper.updateLedgerDetails(editingId, selectedIconName, name)) {
-                    Toast.makeText(requireContext(), R.string.ledger_setup_save_failed, Toast.LENGTH_SHORT).show()
-                    return
-                }
-                Toast.makeText(requireContext(), R.string.ledger_setup_updated, Toast.LENGTH_SHORT).show()
-            } else {
-                val ledgerId = databaseHelper.addLedger(name, iconName = selectedIconName)
-                LedgerSession.setCurrentId(requireContext(), ledgerId)
-                Toast.makeText(requireContext(), R.string.ledger_setup_saved, Toast.LENGTH_SHORT).show()
-            }
+        updateActions()
+        val success = if (isCreate) {
+            val id = database.createLedgerWithSettings(name, selectedIconName, requireNotNull(createPreview))
+            if (id != null) LedgerSession.setCurrentId(requireContext(), id)
+            id != null
+        } else {
+            database.saveLedgerSettings(requireNotNull(editingLedgerId), name, selectedIconName, requireNotNull(editPreview))
+        }
+        submitting = false
+        if (success) {
             saved = true
-            hideSoftKeyboard()
+            pendingEditPreview = null
+            pendingCreatePreview = null
+            hideKeyboard()
             parentFragmentManager.popBackStack()
-        } finally {
-            submitting = false
-            updateSaveState()
+        } else {
+            pendingEditPreview = null
+            pendingCreatePreview = null
+            previewVisible = false
+            renderPreview()
+            updateActions()
+            Toast.makeText(requireContext(), R.string.ledger_direct_scope_save_failed, Toast.LENGTH_LONG).show()
         }
     }
 
+    private fun buildPreviewText(added: List<String>, removed: List<String>): String = buildList {
+        if (added.isNotEmpty()) add(getString(R.string.ledger_direct_preview_added, added.joinToString("、")))
+        if (removed.isNotEmpty()) add(getString(R.string.ledger_direct_preview_removed, removed.joinToString("、")))
+        add(getString(if (includeFuture) R.string.ledger_direct_preview_future_on else R.string.ledger_direct_preview_future_off))
+        add(getString(R.string.ledger_direct_scope_note))
+    }.joinToString("\n")
+
+    private fun renderPreview() {
+        previewPanel.visibility = if (previewVisible) View.VISIBLE else View.GONE
+    }
+
+    private fun clearPendingPreview() {
+        if (!previewVisible) return
+        previewVisible = false
+        pendingEditPreview = null
+        pendingCreatePreview = null
+        renderPreview()
+    }
+
+    private fun openIconPicker() {
+        hideKeyboard()
+        iconPicker?.dismiss()
+        val picker = IconPickerDialog.show(requireContext(), initialSelectedIcon = selectedIconName) { icon ->
+            clearPendingPreview()
+            selectedIconName = icon ?: "tabler_book"
+            renderIcon()
+            updateActions()
+        }
+        iconPicker = picker
+        picker.setOnDismissListener { if (iconPicker === picker) iconPicker = null }
+    }
+
+    private fun requestClose() {
+        if (submitting || discardDialog?.isShowing == true) return
+        if (saved || !isDirty()) {
+            parentFragmentManager.popBackStack()
+            return
+        }
+        val dialog = AppDialogs.confirm(
+            context = requireContext(),
+            title = getString(R.string.ledger_setup_discard_title),
+            message = getString(R.string.ledger_setup_discard_message),
+            confirmLabel = getString(R.string.ledger_setup_discard),
+            cancelLabel = getString(R.string.ledger_setup_continue_editing),
+            onConfirm = { parentFragmentManager.popBackStack() }
+        )
+        discardDialog = dialog
+        dialog.setOnDismissListener { if (discardDialog === dialog) discardDialog = null }
+        dialog.show()
+    }
+
+    private fun isDirty(): Boolean =
+        nameInput.text.toString().trim() != initialName.trim() || selectedIconName != initialIcon ||
+            selectedAssetIds != initialAssetIds || includeFuture != initialIncludeFuture
+
+    private fun hideKeyboard() {
+        (requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(nameInput.windowToken, 0)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_NAME, nameInput.text?.toString().orEmpty())
+        outState.putString(STATE_ICON, selectedIconName)
+        outState.putLongArray(STATE_ASSETS, selectedAssetIds.toLongArray())
+        outState.putBoolean(STATE_FUTURE, includeFuture)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onDestroyView() {
-        activePicker?.dismiss()
-        activePicker = null
+        iconPicker?.dismiss()
+        iconPicker = null
         discardDialog?.dismiss()
         discardDialog = null
         super.onDestroyView()
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

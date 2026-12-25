@@ -70,6 +70,7 @@ import com.example.cardtally.util.DateSelectionSheet
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.example.cardtally.util.AppDialogs
 import java.util.Calendar
 import java.util.Locale
 import java.io.File
@@ -1131,7 +1132,7 @@ open class AddRecordFragment : Fragment() {
             }
         }
 
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.category_add_title)
             .setView(dialogView)
             .setNegativeButton(R.string.dialog_cancel, null)

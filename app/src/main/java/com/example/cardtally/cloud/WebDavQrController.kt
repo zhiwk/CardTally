@@ -18,6 +18,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import com.example.cardtally.R
+import com.example.cardtally.util.AppDialogs
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.journeyapps.barcodescanner.ScanOptions
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -31,6 +33,7 @@ internal class WebDavQrController(
 ) {
     private var root: View? = null
     private var dialog: AlertDialog? = null
+    private var choiceDialog: BottomSheetDialog? = null
     private var executor: ExecutorService? = null
     private var task: Future<*>? = null
     private val main = Handler(Looper.getMainLooper())
@@ -70,15 +73,16 @@ internal class WebDavQrController(
         executor?.execute { WebDavQrImages.clearExpiredShares(app) }
         view.findViewById<View>(R.id.cloud_qr_share).setOnClickListener { consent() }
         view.findViewById<View>(R.id.cloud_qr_import).setOnClickListener {
-            if (canAct()) show(AlertDialog.Builder(fragment.requireContext())
-                .setTitle(R.string.cloud_qr_import)
-                .setItems(arrayOf(fragment.getString(R.string.cloud_qr_scan_camera),
-                    fragment.getString(R.string.cloud_qr_scan_image))) { _, which ->
-                    if (!canAct()) return@setItems
+            if (canAct()) choiceDialog = AppDialogs.singleChoice(fragment.requireContext(),
+                fragment.getString(R.string.cloud_qr_import), listOf(
+                    fragment.getString(R.string.cloud_qr_scan_camera),
+                    fragment.getString(R.string.cloud_qr_scan_image)
+                )) { which ->
+                    if (!canAct()) return@singleChoice
                     if (which == 0) requestCamera()
                     else try { picture.launch(arrayOf("image/*")) }
                     catch (_: Exception) { toast(R.string.cloud_qr_image_failed) }
-                }.setNegativeButton(android.R.string.cancel, null).create())
+                }.also { it.show() }
         }
         updateButtons()
     }
@@ -115,7 +119,7 @@ internal class WebDavQrController(
         include.setOnCheckedChangeListener { _, checked ->
             content.findViewById<View>(R.id.cloud_qr_full_warning).visibility = if (checked) View.VISIBLE else View.GONE
         }
-        val prompt = AlertDialog.Builder(fragment.requireContext()).setTitle(R.string.cloud_qr_share)
+        val prompt = AppDialogs.alertBuilder(fragment.requireContext()).setTitle(R.string.cloud_qr_share)
             .setView(content).setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.cloud_qr_generate, null).create()
         show(prompt)
@@ -123,7 +127,7 @@ internal class WebDavQrController(
             if (!canAct()) return@setOnClickListener
             val connection = readForm(include.isChecked)
             // Inline errors belong to the cloud form, not a second credential editor.
-            if (connection == null) { prompt.dismiss(); return@setOnClickListener }
+            if (connection == null) return@setOnClickListener
             val payload = try { WebDavQrCodec.encode(connection) }
             catch (_: Exception) { toast(R.string.cloud_qr_generate_failed); return@setOnClickListener }
             prompt.dismiss()
@@ -136,7 +140,7 @@ internal class WebDavQrController(
         val content = fragment.layoutInflater.inflate(R.layout.dialog_webdav_qr_code, null)
         val image = content.findViewById<ImageView>(R.id.cloud_qr_image)
         image.setImageBitmap(code.bitmap)
-        val display = AlertDialog.Builder(fragment.requireContext()).setTitle(R.string.cloud_qr_share)
+        val display = AppDialogs.alertBuilder(fragment.requireContext()).setTitle(R.string.cloud_qr_share)
             .setView(content).setNegativeButton(R.string.cloud_qr_close, null)
             .setPositiveButton(R.string.cloud_qr_share_image, null).create()
         show(display) { current ->
@@ -168,7 +172,7 @@ internal class WebDavQrController(
         val message = fragment.getString(R.string.cloud_qr_import_summary, connection.endpoint,
             connection.user, connection.prefix, fragment.getString(if (connection.backupPassword == null)
                 R.string.cloud_qr_password_missing else R.string.cloud_qr_password_included))
-        show(AlertDialog.Builder(fragment.requireContext()).setTitle(R.string.cloud_qr_import_preview)
+        show(AppDialogs.alertBuilder(fragment.requireContext()).setTitle(R.string.cloud_qr_import_preview)
             .setMessage(message).setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.cloud_qr_fill_form) { _, _ ->
                 if (canAct()) fillForm(connection)
@@ -177,14 +181,27 @@ internal class WebDavQrController(
 
     private fun show(next: AlertDialog, onDismiss: (current: Boolean) -> Unit = {}) {
         dialog?.dismiss()
+        choiceDialog?.dismiss()
+        choiceDialog = null
         dialog = next
-        // These windows must not leak their QR/connection preview into screenshots or recents.
-        next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        next.setOnDismissListener {
-            val current = dialog === next
+        var dismissalHandled = false
+        fun handleDismiss(current: Boolean) {
+            if (dismissalHandled) return
+            dismissalHandled = true
             if (current) dialog = null
             onDismiss(current)
         }
+        next.setOnDismissListener {
+            handleDismiss(dialog === next)
+        }
+        // Never show QR content unless its window can be secured first.
+        val window = next.window
+        if (window == null) {
+            next.dismiss()
+            handleDismiss(dialog === next)
+            return
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         next.show()
     }
 
@@ -236,6 +253,8 @@ internal class WebDavQrController(
         cancelTask()
         dialog?.dismiss()
         dialog = null
+        choiceDialog?.dismiss()
+        choiceDialog = null
         executor?.shutdownNow()
         executor = null
     }

@@ -1,12 +1,13 @@
 package com.example.cardtally
 
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.widget.TooltipCompat
 import androidx.fragment.app.Fragment
@@ -25,11 +26,16 @@ import com.example.cardtally.util.deleteRecordSafely
 import com.example.cardtally.util.isSuccessfulDeletion
 import com.example.cardtally.util.recordDeletionFailureMessage
 import com.example.cardtally.util.RecordAssetDisplay
+import com.example.cardtally.util.AssetTypeIconCatalog
+import com.example.cardtally.util.BankIconCatalog
+import com.example.cardtally.util.AppDialogs
 import com.google.android.material.bottomnavigation.BottomNavigationView
 
 class AssetRecordsFragment : Fragment() {
     private lateinit var textTitle: TextView
     private lateinit var textAssetInfo: TextView
+    private lateinit var textAssetType: TextView
+    private lateinit var imageAssetDetailIcon: ImageView
     private lateinit var textAssetBalance: TextView
     private lateinit var textAssetTotalInclusion: TextView
     private lateinit var textAssetAvailability: TextView
@@ -108,6 +114,8 @@ class AssetRecordsFragment : Fragment() {
 
         textTitle = view.findViewById(R.id.text_title)
         textAssetInfo = view.findViewById(R.id.text_asset_info)
+        textAssetType = view.findViewById(R.id.text_asset_type)
+        imageAssetDetailIcon = view.findViewById(R.id.image_asset_detail_icon)
         textAssetBalance = view.findViewById(R.id.text_asset_balance)
         textAssetTotalInclusion = view.findViewById(R.id.text_asset_total_inclusion)
         textAssetAvailability = view.findViewById(R.id.text_asset_availability)
@@ -144,6 +152,13 @@ class AssetRecordsFragment : Fragment() {
             renderAssetSummary()
         }
         textHistoryLedgerFilter.setOnClickListener { showHistoryLedgerFilter() }
+        textAssetAvailability.setOnClickListener {
+            val asset = (databaseHelper.getAllAssets() + databaseHelper.getArchivedAssets())
+                .firstOrNull { it.id == assetId } ?: return@setOnClickListener
+            AssetAvailabilityDialog.showReadOnlyAssetScope(requireContext(), databaseHelper, asset)
+        }
+        textAssetAvailability.isClickable = true
+        textAssetAvailability.isFocusable = true
         buttonScanUnboundHistory.setOnClickListener { loadNextUnboundHistoryPage() }
         view.findViewById<View>(R.id.btn_unarchive_asset).apply {
             TooltipCompat.setTooltipText(this, contentDescription)
@@ -217,17 +232,33 @@ class AssetRecordsFragment : Fragment() {
                 ledgers.indexOfFirst { it.id == selectedHistoryLedgerId }.takeIf { it >= 0 }?.plus(1) ?: 0
             else -> 0
         }
-        AlertDialog.Builder(requireContext())
-            .setTitle(R.string.asset_history_filter_title)
-            .setSingleChoiceItems(labels.toTypedArray(), selectedIndex) { dialog, index ->
+        val content = layoutInflater.inflate(R.layout.sheet_asset_history_filter, null, false)
+        content.findViewById<TextView>(R.id.text_asset_history_filter_heading)
+            .setText(R.string.asset_history_filter_title)
+        val options = content.findViewById<android.widget.LinearLayout>(R.id.container_asset_history_filter_options)
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(requireContext())
+        labels.forEachIndexed { index, label ->
+            val row = layoutInflater.inflate(R.layout.item_asset_history_filter_option, options, false)
+            row.findViewById<TextView>(R.id.text_asset_history_filter_option).text = label
+            row.findViewById<View>(R.id.image_asset_history_filter_check).visibility =
+                if (index == selectedIndex) View.VISIBLE else View.INVISIBLE
+            if (index == labels.lastIndex) {
+                row.findViewById<View>(R.id.image_asset_history_filter_unlinked).visibility = View.VISIBLE
+                row.findViewById<View>(R.id.image_asset_history_filter_ledger).visibility = View.GONE
+            } else if (index > 0) {
+                row.findViewById<View>(R.id.image_asset_history_filter_ledger).visibility = View.VISIBLE
+            }
+            row.setOnClickListener {
                 selectedHistoryLedgerId = ledgers.getOrNull(index - 1)?.id
                 showUnboundHistoryOnly = index == labels.lastIndex
                 updateHistoryLedgerFilterLabel()
                 dialog.dismiss()
                 loadRecords(restoreState = false)
             }
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .show()
+            options.addView(row)
+        }
+        dialog.setContentView(content)
+        dialog.show()
     }
 
     private fun updateHistoryLedgerFilterLabel() {
@@ -237,6 +268,20 @@ class AssetRecordsFragment : Fragment() {
             else -> historyLedgerNames[selectedHistoryLedgerId] ?: getString(R.string.asset_history_filter_unknown)
         }
         textHistoryLedgerFilter.text = label
+        val unlinkedIcon = if (showUnboundHistoryOnly) {
+            val tintValue = android.util.TypedValue()
+            requireContext().theme.resolveAttribute(com.google.android.material.R.attr.colorOnSurfaceVariant, tintValue, true)
+            androidx.core.content.ContextCompat.getDrawable(requireContext(), R.drawable.tabler_unlink)?.mutate()
+                ?.also {
+                    androidx.core.graphics.drawable.DrawableCompat.setTint(
+                        it, tintValue.data
+                    )
+                }
+        } else null
+        textHistoryLedgerFilter.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            unlinkedIcon, null, null, null
+        )
+        textHistoryLedgerFilter.compoundDrawablePadding = if (unlinkedIcon != null) 6 else 0
         textHistoryLedgerFilter.contentDescription =
             "${getString(R.string.asset_history_filter_title)}: $label"
     }
@@ -293,7 +338,19 @@ class AssetRecordsFragment : Fragment() {
             else -> getString(R.string.ledger_chart_other)
         }
         val typeText = assetCategoryLabel.ifBlank { fallbackTypeText }
-        textAssetInfo.text = String.format("%s · %s", typeText, assetName)
+        textAssetInfo.text = assetName
+        textAssetType.text = typeText
+        val iconRes = asset?.let { item ->
+            BankIconCatalog.forCard(item.categoryLabel, item.categoryIconName, item.type)?.iconRes
+                ?: AssetTypeIconCatalog.resourceForLabel(item.categoryLabel)
+        } ?: when (assetType) {
+            0 -> R.drawable.tabler_cash
+            1 -> R.drawable.tabler_building_bank
+            2 -> R.drawable.tabler_brand_alipay
+            3 -> R.drawable.tabler_brand_wechat
+            else -> R.drawable.tabler_wallet
+        }
+        AssetTypeIconCatalog.bindIcon(imageAssetDetailIcon, iconRes, 28, requireContext().getColor(R.color.primary))
     }
 
     private fun showAssetMoreMenu(anchor: View) {
@@ -344,7 +401,7 @@ class AssetRecordsFragment : Fragment() {
 
     private fun showArchiveAssetDialog() {
         if (assetId == 0L) return
-        AlertDialog.Builder(requireContext())
+        AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.asset_dialog_archive_title)
             .setMessage(getString(R.string.asset_dialog_archive_message, assetName))
             .setNegativeButton(R.string.dialog_cancel, null)

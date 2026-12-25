@@ -96,4 +96,16 @@
         <item name="android:textColorPrimary">@color/onSurface_light</item>
     </style>
 
+    <style name="ShapeAppearanceOverlay.CardTally.AlertDialog" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">20dp</item>
+    </style>
+
+    <style name="ThemeOverlay.CardTally.AlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="shapeAppearance">@style/ShapeAppearanceOverlay.CardTally.AlertDialog</item>
+    </style>
+    <style name="ThemeOverlay.CardTally.AlertDialog.Danger" parent="ThemeOverlay.CardTally.AlertDialog">
+        <item name="colorPrimary">@color/error_primary</item>
+    </style>
+
 </resources>

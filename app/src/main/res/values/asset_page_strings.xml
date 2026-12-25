@@ -6,10 +6,17 @@
     <string name="archived_assets_note">归档资产不计入资产总额。左右滑动可恢复或尝试永久删除。</string>
     <string name="asset_page_hide_amounts">隐藏资产余额</string>
     <string name="asset_page_show_amounts">显示资产余额</string>
-    <string name="asset_page_included_in_total">计入资产总额</string>
-    <string name="asset_page_excluded_from_total">不计入资产总额</string>
-    <string name="asset_page_all_ledgers">适用于全部账本</string>
-    <string name="asset_page_selected_ledgers">适用账本：%1$s</string>
+    <string name="asset_page_included_in_total">计入总额</string>
+    <string name="asset_page_excluded_from_total">不计入总额</string>
+    <string name="asset_page_all_ledgers">全部账本</string>
+    <string name="asset_page_selected_ledgers">指定 %1$d 个账本</string>
+    <string name="asset_page_selected_ledgers_count">指定 %1$d 个账本</string>
+    <string name="asset_scope_readonly_title">适用账本</string>
+    <string name="asset_scope_readonly_subtitle">%1$s · %2$d 个可用账本</string>
+    <string name="asset_scope_readonly_empty">当前没有可用账本</string>
+    <string name="asset_scope_readonly_edit_hint">如需调整，请前往编辑资产</string>
+    <string name="asset_scope_readonly_archived_hint">归档资产仅供查看</string>
+    <string name="asset_history_unbound_explainer">仅显示没有有效账本关联的历史流水。</string>
     <string name="asset_page_section_summary">%1$d 项 · 共计 %2$s</string>
     <string name="asset_page_expand_section">展开资产分组</string>
     <string name="asset_page_collapse_section">折叠资产分组</string>
@@ -31,9 +38,9 @@
     <string name="asset_delete_confirm_with_impact">永久删除资产？此操作不可撤销。</string>
     <string name="asset_delete_confirm">永久删除</string>
     <string name="asset_delete_forbidden">该资产当前不能永久删除，相关引用已保留。</string>
-    <string name="asset_history_filter_all">全部账本</string>
+    <string name="asset_history_filter_all">全部账本⌄</string>
     <string name="asset_history_filter_title">按账本筛选流水</string>
     <string name="asset_history_filter_empty">没有匹配此账本的资产流水</string>
-    <string name="asset_history_filter_unknown">已解绑/未知账本</string>
+    <string name="asset_history_filter_unknown">未关联</string>
     <string name="asset_history_scan_next">继续查找更早的已解绑流水</string>
 </resources>

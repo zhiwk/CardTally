@@ -22,6 +22,7 @@ import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.update.AppUpdateViewModel
 import com.example.cardtally.update.GitHubRelease
+import com.example.cardtally.util.AppDialogs
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
 import java.util.concurrent.Executors
@@ -89,14 +90,14 @@ class AboutFragment : Fragment(R.layout.fragment_about) {
                 when (state) {
                     is AppUpdateViewModel.State.Available -> {
                         confirmation?.dismiss()
-                        confirmation = AlertDialog.Builder(requireContext()).setTitle(R.string.about_download)
+                        confirmation = AppDialogs.alertBuilder(requireContext()).setTitle(R.string.about_download)
                             .setMessage(getString(R.string.about_confirm_download, state.release.version.toString(), state.release.size / 1024 / 1024.0))
                             .setNegativeButton(android.R.string.cancel, null)
                             .setPositiveButton(R.string.about_download) { _, _ -> updates.download(requireContext(), state.release) }.show()
                     }
                     is AppUpdateViewModel.State.Ready -> {
                         if (Build.VERSION.SDK_INT >= 26 && !requireContext().packageManager.canRequestPackageInstalls()) {
-                            confirmation = AlertDialog.Builder(requireContext()).setMessage(R.string.about_permission_hint)
+                            confirmation = AppDialogs.alertBuilder(requireContext()).setMessage(R.string.about_permission_hint)
                                 .setNegativeButton(android.R.string.cancel, null)
                                 .setPositiveButton(R.string.about_open_settings) { _, _ ->
                                     try { permissionLauncher.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${requireContext().packageName}"))) }
@@ -141,7 +142,7 @@ class AboutFragment : Fragment(R.layout.fragment_about) {
         }
         root.findViewById<View>(R.id.diagnostics_clear).setOnClickListener {
             confirmation?.dismiss()
-            confirmation = AlertDialog.Builder(requireContext())
+            confirmation = AppDialogs.alertBuilder(requireContext())
                 .setTitle(R.string.diagnostics_clear)
                 .setMessage(R.string.diagnostics_clear_confirm)
                 .setNegativeButton(android.R.string.cancel, null)

@@ -1,6 +1,5 @@
 package com.example.cardtally
 
-import android.app.AlertDialog
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -29,6 +28,7 @@ import com.example.cardtally.state.LedgerViewState
 import com.example.cardtally.state.PeriodPreset
 import com.example.cardtally.state.StatisticsType
 import com.example.cardtally.util.IncomeExpenseColorScheme
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.LedgerAggregationHelper
 import com.example.cardtally.util.LedgerDateRange
 import com.example.cardtally.util.LedgerDisplayHelper
@@ -1318,7 +1318,7 @@ class StatisticsFragment : Fragment() {
     }
 
     private fun showDeleteDialog(record: Record) {
-        AlertDialog.Builder(requireContext())
+        AppDialogs.alertBuilder(requireContext(), dangerous = true)
             .setTitle(R.string.delete_record_title)
             .setMessage(R.string.delete_record_message)
             .setPositiveButton(R.string.dialog_confirm) { _, _ ->

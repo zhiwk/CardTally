@@ -1,6 +1,5 @@
 package com.example.cardtally
 
-import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.content.Context
 import android.os.Bundle
@@ -27,6 +26,7 @@ import com.example.cardtally.model.DateGroup
 import com.example.cardtally.model.Record
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecordAssetDisplay
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.deleteRecordSafely
 import com.example.cardtally.util.isSuccessfulDeletion
 import com.example.cardtally.util.recordDeletionFailureMessage
@@ -462,7 +462,7 @@ class SearchFragment : Fragment() {
     }
 
     private fun showDeleteDialog(record: Record) {
-        AlertDialog.Builder(requireContext())
+        AppDialogs.alertBuilder(requireContext(), dangerous = true)
             .setTitle("删除记录")
             .setMessage("确定要删除这条记录吗？")
             .setPositiveButton("确定") { _, _ ->

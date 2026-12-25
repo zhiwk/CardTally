@@ -1,9 +1,10 @@
 package com.example.cardtally
 
 import android.content.Context
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
 import android.widget.Toast
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.util.AppDialogs
 
 /** Presents the current global reference guard before an archived asset deletion. */
 internal object AssetDeletionImpactDialog {
@@ -39,7 +40,7 @@ internal object AssetDeletionImpactDialog {
                 append(context.getString(reason.messageResource()))
             }
         }
-        val builder = AlertDialog.Builder(context)
+        val builder = AppDialogs.alertBuilder(context, dangerous = summary.canDelete && summary.archived)
             .setTitle(context.getString(R.string.asset_dialog_delete_title) + " · " + assetName)
             .setMessage(details)
             .setNegativeButton(R.string.dialog_cancel, null)

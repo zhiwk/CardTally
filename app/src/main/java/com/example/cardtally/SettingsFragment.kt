@@ -28,6 +28,7 @@ import com.example.cardtally.util.StartupDestinationPreferences
 import com.example.cardtally.util.RecordPhotoSettingsHelper
 import com.example.cardtally.util.ScrollTopFabHelper
 import com.example.cardtally.util.IncomeExpenseColorScheme
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.BackupArchiveManager
 import com.example.cardtally.util.BackupArchiveManager.LocalBackup
 import com.example.cardtally.util.backupPreviewText
@@ -108,14 +109,14 @@ class SettingsFragment : Fragment() {
                 when (backup) {
                     LocalBackup.Encrypted -> passwordDialog(confirm = false) { password -> previewImport(uri, password) }
                     LocalBackup.Zip -> previewImport(uri, null)
-                    is LocalBackup.Legacy -> androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                    is LocalBackup.Legacy -> AppDialogs.alertBuilder(requireContext())
                         .setTitle(R.string.legacy_merge_title)
                         .setMessage(R.string.legacy_merge_details)
                         .setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(R.string.settings_backup_merge_confirm) { _, _ ->
                             if (view === sourceView) runImport(uri, null, legacy = backup)
                         }.show()
-                    null -> androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                    null -> AppDialogs.alertBuilder(requireContext())
                         .setMessage(R.string.local_backup_unreadable)
                         .setPositiveButton(android.R.string.ok, null).show()
                 }
@@ -149,7 +150,7 @@ class SettingsFragment : Fragment() {
                 preview.fold(
                     onSuccess = { result ->
                         val details = requireContext().backupPreviewText(result)
-                        androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                        AppDialogs.alertBuilder(requireContext())
                             .setTitle(R.string.settings_backup_preview_title)
                             .setMessage(details)
                             .setNegativeButton(android.R.string.cancel) { _, _ -> password?.fill('\u0000') }
@@ -162,7 +163,7 @@ class SettingsFragment : Fragment() {
                     onFailure = { error ->
                         if (error is BackupArchiveManager.AssetBalanceConflictException &&
                             !useBackupBalances) {
-                            androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                            AppDialogs.alertBuilder(requireContext())
                                 .setMessage(R.string.settings_backup_asset_conflict_choice)
                                 .setNegativeButton(android.R.string.cancel) { _, _ ->
                                     password?.fill('\u0000')
@@ -180,7 +181,7 @@ class SettingsFragment : Fragment() {
                                 is BackupArchiveManager.BackupIntegrityException -> R.string.settings_backup_integrity_failed
                                 else -> R.string.settings_import_failed
                             }
-                            androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                            AppDialogs.alertBuilder(requireContext())
                                 .setMessage(message).setPositiveButton(android.R.string.ok, null).show()
                         }
                     }
@@ -242,7 +243,7 @@ class SettingsFragment : Fragment() {
                 )
                 val summary = result.getOrNull()?.takeIf { !it.legacy && it.different > 0 }
                     ?.let { "\n" + getString(R.string.settings_backup_differences, it.different) }.orEmpty()
-                androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                AppDialogs.alertBuilder(requireContext())
                     .setMessage(message + summary)
                     .setPositiveButton(android.R.string.ok, null)
                     .show()
@@ -262,7 +263,7 @@ class SettingsFragment : Fragment() {
         }
         val first = field(R.string.settings_backup_password)
         val second = if (confirm) field(R.string.settings_backup_password_confirm) else null
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(requireContext())
+        val dialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(if (confirm) R.string.settings_backup_password_title else R.string.settings_backup_password_import_title)
             .apply { if (confirm) setMessage(R.string.settings_backup_password_warning) }
             .setView(container)
@@ -363,7 +364,7 @@ class SettingsFragment : Fragment() {
         view.findViewById<TextView>(R.id.text_launch_analytics_hint).setText(
             if (analyticsSwitch.isEnabled) R.string.analytics_hint else R.string.analytics_unavailable)
         view.findViewById<TextView>(R.id.text_launch_analytics_hint).setOnClickListener {
-            androidx.appcompat.app.AlertDialog.Builder(requireContext())
+            AppDialogs.alertBuilder(requireContext())
                 .setTitle(R.string.analytics_title)
                 .setMessage(R.string.analytics_consent)
                 .setPositiveButton(android.R.string.ok, null).show()
@@ -373,7 +374,7 @@ class SettingsFragment : Fragment() {
                 com.example.cardtally.analytics.LaunchAnalytics.setEnabled(requireContext(), false)
             } else {
                 analyticsSwitch.isChecked = false
-                androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                AppDialogs.alertBuilder(requireContext())
                     .setTitle(R.string.analytics_title)
                     .setMessage(R.string.analytics_consent)
                     .setNegativeButton(android.R.string.cancel, null)

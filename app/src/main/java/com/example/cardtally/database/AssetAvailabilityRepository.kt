@@ -4,8 +4,9 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 
 /**
- * Both sides of a ledger/asset relationship are explicit. A missing policy row means "all",
- * while a present row with mode 1 means the corresponding allow-list is authoritative.
+ * Both sides of a ledger/asset relationship are explicit. A missing policy row means "all";
+ * mode 1 uses its allow-list, while a ledger mode-0 row can keep future inclusion on and let
+ * per-account overrides pin the current active-account selection.
  */
 internal class AssetAvailabilityRepository(
     private val readableDatabase: () -> SQLiteDatabase,
@@ -101,16 +102,131 @@ internal class AssetAvailabilityRepository(
         ledgerId: Long,
         allAssets: Boolean,
         assetIds: Set<Long>,
-        allKnownAssetIds: Set<Long>
+        allKnownAssetIds: Set<Long>,
+        includeFuture: Boolean = allAssets
     ) {
         val db = writableDatabase()
         db.beginTransaction()
         try {
-            writeLedgerPolicy(db, ledgerId, allAssets, assetIds, allKnownAssetIds)
+            writeLedgerPolicy(db, ledgerId, allAssets, assetIds, allKnownAssetIds, includeFuture)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+    }
+
+    fun ledgerIncludesFutureAssets(ledgerId: Long): Boolean =
+        readableDatabase().rawQuery(
+            "SELECT mode FROM ledger_asset_policy WHERE ledger_id = ?",
+            arrayOf(ledgerId.toString())
+        ).use { !it.moveToFirst() || it.getInt(0) == 0 }
+
+    fun newLedgerDefaultAssetIds(): Set<Long> {
+        val db = readableDatabase()
+        return readIds(db, "SELECT id FROM assets WHERE is_archived = 0").filterTo(mutableSetOf()) { assetId ->
+            // A future ledger is not silently added to an explicitly limited asset-side allow-list.
+            isAllowed(db, "asset_ledger_policy", "asset_ledger_allow", "asset_id", assetId, -1L)
+        }
+    }
+
+    fun previewLedgerScope(
+        ledgerId: Long,
+        assetIds: Set<Long>,
+        includeFuture: Boolean
+    ): DatabaseHelper.AssetAvailabilityChangePreview {
+        val db = readableDatabase()
+        db.beginTransactionNonExclusive()
+        return try {
+            val assets = readNamedRows(db, "assets", "is_archived = 0")
+            val knownIds = assets.mapTo(mutableSetOf()) { it.first }
+            val selected = assetIds.intersect(knownIds)
+            val before = knownIds.filterTo(mutableSetOf()) { isAvailable(db, ledgerId, it) }
+            val overrides = readLedgerOverrides(db, ledgerId)
+            val names = assets.toMap()
+            val targetAll = selected.containsAll(knownIds)
+            val preview = DatabaseHelper.AssetAvailabilityChangePreview(
+                ledgerId = ledgerId,
+                assetId = null,
+                targetAll = targetAll,
+                addedNames = (selected - before).mapNotNull(names::get),
+                removedNames = (before - selected).mapNotNull(names::get),
+                explicitOverrideNames = overrides.keys.mapNotNull(names::get),
+                explicitOverrideAllowedNames = overrides.filterValues { it }.keys.mapNotNull(names::get),
+                explicitOverrideDeniedNames = overrides.filterValues { !it }.keys.mapNotNull(names::get),
+                hasChanges = selected != before || ledgerIncludesFutureAssets(db, ledgerId) != includeFuture,
+                selectedIds = selected,
+                expectedRevision = policyRevision(db),
+                targetIncludeFuture = includeFuture,
+                forceExplicitRange = true
+            )
+            db.setTransactionSuccessful()
+            preview
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun previewNewLedgerScope(
+        assetIds: Set<Long>,
+        includeFuture: Boolean
+    ): DatabaseHelper.NewLedgerAvailabilityPreview {
+        val db = readableDatabase()
+        db.beginTransactionNonExclusive()
+        return try {
+            val assets = readNamedRows(db, "assets", "is_archived = 0")
+            val defaults = assets.filterTo(mutableListOf()) { (id, _) ->
+                isAllowed(db, "asset_ledger_policy", "asset_ledger_allow", "asset_id", id, -1L)
+            }
+            val defaultIds = defaults.mapTo(mutableSetOf()) { it.first }
+            val selected = assetIds.intersect(assets.mapTo(mutableSetOf()) { it.first })
+            val names = assets.toMap()
+            DatabaseHelper.NewLedgerAvailabilityPreview(
+                addedNames = (selected - defaultIds).mapNotNull(names::get),
+                removedNames = (defaultIds - selected).mapNotNull(names::get),
+                includeFuture = includeFuture,
+                hasChanges = selected != defaultIds || !includeFuture,
+                selectedIds = selected,
+                expectedRevision = policyRevision(db)
+            ).also { db.setTransactionSuccessful() }
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun revisionMatches(db: SQLiteDatabase, expectedRevision: String): Boolean =
+        policyRevision(db) == expectedRevision
+
+    fun applyLedgerSettings(
+        db: SQLiteDatabase,
+        preview: DatabaseHelper.AssetAvailabilityChangePreview
+    ): Boolean {
+        val ledgerId = preview.ledgerId ?: return false
+        if (preview.assetId != null) return false
+        if (!db.rawQuery("SELECT 1 FROM ledgers WHERE id = ?", arrayOf(ledgerId.toString())).use { it.moveToFirst() }) {
+            return false
+        }
+        if (preview.hasChanges) {
+            val allIds = readIds(db, "SELECT id FROM assets")
+            writeLedgerPolicy(
+                db, ledgerId, preview.targetAll, preview.selectedIds, allIds,
+                preview.targetIncludeFuture, preview.forceExplicitRange
+            )
+        }
+        return true
+    }
+
+    fun applyNewLedgerScope(
+        db: SQLiteDatabase,
+        ledgerId: Long,
+        assetIds: Set<Long>,
+        includeFuture: Boolean
+    ) {
+        val allIds = readIds(db, "SELECT id FROM assets")
+        val activeIds = readIds(db, "SELECT id FROM assets WHERE is_archived = 0")
+        writeLedgerPolicy(
+            db, ledgerId, assetIds.containsAll(activeIds), assetIds, allIds,
+            includeFuture, forceExplicitRange = true, preserveArchived = false
+        )
     }
 
     fun updateAssetPolicy(
@@ -243,7 +359,10 @@ internal class AssetAvailabilityRepository(
             if (policyRevision(db) != preview.expectedRevision) return false
             if (preview.ledgerId != null) {
                 val knownIds = readIds(db, "SELECT id FROM assets")
-                writeLedgerPolicy(db, preview.ledgerId, preview.targetAll, preview.selectedIds, knownIds)
+                writeLedgerPolicy(
+                    db, preview.ledgerId, preview.targetAll, preview.selectedIds, knownIds,
+                    preview.targetIncludeFuture, preview.forceExplicitRange
+                )
             } else {
                 val assetId = requireNotNull(preview.assetId)
                 val knownIds = readIds(db, "SELECT id FROM ledgers")
@@ -261,10 +380,26 @@ internal class AssetAvailabilityRepository(
         ledgerId: Long,
         allAssets: Boolean,
         assetIds: Set<Long>,
-        allKnownAssetIds: Set<Long>
+        allKnownAssetIds: Set<Long>,
+        includeFuture: Boolean = allAssets,
+        forceExplicitRange: Boolean = false,
+        preserveArchived: Boolean = true
     ) {
-        if (allAssets) {
+        val activeIds = readIds(db, "SELECT id FROM assets WHERE is_archived = 0").intersect(allKnownAssetIds)
+        val archivedBefore = allKnownAssetIds - activeIds
+        val archivedAvailability = if (preserveArchived) {
+            archivedBefore.associateWith { isAvailable(db, ledgerId, it) }
+        } else emptyMap()
+        val selected = assetIds.intersect(activeIds)
+        val useDynamicAll = includeFuture && allAssets && !forceExplicitRange
+        if (useDynamicAll) {
             db.delete("ledger_asset_policy", "ledger_id = ?", arrayOf(ledgerId.toString()))
+        } else if (includeFuture) {
+            db.insertWithOnConflict(
+                "ledger_asset_policy", null,
+                ContentValues().apply { put("ledger_id", ledgerId); put("mode", 0) },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
         } else {
             db.insertWithOnConflict(
                 "ledger_asset_policy", null,
@@ -273,24 +408,50 @@ internal class AssetAvailabilityRepository(
             )
         }
         db.delete("ledger_asset_allow", "ledger_id = ?", arrayOf(ledgerId.toString()))
-        db.delete("ledger_asset_override", "ledger_id = ?", arrayOf(ledgerId.toString()))
-        if (!allAssets) assetIds.forEach { id ->
+        if (!includeFuture) selected.forEach { id ->
             db.insertWithOnConflict(
                 "ledger_asset_allow", null,
                 ContentValues().apply { put("ledger_id", ledgerId); put("asset_id", id) },
                 SQLiteDatabase.CONFLICT_IGNORE
             )
         }
-        if (!allAssets) allKnownAssetIds.forEach { id ->
-            db.insertWithOnConflict(
-                "ledger_asset_override", null,
-                ContentValues().apply {
-                    put("ledger_id", ledgerId)
-                    put("asset_id", id)
-                    put("allowed", if (id in assetIds) 1 else 0)
-                },
-                SQLiteDatabase.CONFLICT_REPLACE
-            )
+        if (useDynamicAll) {
+            activeIds.forEach { id ->
+                db.delete(
+                    "ledger_asset_override",
+                    "ledger_id = ? AND asset_id = ?",
+                    arrayOf(ledgerId.toString(), id.toString())
+                )
+            }
+        } else {
+            activeIds.forEach { id ->
+                val desired = id in selected
+                if (isAvailable(db, ledgerId, id) != desired) {
+                    db.insertWithOnConflict(
+                        "ledger_asset_override", null,
+                        ContentValues().apply {
+                            put("ledger_id", ledgerId)
+                            put("asset_id", id)
+                            put("allowed", if (desired) 1 else 0)
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE
+                    )
+                }
+            }
+        }
+        // Archived accounts aren't editable here. Preserve their effective relationship exactly.
+        archivedAvailability.forEach { (id, wasAvailable) ->
+            if (isAvailable(db, ledgerId, id) != wasAvailable) {
+                db.insertWithOnConflict(
+                    "ledger_asset_override", null,
+                    ContentValues().apply {
+                        put("ledger_id", ledgerId)
+                        put("asset_id", id)
+                        put("allowed", if (wasAvailable) 1 else 0)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
         }
     }
 
@@ -332,7 +493,16 @@ internal class AssetAvailabilityRepository(
         }
     }
 
-    private fun isLedgerScopeAll(db: SQLiteDatabase, ledgerId: Long): Boolean =
+    private fun isLedgerScopeAll(db: SQLiteDatabase, ledgerId: Long): Boolean {
+        val activeOverrides = db.rawQuery(
+            "SELECT 1 FROM ledger_asset_override o JOIN assets a ON a.id = o.asset_id " +
+                "WHERE o.ledger_id = ? AND a.is_archived = 0 LIMIT 1",
+            arrayOf(ledgerId.toString())
+        ).use { it.moveToFirst() }
+        return !activeOverrides && ledgerIncludesFutureAssets(db, ledgerId)
+    }
+
+    private fun ledgerIncludesFutureAssets(db: SQLiteDatabase, ledgerId: Long): Boolean =
         db.rawQuery(
             "SELECT mode FROM ledger_asset_policy WHERE ledger_id = ?",
             arrayOf(ledgerId.toString())
@@ -354,9 +524,17 @@ internal class AssetAvailabilityRepository(
             buildSet { while (cursor.moveToNext()) add(cursor.getLong(0)) }
         }
 
-    private fun readNamedRows(db: SQLiteDatabase, table: String): List<Pair<Long, String>> =
-        db.rawQuery("SELECT id, name FROM $table ORDER BY id", null).use { cursor ->
+    private fun readNamedRows(db: SQLiteDatabase, table: String, where: String? = null): List<Pair<Long, String>> =
+        db.rawQuery("SELECT id, name FROM $table${where?.let { " WHERE $it" }.orEmpty()} ORDER BY id", null).use { cursor ->
             buildList { while (cursor.moveToNext()) add(cursor.getLong(0) to cursor.getString(1)) }
+        }
+
+    private fun readLedgerOverrides(db: SQLiteDatabase, ledgerId: Long): Map<Long, Boolean> =
+        db.rawQuery(
+            "SELECT asset_id, allowed FROM ledger_asset_override WHERE ledger_id = ?",
+            arrayOf(ledgerId.toString())
+        ).use { cursor ->
+            buildMap { while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getInt(1) == 1) }
         }
 
     private fun policyRevision(db: SQLiteDatabase): String {
@@ -410,10 +588,7 @@ internal class AssetAvailabilityRepository(
     }
 
     fun isLedgerScopeAll(ledgerId: Long): Boolean =
-        readableDatabase().rawQuery(
-            "SELECT mode FROM ledger_asset_policy WHERE ledger_id = ?",
-            arrayOf(ledgerId.toString())
-        ).use { !it.moveToFirst() || it.getInt(0) == 0 }
+        isLedgerScopeAll(readableDatabase(), ledgerId)
 
     fun getAssetAllowList(assetId: Long): Set<Long>? {
         val db = readableDatabase()

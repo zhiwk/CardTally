@@ -1,6 +1,5 @@
 package com.example.cardtally
 
-import android.app.AlertDialog
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -22,6 +21,7 @@ import com.example.cardtally.model.Asset
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.IncomeExpenseColorScheme
 import com.example.cardtally.util.ThemeColorHelper
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.view.FabScrollView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 
@@ -309,15 +309,10 @@ class AssetFragment : Fragment() {
         val ledgers = databaseHelper.getLedgers()
         val labels = listOf(getString(R.string.asset_filter_all_ledgers)) + ledgers.map { it.name }
         val selected = pickerLedgerId?.let { id -> ledgers.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(1) } ?: 0
-        androidx.appcompat.app.AlertDialog.Builder(requireContext())
-            .setTitle(R.string.asset_filter_title)
-            .setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, index ->
+        AppDialogs.singleChoice(requireContext(), getString(R.string.asset_filter_title), labels, selected) { index ->
                 pickerLedgerId = ledgers.getOrNull(index - 1)?.id
-                dialog.dismiss()
                 loadAssets()
-            }
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .show()
+            }.show()
     }
 
     private fun isCreditAsset(asset: Asset): Boolean {
@@ -603,7 +598,7 @@ class AssetFragment : Fragment() {
     }
 
     private fun showAddDialog() {
-        val builder = AlertDialog.Builder(requireContext())
+        val builder = AppDialogs.alertBuilder(requireContext())
         builder.setTitle("添加资产")
 
         val view = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_asset, null)
@@ -655,7 +650,7 @@ class AssetFragment : Fragment() {
     }
 
     private fun showEditDialog(asset: Asset) {
-        val builder = AlertDialog.Builder(requireContext())
+        val builder = AppDialogs.alertBuilder(requireContext())
         builder.setTitle("编辑资产")
 
         val view = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_asset, null)
@@ -721,7 +716,7 @@ class AssetFragment : Fragment() {
     }
 
     private fun showDeleteDialog(asset: Asset) {
-        AlertDialog.Builder(requireContext())
+        AppDialogs.alertBuilder(requireContext())
             .setTitle("归档资产")
             .setMessage("确定要归档\"${asset.name}\"吗？")
             .setPositiveButton("确定") { _, _ ->

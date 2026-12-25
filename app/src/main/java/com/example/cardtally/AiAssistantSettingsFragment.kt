@@ -17,7 +17,6 @@ import com.example.cardtally.ai.AiRecordAuditStore
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.ai.AiRecordLocalDirectory
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.example.cardtally.network.AiThinkingEffort
 import com.example.cardtally.network.AiThinkingProfiles
 import com.example.cardtally.network.ApiEndpoints
@@ -25,6 +24,7 @@ import com.example.cardtally.network.ApiModelClient
 import com.example.cardtally.network.ApiModelsResult
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.util.AiAssistantSettingsHelper
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.AiChatArchiveScheduler
 import com.example.cardtally.util.StartupDestinationPreferences
 import com.google.android.material.button.MaterialButton
@@ -266,7 +266,7 @@ class AiAssistantSettingsFragment : Fragment() {
             AiAssistantSettingsHelper.serviceDestinationLabel(config),
             config.model
         )
-        MaterialAlertDialogBuilder(requireContext())
+        AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.ai_directory_share_consent_title)
             .setMessage(message)
             .setPositiveButton(R.string.ai_directory_share_allow) { _, _ ->
@@ -470,15 +470,20 @@ class AiAssistantSettingsFragment : Fragment() {
                 entry.target?.let { "\n" + getString(R.string.ai_record_id, it) }.orEmpty()
         }.ifEmpty { getString(R.string.ai_record_audit_empty) }
         auditDialog?.dismiss()
-        auditDialog = MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.ai_record_audit)
+        auditDialog = AppDialogs.alertBuilder(requireContext()).setTitle(R.string.ai_record_audit)
             .setMessage(content).setPositiveButton(android.R.string.ok, null)
             .setNegativeButton(R.string.ai_record_audit_clear) { _, _ ->
-                auditDialog = MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.ai_record_audit_clear)
-                    .setMessage(R.string.ai_record_audit_clear_message)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                auditDialog = AppDialogs.confirm(
+                    requireContext(),
+                    getString(R.string.ai_record_audit_clear),
+                    getString(R.string.ai_record_audit_clear_message),
+                    getString(android.R.string.ok),
+                    onConfirm = {
                         DatabaseHelper(requireContext()).use { AiRecordAuditStore(it.writableDatabase).clear() }
-                    }.show()
+                    },
+                    cancelLabel = getString(android.R.string.cancel),
+                    dangerous = true
+                ).also { it.show() }
             }.show()
     }
 

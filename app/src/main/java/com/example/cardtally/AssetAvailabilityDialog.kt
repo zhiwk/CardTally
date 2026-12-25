@@ -7,7 +7,7 @@ import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
+import androidx.core.view.ViewCompat
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.database.DatabaseHelper.AssetAvailabilityBlockReason
 import com.example.cardtally.model.Asset
@@ -89,12 +89,67 @@ internal object AssetAvailabilityDialog {
     /** Concise read-only summary shared by asset detail and edit screens. */
     fun assetScopeSummary(context: Context, db: DatabaseHelper, assetId: Long): String {
         val allowedLedgers = db.getAssetLedgerAllowList(assetId)
-        return if (allowedLedgers == null) {
-            context.getString(R.string.asset_page_all_ledgers)
+        return if (allowedLedgers == null) context.getString(R.string.asset_page_all_ledgers)
+        else context.getString(
+            R.string.asset_page_selected_ledgers,
+            db.getLedgers().count { it.id in allowedLedgers && db.isAssetAvailable(it.id, assetId) }
+        )
+    }
+
+    fun showReadOnlyAssetScope(context: Context, db: DatabaseHelper, asset: Asset) {
+        val ledgers = db.getLedgers()
+        val allowedIds = db.getAssetLedgerAllowList(asset.id)
+        val names = ledgers.filter { ledger ->
+            (allowedIds == null || ledger.id in allowedIds) && db.isAssetAvailable(ledger.id, asset.id)
+        }.map { it.name }
+        val content = LayoutInflater.from(context).inflate(R.layout.sheet_asset_scope_readonly, null, false)
+        content.findViewById<TextView>(R.id.text_asset_scope_subtitle).text =
+            context.getString(R.string.asset_scope_readonly_subtitle, asset.name, names.size)
+        content.findViewById<TextView>(R.id.text_asset_scope_hint).text = context.getString(
+            if (asset.isArchived) R.string.asset_scope_readonly_archived_hint
+            else R.string.asset_scope_readonly_edit_hint
+        )
+        val rows = content.findViewById<LinearLayout>(R.id.container_asset_scope_ledgers)
+        if (names.isEmpty()) {
+            content.findViewById<TextView>(R.id.text_asset_scope_empty).visibility = View.VISIBLE
         } else {
-            val names = db.getLedgers().filter { it.id in allowedLedgers }.map { it.name }
-            context.getString(R.string.asset_page_selected_ledgers, names.joinToString("、"))
+            names.forEach { name ->
+                val row = android.widget.LinearLayout(context).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    minimumHeight = (56 * resources.displayMetrics.density).toInt()
+                    contentDescription = name
+                }
+                val icon = android.widget.ImageView(context).apply {
+                    setImageResource(R.drawable.tabler_books)
+                    imageTintList = androidx.core.content.ContextCompat.getColorStateList(context, R.color.primary)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        (24 * resources.displayMetrics.density).toInt(),
+                        (24 * resources.displayMetrics.density).toInt()
+                    )
+                }
+                val label = TextView(context).apply {
+                    text = name
+                    textSize = 16f
+                    setTextColor(resolveThemeColor(context, com.google.android.material.R.attr.colorOnSurface))
+                    setPadding((16 * resources.displayMetrics.density).toInt(), 0, 0, 0)
+                }
+                row.addView(icon)
+                row.addView(label, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                rows.addView(row)
+            }
         }
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(context)
+        dialog.setContentView(content)
+        content.findViewById<View>(R.id.button_asset_scope_close).setOnClickListener { dialog.dismiss() }
+        dialog.show()
+    }
+
+    private fun resolveThemeColor(context: Context, attribute: Int): Int {
+        val value = android.util.TypedValue()
+        context.theme.resolveAttribute(attribute, value, true)
+        return value.data
     }
 
     private fun blockReasonText(
@@ -177,6 +232,29 @@ internal object AssetAvailabilityDialog {
         val checked = selected?.toMutableSet() ?: effectiveSelection.toMutableSet()
         val content = LayoutInflater.from(context)
             .inflate(R.layout.dialog_asset_availability, null, false)
+        val sheetContent = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (12 * resources.displayMetrics.density).toInt(), 0,
+                (16 * resources.displayMetrics.density).toInt())
+        }
+        val heading = TextView(context).apply {
+            text = title.substringAfter(": ").ifBlank { title }
+            textSize = 22f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(resolveThemeColor(context, com.google.android.material.R.attr.colorOnSurface))
+            setPadding((20 * resources.displayMetrics.density).toInt(), (12 * resources.displayMetrics.density).toInt(),
+                (20 * resources.displayMetrics.density).toInt(), 0)
+            ViewCompat.setAccessibilityHeading(this, true)
+        }
+        sheetContent.addView(heading)
+        sheetContent.addView(TextView(context).apply {
+            text = title.substringBefore(": ")
+            textSize = 14f
+            setTextColor(resolveThemeColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant))
+            setPadding((20 * resources.displayMetrics.density).toInt(), (4 * resources.displayMetrics.density).toInt(),
+                (20 * resources.displayMetrics.density).toInt(), 0)
+        })
+        sheetContent.addView(content)
         val summaryView = content.findViewById<TextView>(R.id.text_asset_availability_summary)
         val radioGroup = content.findViewById<RadioGroup>(R.id.group_asset_availability_mode)
         val allRadio = content.findViewById<MaterialRadioButton>(R.id.radio_asset_availability_all)
@@ -188,7 +266,11 @@ internal object AssetAvailabilityDialog {
             context, side, initialAll, effectiveSelection, blockedIndices, reasons
         )
         allRadio.text = allLabel
-        var dialog: AlertDialog? = null
+        specificRadio.text = context.getString(
+            if (side == ScopeSide.ASSET) R.string.asset_availability_specific_ledgers
+            else R.string.asset_availability_specific_assets
+        )
+        var dialog: com.google.android.material.bottomsheet.BottomSheetDialog? = null
 
         names.indices.forEach { index ->
             val row = LayoutInflater.from(context)
@@ -230,8 +312,13 @@ internal object AssetAvailabilityDialog {
             val all = allRadio.isChecked
             itemsContainer.visibility = if (all) View.GONE else View.VISIBLE
             modeHint.text = context.getString(
-                if (all) R.string.asset_availability_all_mode_hint
-                else R.string.asset_availability_specific_mode_hint
+                if (all) {
+                    if (side == ScopeSide.ASSET) R.string.asset_availability_all_ledgers_hint
+                    else R.string.asset_availability_all_assets_hint
+                } else {
+                    if (side == ScopeSide.ASSET) R.string.asset_availability_specific_ledgers_hint
+                    else R.string.asset_availability_specific_assets_hint
+                }
             )
         }
 
@@ -239,15 +326,31 @@ internal object AssetAvailabilityDialog {
         radioGroup.setOnCheckedChangeListener { _, _ -> updateModeUi() }
         updateModeUi()
 
-        val created = AlertDialog.Builder(context)
-            .setTitle(title)
-            .setView(content)
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .setPositiveButton(R.string.asset_availability_save, null)
-            .create()
+        val actionRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding((16 * resources.displayMetrics.density).toInt(), 0,
+                (16 * resources.displayMetrics.density).toInt(), 0)
+        }
+        val cancelButton = MaterialButton(context).apply {
+            text = context.getString(R.string.dialog_cancel)
+            isAllCaps = false
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        val saveButton = MaterialButton(context).apply {
+            text = context.getString(R.string.asset_availability_save)
+            isAllCaps = false
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        actionRow.addView(cancelButton, LinearLayout.LayoutParams(0, -2, 1f))
+        actionRow.addView(saveButton, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            marginStart = (8 * context.resources.displayMetrics.density).toInt()
+        })
+        sheetContent.addView(actionRow)
+        val created = com.google.android.material.bottomsheet.BottomSheetDialog(context)
         dialog = created
-        created.setOnShowListener {
-            created.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        created.setContentView(sheetContent)
+        cancelButton.setOnClickListener { created.dismiss() }
+        saveButton.setOnClickListener {
                 val preview = if (allRadio.isChecked) {
                     previewChange(true, emptySet())
                 } else {
@@ -262,8 +365,25 @@ internal object AssetAvailabilityDialog {
                     return@setOnClickListener
                 }
                 created.dismiss()
-                confirmPreview(context, preview, applyChange, onApplied)
-            }
+                confirmPreview(context, preview, applyChange, onApplied) {
+                    choose(
+                        context = context,
+                        title = title,
+                        side = side,
+                        allLabel = allLabel,
+                        names = names,
+                        reasons = reasons,
+                        selected = if (allRadio.isChecked) null else checked.toMutableSet(),
+                        effectiveSelection = effectiveSelection,
+                        blockedIndices = blockedIndices,
+                        counterpartReason = counterpartReason,
+                        counterpartActionRes = counterpartActionRes,
+                        openCounterpart = openCounterpart,
+                        previewChange = previewChange,
+                        applyChange = applyChange,
+                        onApplied = onApplied
+                    )
+                }
         }
         created.show()
     }
@@ -272,7 +392,8 @@ internal object AssetAvailabilityDialog {
         context: Context,
         preview: DatabaseHelper.AssetAvailabilityChangePreview,
         applyChange: (DatabaseHelper.AssetAvailabilityChangePreview) -> Boolean,
-        onApplied: () -> Unit
+        onApplied: () -> Unit,
+        onBackToEdit: () -> Unit
     ) {
         if (!preview.hasChanges) return
         val details = buildList {
@@ -303,11 +424,52 @@ internal object AssetAvailabilityDialog {
                 ))
             }
         }.joinToString("\n")
-        AlertDialog.Builder(context)
-            .setTitle(R.string.asset_availability_sync_title)
-            .setMessage(details)
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .setPositiveButton(R.string.asset_availability_sync_confirm) { _, _ ->
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (20 * resources.displayMetrics.density).toInt(),
+                (24 * resources.displayMetrics.density).toInt(),
+                (20 * resources.displayMetrics.density).toInt(),
+                (20 * resources.displayMetrics.density).toInt()
+            )
+        }
+        content.addView(TextView(context).apply {
+            text = context.getString(R.string.asset_availability_sync_title)
+            textSize = 22f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(resolveThemeColor(context, com.google.android.material.R.attr.colorOnSurface))
+            ViewCompat.setAccessibilityHeading(this, true)
+        })
+        content.addView(TextView(context).apply {
+            text = details
+            textSize = 14f
+            setTextColor(resolveThemeColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant))
+            setPadding(0, (12 * resources.displayMetrics.density).toInt(), 0, (12 * resources.displayMetrics.density).toInt())
+        })
+        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val edit = MaterialButton(context).apply {
+            text = context.getString(R.string.asset_availability_back_to_edit)
+            isAllCaps = false
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        val confirm = MaterialButton(context).apply {
+            text = context.getString(R.string.asset_availability_sync_confirm)
+            isAllCaps = false
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        buttons.addView(edit, LinearLayout.LayoutParams(0, -2, 1f))
+        buttons.addView(confirm, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            marginStart = (8 * context.resources.displayMetrics.density).toInt()
+        })
+        content.addView(buttons)
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(context)
+        dialog.setContentView(content)
+        edit.setOnClickListener {
+            dialog.dismiss()
+            onBackToEdit()
+        }
+        confirm.setOnClickListener {
+            dialog.dismiss()
                 if (applyChange(preview)) {
                     onApplied()
                 } else {
@@ -317,7 +479,7 @@ internal object AssetAvailabilityDialog {
                         Toast.LENGTH_LONG
                     ).show()
                 }
-            }
-            .show()
+        }
+        dialog.show()
     }
 }

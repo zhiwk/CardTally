@@ -7,6 +7,7 @@ import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.Money
 
 /** Native confirmation for the explicit balance-adjustment history event. */
@@ -36,7 +37,7 @@ internal object AssetBalanceAdjustmentDialog {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val dialog = AlertDialog.Builder(context)
+        val dialog = AppDialogs.alertBuilder(context)
             .setTitle(R.string.asset_balance_adjust_title)
             .setMessage(R.string.asset_balance_adjust_message)
             .setView(input)

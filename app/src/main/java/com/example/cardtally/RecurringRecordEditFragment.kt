@@ -16,6 +16,7 @@ import android.widget.ImageView
 import android.widget.ImageButton
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
+import com.example.cardtally.util.AppDialogs
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -737,7 +738,7 @@ class RecurringRecordEditFragment : Fragment() {
         val later = prompt.firstIfSkipped?.let { getString(R.string.recurring_start_later, it) }
             ?: getString(R.string.recurring_start_no_dates)
         startDialog?.dismiss()
-        startDialog = AlertDialog.Builder(requireContext())
+        startDialog = AppDialogs.alertBuilder(requireContext())
             .setTitle(R.string.recurring_start_choice)
             .setMessage(getString(R.string.recurring_start_explanation, prompt.today, later))
             .setPositiveButton(R.string.recurring_start_today_confirm) { _, _ ->
@@ -751,7 +752,7 @@ class RecurringRecordEditFragment : Fragment() {
     }
 
     private fun confirmDelete() {
-        AlertDialog.Builder(requireContext()).setMessage(R.string.recurring_delete_confirm)
+        AppDialogs.alertBuilder(requireContext(), dangerous = true).setMessage(R.string.recurring_delete_confirm)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.recurring_delete) { _, _ ->
                 recurringId?.let(database::deleteRecurringRecord)

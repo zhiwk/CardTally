@@ -6,10 +6,17 @@
     <string name="archived_assets_note">Archived assets are excluded from totals. Swipe for restore or permanent-delete actions.</string>
     <string name="asset_page_hide_amounts">Hide asset balances</string>
     <string name="asset_page_show_amounts">Show asset balances</string>
-    <string name="asset_page_included_in_total">Included in asset total</string>
-    <string name="asset_page_excluded_from_total">Excluded from asset total</string>
-    <string name="asset_page_all_ledgers">Available in all ledgers</string>
-    <string name="asset_page_selected_ledgers">Available ledgers: %1$s</string>
+    <string name="asset_page_included_in_total">Included in total</string>
+    <string name="asset_page_excluded_from_total">Excluded from total</string>
+    <string name="asset_page_all_ledgers">All ledgers</string>
+    <string name="asset_page_selected_ledgers">Specified %1$d ledgers</string>
+    <string name="asset_page_selected_ledgers_count">Specified %1$d ledgers</string>
+    <string name="asset_scope_readonly_title">Available ledgers</string>
+    <string name="asset_scope_readonly_subtitle">%1$s · %2$d available ledgers</string>
+    <string name="asset_scope_readonly_empty">No ledgers are currently available</string>
+    <string name="asset_scope_readonly_edit_hint">To change this, edit the asset</string>
+    <string name="asset_scope_readonly_archived_hint">Archived assets are view-only</string>
+    <string name="asset_history_unbound_explainer">Only history without a valid ledger association is shown.</string>
     <string name="asset_page_section_summary">%1$d items · Total %2$s</string>
     <string name="asset_page_expand_section">Expand asset group</string>
     <string name="asset_page_collapse_section">Collapse asset group</string>
@@ -31,9 +38,9 @@
     <string name="asset_delete_confirm_with_impact">Permanently delete this asset? This cannot be undone.</string>
     <string name="asset_delete_confirm">Permanently delete</string>
     <string name="asset_delete_forbidden">This asset cannot be permanently deleted yet. References were retained.</string>
-    <string name="asset_history_filter_all">All ledgers</string>
+    <string name="asset_history_filter_all">All ledgers⌄</string>
     <string name="asset_history_filter_title">Filter history by ledger</string>
     <string name="asset_history_filter_empty">No asset history matches this ledger</string>
-    <string name="asset_history_filter_unknown">Unlinked/unknown ledger</string>
+    <string name="asset_history_filter_unknown">Unlinked</string>
     <string name="asset_history_scan_next">Continue checking older unlinked history</string>
 </resources>

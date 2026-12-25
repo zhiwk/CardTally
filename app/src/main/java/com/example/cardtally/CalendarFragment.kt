@@ -1,6 +1,5 @@
 package com.example.cardtally
 
-import android.app.AlertDialog
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -23,6 +22,7 @@ import com.example.cardtally.util.LedgerDateRange
 import com.example.cardtally.util.LedgerPeriodHelper
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.RecordAssetDisplay
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.deleteRecordSafely
 import com.example.cardtally.util.isSuccessfulDeletion
 import com.example.cardtally.util.recordDeletionFailureMessage
@@ -260,7 +260,7 @@ class CalendarFragment : Fragment() {
         monthPicker.maxValue = 12
         monthPicker.value = month + 1
 
-        AlertDialog.Builder(requireContext())
+        AppDialogs.alertBuilder(requireContext())
             .setView(pickerView)
             .setNegativeButton(R.string.dialog_cancel, null)
             .setPositiveButton(R.string.dialog_confirm) { _, _ ->

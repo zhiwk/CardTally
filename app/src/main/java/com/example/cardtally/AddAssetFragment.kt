@@ -113,7 +113,7 @@ class AddAssetFragment : Fragment() {
             btnDelete.setOnClickListener { archiveAsset() }
             cardAssetAvailability.visibility = View.VISIBLE
             updateAvailabilitySummary()
-            view.findViewById<View>(R.id.row_asset_availability).setOnClickListener {
+            cardAssetAvailability.setOnClickListener {
                 val asset = editingAsset ?: return@setOnClickListener
                 val dialogAsset = asset.copy(
                     name = editName.text.toString().trim().ifEmpty { asset.name }
