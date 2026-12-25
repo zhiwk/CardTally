@@ -532,7 +532,9 @@ internal object AiToolCardRenderer {
         unconfirmedWriteNotice: Boolean = false,
         clarificationActive: Boolean = false,
         onClarificationAction: ((com.example.cardtally.model.AiClarificationAction) -> Unit)? = null,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        queryGroupExpanded: Set<Int> = emptySet(),
+        onToggleQueryGroup: ((Int) -> Unit)? = null
     ) {
         container.removeAllViews()
         val context = container.context
@@ -605,9 +607,10 @@ internal object AiToolCardRenderer {
                 renderCard(container, card, message, onOpenRecord, display)
             }
         } else {
-            message.toolCards.forEach { card ->
-                renderCard(container, card, message, onOpenRecord, display)
-            }
+            renderQueryAwareCards(
+                container, message, onOpenRecord, display,
+                queryGroupExpanded, onToggleQueryGroup
+            )
         }
         val notice = display.notice
         if (notice != null && !noticeConsumedByStatus(message, notice)) {
@@ -638,6 +641,74 @@ internal object AiToolCardRenderer {
             )
             toggle.setOnClickListener { onToggleReply?.invoke() }
             container.addView(toggle)
+        }
+    }
+
+    private fun isFoldableQuery(card: AiToolCard): Boolean =
+        card.type == AiToolCardType.QUERY &&
+            card.status == AiToolStatus.SUCCESS &&
+            card.query != null &&
+            card.query.returnedCount > 0
+
+    /**
+     * Read-only query results stay collapsed by default and consecutive query cards from the
+     * same message share one compact disclosure. Other cards, statuses and prose remain direct.
+     */
+    private fun renderQueryAwareCards(
+        container: LinearLayout,
+        message: AiChatMessage,
+        onOpenRecord: ((AiRecordSnapshot) -> Unit)?,
+        display: AiReplyPresentation.ReplyDisplay,
+        queryGroupExpanded: Set<Int>,
+        onToggleQueryGroup: ((Int) -> Unit)?
+    ) {
+        val context = container.context
+        val inflater = LayoutInflater.from(context)
+        val cards = message.toolCards
+        var index = 0
+        var groupIndex = 0
+        while (index < cards.size) {
+            if (!isFoldableQuery(cards[index])) {
+                renderCard(container, cards[index], message, onOpenRecord, display)
+                index++
+                continue
+            }
+            var end = index + 1
+            while (end < cards.size && isFoldableQuery(cards[end])) end++
+            val expanded = groupIndex in queryGroupExpanded
+            val toggle = inflater.inflate(R.layout.view_ai_query_toggle, container, false)
+            toggle.findViewById<TextView>(R.id.text_ai_query_toggle).setText(
+                if (expanded) R.string.ai_query_hide else R.string.ai_query_view
+            )
+            toggle.findViewById<ImageView>(R.id.image_ai_query_chevron).setImageResource(
+                if (expanded) R.drawable.tabler_chevron_down else R.drawable.tabler_chevron_right
+            )
+            toggle.contentDescription = context.getString(
+                if (expanded) R.string.ai_query_collapse else R.string.ai_query_expand
+            )
+            ViewCompat.setStateDescription(
+                toggle,
+                context.getString(
+                    if (expanded) R.string.ai_disclosure_expanded else R.string.ai_disclosure_collapsed
+                )
+            )
+            val currentGroup = groupIndex
+            toggle.setOnClickListener { onToggleQueryGroup?.invoke(currentGroup) }
+            container.addView(toggle)
+            if (expanded) {
+                val details = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                container.addView(details, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ))
+                for (cardIndex in index until end) {
+                    renderCard(details, cards[cardIndex], message, onOpenRecord, display)
+                }
+            }
+            groupIndex++
+            index = end
         }
     }
 

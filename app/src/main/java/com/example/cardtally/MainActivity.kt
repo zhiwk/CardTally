@@ -15,6 +15,7 @@ import com.example.cardtally.util.AssetDisplayHelper
 import com.example.cardtally.util.AiEntryPosition
 import com.example.cardtally.util.BottomNavigationPreferences
 import com.example.cardtally.util.LanguageHelper
+import com.example.cardtally.util.AiChatArchiveScheduler
 import com.example.cardtally.util.RecurringRecordScheduler
 import com.example.cardtally.util.StartupDestination
 import com.example.cardtally.util.StartupDestinationPreferences
@@ -258,6 +259,7 @@ class MainActivity : AppCompatActivity() {
             it.close()
         }
         RecurringRecordScheduler.schedule(this)
+        AiChatArchiveScheduler.onAppStart(this)
     }
 
     private fun handlePendingLocaleTransition() {

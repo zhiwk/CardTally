@@ -1,5 +1,6 @@
 ﻿package com.example.cardtally.database
 
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
@@ -9,6 +10,11 @@ import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.util.AiChatThumbnailCoordinator
 import com.example.cardtally.util.AiChatThumbnailStore
 import com.example.cardtally.util.DataTransferManager
+import com.example.cardtally.ai.AiChatArchivePolicy
+import com.example.cardtally.ai.AgentLegacyGreeting
+import com.example.cardtally.ai.AiRecordAuditStore
+import com.example.cardtally.model.Asset
+import com.example.cardtally.model.Record
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
@@ -620,6 +626,179 @@ class DatabaseHelperAgentChatSessionTest {
             )
             imageFile.delete()
             AiChatThumbnailStore.directory(context).deleteRecursively()
+        }
+    }
+
+    @Test
+    fun autoArchiveUsesLastRealMessageSkipsEmptyGreetingAndProtectedAndHonorsRestoreGrace() {
+        val day = AiChatArchivePolicy.DAY_MILLIS
+        val now = 1_000L * day
+        fun realSession(title: String, messageAt: Long): Long {
+            val id = databaseHelper.addAiChatSession(title, createdAt = messageAt - 10L)
+            databaseHelper.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.USER, content = "$title 问题", createdAt = messageAt - 5L
+            ))
+            databaseHelper.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.ASSISTANT, content = "$title 回答", createdAt = messageAt
+            ))
+            return id
+        }
+        val oldReal = realSession("旧真实", now - 30L * day)
+        val renamedOld = realSession("旧改名", now - 40L * day)
+        assertTrue(databaseHelper.updateAiChatSessionTitle(renamedOld, "新名字") > 0)
+        val recent = realSession("较新", now - 29L * day)
+        val empty = databaseHelper.addAiChatSession("空会话", createdAt = now - 50L * day)
+        val greetingOnly = databaseHelper.addAiChatSession("仅欢迎", createdAt = now - 50L * day)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = greetingOnly,
+            role = AiChatRole.ASSISTANT,
+            content = AgentLegacyGreeting.contents.first(),
+            createdAt = now - 50L * day
+        ))
+        val greetingThenReal = databaseHelper.addAiChatSession("欢迎后真实", createdAt = now - 50L * day)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = greetingThenReal,
+            role = AiChatRole.ASSISTANT,
+            content = AgentLegacyGreeting.contents.first(),
+            createdAt = now - 50L * day
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = greetingThenReal,
+            role = AiChatRole.USER,
+            content = "旧问题",
+            createdAt = now - 31L * day
+        ))
+        val protectedOld = realSession("受保护", now - 60L * day)
+        val oldRealUpdatedAt = requireNotNull(databaseHelper.getAiChatSessionById(oldReal)).updatedAt
+        val oldRealMessages = databaseHelper.getAiChatMessages(oldReal).map { it.content to it.createdAt }
+
+        val archived = databaseHelper.archiveEligibleAiChatSessions(now, 30, setOf(protectedOld))
+
+        assertEquals(3, archived)
+        assertEquals(listOf(oldReal, renamedOld, greetingThenReal).toSet(),
+            databaseHelper.getAiChatSessions(archived = true).map { it.id }.toSet())
+        assertEquals(setOf(recent, empty, greetingOnly, protectedOld),
+            databaseHelper.getAiChatSessions().map { it.id }.toSet())
+        assertFalse(databaseHelper.getAiChatSessionById(recent)!!.isArchived)
+        assertFalse(databaseHelper.getAiChatSessionById(empty)!!.isArchived)
+        assertFalse(databaseHelper.getAiChatSessionById(greetingOnly)!!.isArchived)
+        assertFalse(databaseHelper.getAiChatSessionById(protectedOld)!!.isArchived)
+        val archivedOld = requireNotNull(databaseHelper.getAiChatSessionById(oldReal))
+        assertTrue(archivedOld.isArchived)
+        assertEquals(oldRealUpdatedAt, archivedOld.updatedAt)
+        assertEquals(oldRealMessages, databaseHelper.getAiChatMessages(oldReal).map { it.content to it.createdAt })
+
+        // Restore records a separate grace start; no immediate re-archive and no message-time rewrite.
+        val restoredAt = now
+        assertTrue(databaseHelper.unarchiveAiChatSession(oldReal, restoredAt))
+        val restored = requireNotNull(databaseHelper.getAiChatSessionById(oldReal))
+        assertFalse(restored.isArchived)
+        assertEquals(restoredAt, restored.restoredAt)
+        assertEquals(oldRealUpdatedAt, restored.updatedAt)
+        databaseHelper.archiveEligibleAiChatSessions(restoredAt + 29L * day, 30, emptySet())
+        assertFalse(databaseHelper.getAiChatSessionById(oldReal)!!.isArchived)
+
+        // A real message after restore renews the timer from that message's time.
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = oldReal, role = AiChatRole.USER, content = "恢复后再问",
+            createdAt = restoredAt + 10L * day
+        ))
+        databaseHelper.archiveEligibleAiChatSessions(restoredAt + 31L * day, 30, emptySet())
+        assertFalse(databaseHelper.getAiChatSessionById(oldReal)!!.isArchived)
+        databaseHelper.archiveEligibleAiChatSessions(restoredAt + 41L * day, 30, emptySet())
+        assertTrue(databaseHelper.getAiChatSessionById(oldReal)!!.isArchived)
+    }
+
+    @Test
+    fun upgradeFrom46AddsArchiveColumnsAndKeepsExistingSessions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val sessionId = databaseHelper.addAiChatSession("旧结构会话", createdAt = 1_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.USER, content = "留在原地", createdAt = 1_100L
+        ))
+        databaseHelper.close()
+        val legacy = SQLiteDatabase.openDatabase(
+            context.getDatabasePath("CardTally.db").path, null, SQLiteDatabase.OPEN_READWRITE
+        )
+        legacy.execSQL("ALTER TABLE ai_chat_sessions RENAME TO ai_chat_sessions_v47")
+        legacy.execSQL(
+            "CREATE TABLE ai_chat_sessions (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ledger_id INTEGER)"
+        )
+        legacy.execSQL(
+            "INSERT INTO ai_chat_sessions (id, title, created_at, updated_at, ledger_id) " +
+                "SELECT id, title, created_at, updated_at, ledger_id FROM ai_chat_sessions_v47"
+        )
+        legacy.execSQL("DROP TABLE ai_chat_sessions_v47")
+        legacy.version = 46
+        legacy.close()
+
+        databaseHelper = DatabaseHelper(context)
+        val upgraded = requireNotNull(databaseHelper.getAiChatSessionById(sessionId))
+        assertEquals("旧结构会话", upgraded.title)
+        assertFalse(upgraded.isArchived)
+        assertEquals(0L, upgraded.archivedAt)
+        assertEquals(0L, upgraded.restoredAt)
+        assertEquals(listOf("留在原地"),
+            databaseHelper.getAiChatMessages(sessionId).map { message -> message.content })
+        databaseHelper.writableDatabase.rawQuery(
+            "PRAGMA table_info(ai_chat_sessions)", null
+        ).use { cursor ->
+            val names = buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(cursor.getColumnIndexOrThrow("name")))
+            }
+            assertTrue(names.containsAll(setOf("archived_at", "restored_at")))
+        }
+    }
+
+    @Test
+    fun manualArchiveUnarchiveAndDeleteAreLedgerScopedAndKeepFinancialDataAndAudit() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val currentLedger = requireNotNull(databaseHelper.getCurrentLedger()).id
+        val otherLedger = databaseHelper.addLedger("隔离账本")
+        val currentSession = databaseHelper.addAiChatSession("当前会话", createdAt = 1_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = currentSession, role = AiChatRole.USER, content = "保留消息", createdAt = 1_000L
+        ))
+        val otherSession = DatabaseHelper(context, otherLedger).use { other ->
+            val id = other.addAiChatSession("其他账本会话", createdAt = 1_000L)
+            other.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.USER, content = "其他消息", createdAt = 1_000L
+            ))
+            id
+        }
+        databaseHelper.addAsset(Asset(name = "钱包", amount = 100.0))
+        databaseHelper.addRecord(Record(date = "2026-12-01", amount = 12.0, category = "餐饮", type = 0))
+        val audit = AiRecordAuditStore(databaseHelper.writableDatabase)
+        audit.propose("archive-scope-audit", currentSession, currentLedger, "provider", "model",
+            "create_record", null, "fingerprint")
+
+        assertTrue(databaseHelper.archiveAiChatSession(currentSession, 100L))
+        assertTrue(databaseHelper.getAiChatSessionById(currentSession)!!.isArchived)
+        assertFalse(DatabaseHelper(context, otherLedger).use { it.archiveAiChatSession(currentSession, 100L) })
+        assertFalse(DatabaseHelper(context, otherLedger).use { it.unarchiveAiChatSession(currentSession, 200L) })
+        assertTrue(databaseHelper.unarchiveAiChatSession(currentSession, 200L))
+        assertFalse(databaseHelper.getAiChatSessionById(currentSession)!!.isArchived)
+        assertEquals(200L, databaseHelper.getAiChatSessionById(currentSession)!!.restoredAt)
+
+        assertTrue(DatabaseHelper(context, otherLedger).use { it.archiveAiChatSession(otherSession, 300L) })
+        assertNull(databaseHelper.getAiChatSessionById(otherSession))
+        assertTrue(databaseHelper.getAiChatSessions(archived = true).isEmpty())
+        assertEquals(listOf(otherSession),
+            DatabaseHelper(context, otherLedger).use { it.getAiChatSessions(archived = true).map { session -> session.id } })
+
+        assertFalse(databaseHelper.deleteAiChatSession(otherSession))
+        assertTrue(databaseHelper.deleteAiChatSession(currentSession))
+        assertNull(databaseHelper.getAiChatSessionById(currentSession))
+        assertTrue(databaseHelper.getAiChatMessages(currentSession).isEmpty())
+        assertEquals(1, databaseHelper.getAllRecords().size)
+        assertEquals(1, databaseHelper.getAllAssets().size)
+        assertEquals("proposed", audit.state("archive-scope-audit"))
+        DatabaseHelper(context, otherLedger).use { other ->
+            assertNotNull(other.getAiChatSessionById(otherSession))
+            assertEquals(listOf("其他消息"),
+                other.getAiChatMessages(otherSession).map { message -> message.content })
         }
     }
 }

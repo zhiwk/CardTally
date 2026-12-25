@@ -363,6 +363,7 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/text_agent_sessions_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
@@ -373,6 +374,16 @@
             android:textSize="22sp"
             android:textStyle="bold" />
 
+        <TextView
+            android:id="@+id/text_agent_sessions_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:text="@string/agent_archived_sessions_empty"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/recycler_agent_sessions"
             android:layout_width="match_parent"
@@ -382,6 +393,18 @@
             android:overScrollMode="never"
             android:paddingEnd="4dp"
             tools:listitem="@layout/item_agent_session" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/button_agent_archived_sessions"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:text="@string/agent_archived_sessions_entry"
+            android:textAllCaps="false"
+            android:textColor="?attr/colorOnSurface"
+            android:gravity="start|center_vertical" />
 
     </LinearLayout>
 

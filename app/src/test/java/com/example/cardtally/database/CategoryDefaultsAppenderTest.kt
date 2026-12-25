@@ -31,7 +31,7 @@ class CategoryDefaultsAppenderTest {
     @Test fun emptyDatabaseGetsTheEntireCatalogAndCanonicalOrder() {
         val rows = mutableListOf<Category>()
         append(rows)
-        assertEquals(144, rows.size)
+        assertEquals(86, rows.size)
         assertCatalogVisible(rows)
         DefaultCategoryCatalog.entries.zip(rows).forEach { (entry, row) ->
             assertEquals(entry.name, row.name)
@@ -51,13 +51,13 @@ class CategoryDefaultsAppenderTest {
         assertEquals(original, rows.take(2))
         assertTrue(rows.drop(2).filter { it.parentId == null && it.type == 0 }.all { it.sortOrder > 9 })
         assertTrue(rows.drop(2).filter { it.parentId == null && it.type == 1 }.all { it.sortOrder > 17 })
-        assertEquals(146, rows.size)
+        assertEquals(88, rows.size)
         assertCatalogVisible(rows)
     }
 
     @Test fun existingParentAndLeafAreReusedAndMissingChildrenFollowCustomChildren() {
         val parent = Category(id = 1, name = "餐饮食品", sortOrder = 4)
-        val breakfast = Category(id = 2, name = "餐饮", parentId = 1, sortOrder = 8, icon = "custom")
+        val breakfast = Category(id = 2, name = "正餐", parentId = 1, sortOrder = 8, icon = "custom")
         val custom = Category(id = 3, name = "夜宵", parentId = 1, sortOrder = 30)
         val rows = mutableListOf(parent, breakfast, custom)
         append(rows)
@@ -88,9 +88,9 @@ class CategoryDefaultsAppenderTest {
 
     @Test fun sameNamedNonLeafChildIsPreservedAndDefaultLeafRemainsAvailable() {
         val rows = mutableListOf(Category(id = 1, name = "餐饮食品"),
-            Category(id = 2, name = "餐饮", parentId = 1), Category(id = 3, name = "自定义", parentId = 2))
+            Category(id = 2, name = "正餐", parentId = 1), Category(id = 3, name = "自定义", parentId = 2))
         append(rows)
-        assertEquals(2, rows.count { it.name == "餐饮" && it.parentId == 1L })
+        assertEquals(2, rows.count { it.name == "正餐" && it.parentId == 1L })
         assertEquals(2L, rows.single { it.id == 3L }.parentId)
         assertCatalogVisible(rows)
     }

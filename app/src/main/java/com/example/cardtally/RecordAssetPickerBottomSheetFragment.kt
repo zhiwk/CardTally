@@ -51,6 +51,9 @@ class RecordAssetPickerBottomSheetFragment : AssetPickerSheetFragment() {
     override val pickerLedgerId: Long?
         get() = requireArguments().getLong(ARG_PICKER_LEDGER_ID).takeIf { it > 0L }
 
+    override val globalAssetScope: Boolean
+        get() = requireArguments().getBoolean(ARG_GLOBAL_ASSET_SCOPE)
+
     companion object {
         const val TAG = "record_asset_picker"
         const val RESULT_KEY = "record_asset_selected"
@@ -62,17 +65,20 @@ class RecordAssetPickerBottomSheetFragment : AssetPickerSheetFragment() {
         private const val ARG_SELECTED_ASSET_ID = "selected_asset_id"
         private const val ARG_PICKER_LEDGER_ID = "picker_ledger_id"
         private const val ARG_ALLOW_NO_ASSET = "allow_no_asset"
+        private const val ARG_GLOBAL_ASSET_SCOPE = "global_asset_scope"
 
         fun newInstance(
             selectDestination: Boolean,
             excludedAssetId: Long?,
             selectedAssetId: Long?,
             ledgerId: Long? = null,
-            allowNoAsset: Boolean = false
+            allowNoAsset: Boolean = false,
+            globalAssetScope: Boolean = false
         ) = RecordAssetPickerBottomSheetFragment().apply {
             arguments = Bundle().apply {
                 putBoolean(ARG_SELECT_DESTINATION, selectDestination)
                 putBoolean(ARG_ALLOW_NO_ASSET, allowNoAsset)
+                putBoolean(ARG_GLOBAL_ASSET_SCOPE, globalAssetScope)
                 excludedAssetId?.let { putLong(ARG_EXCLUDED_ASSET_ID, it) }
                 selectedAssetId?.let { putLong(ARG_SELECTED_ASSET_ID, it) }
                 ledgerId?.let { putLong(ARG_PICKER_LEDGER_ID, it) }

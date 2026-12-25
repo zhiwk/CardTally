@@ -173,139 +173,91 @@ class LedgerManagementFragment : Fragment() {
             alpha = if (isEnabled) 1f else .4f
         }
         root.findViewById<MaterialButton>(R.id.button_ledger_management_merge_selected).apply {
-            isEnabled = selectedLedgerIds.size >= 2 && selectedLedgerIds.map(::resolvePoolId).distinct().size == 1
+            isEnabled = selectedLedgerIds.size >= 2
         }
-    }
-
-    private fun resolvePoolId(ledgerId: Long): Long {
-        val visited = mutableSetOf<Long>()
-        var poolId = ledgerId
-        while (visited.add(poolId)) poolId = databaseHelper.getSharedSourceLedgerId(poolId) ?: break
-        return poolId
     }
 
     private fun renderAssets() {
         assetList.removeAllViews()
         val ledgers = databaseHelper.getLedgers()
-         val currentId = LedgerSession.getCurrentId(requireContext())
-        ledgers.groupBy { ledger -> resolvePoolId(ledger.id) }
-            .forEach { (poolId, poolLedgers) ->
-                val summary = databaseHelper.getLedgerAssetPoolSummary(poolId)
-                val poolTitle = if (poolLedgers.size > 1) {
-                    getString(R.string.ledger_management_asset_pool_shared)
-                } else {
-                    getString(R.string.ledger_management_asset_pool_independent)
-                }
-                assetList.addView(LinearLayout(requireContext()).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(0, 8.dp, 0, 4.dp)
-                    addView(TextView(requireContext()).apply {
-                        text = poolTitle
-                        textSize = 14f
-                        setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
-                        layoutParams = LinearLayout.LayoutParams(-1, -2)
-                    })
-                    addView(TextView(requireContext()).apply {
-                        text = getString(R.string.ledger_management_asset_pool_meta, summary.first, summary.second)
-                        textSize = 14f
-                        setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
-                    })
-                }, LinearLayout.LayoutParams(-1, -2))
-                val card = LinearLayout(requireContext()).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = GradientDrawable().apply { setColor(ThemeColorHelper.resolveCardSurface(requireContext())); cornerRadius = 12.dp.toFloat() }
-                    setPadding(12.dp, 8.dp, 12.dp, 8.dp)
-                }
-                poolLedgers.forEachIndexed { index, ledger ->
-                    val row = LinearLayout(requireContext()).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        minimumHeight = 64.dp
-                        setPadding(0, 4.dp, 0, 4.dp)
-                        background = GradientDrawable().apply {
-                            setColor(if (ledger.id in selectedLedgerIds) ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.surface_container_high)
-                                else android.graphics.Color.TRANSPARENT)
-                            cornerRadius = 8.dp.toFloat()
-                        }
-                        val selectedRoot = selectedLedgerIds.firstOrNull()?.let(::resolvePoolId)
-                        val available = !selectionMode || selectedRoot == null || selectedRoot == poolId
-                        alpha = if (available) 1f else .4f
-                        isClickable = true
-                        isFocusable = true
-                        isEnabled = available
-                        background = RippleDrawable(ColorStateList.valueOf(
-                            ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.surface_container_high)), background,
-                            GradientDrawable().apply { setColor(android.graphics.Color.WHITE); cornerRadius = 8.dp.toFloat() })
-                        setOnClickListener {
-                            if (selectionMode) {
-                                val selectedRoot = selectedLedgerIds.firstOrNull()?.let(::resolvePoolId)
-                                if (selectedRoot != null && selectedRoot != poolId && ledger.id !in selectedLedgerIds) {
-                                    return@setOnClickListener
-                                }
-                                if (!selectedLedgerIds.add(ledger.id)) selectedLedgerIds.remove(ledger.id)
-                                render()
-                            } else {
-                                showLedgerActions(ledger.id)
-                            }
-                        }
-                    }
-                    if (selectionMode) row.addView(AppCompatCheckBox(requireContext()).apply {
-                        isChecked = ledger.id in selectedLedgerIds
-                        isClickable = false
-                        isFocusable = false
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        gravity = Gravity.CENTER
-                        setPadding(0, 0, 0, 0)
-                        layoutParams = LinearLayout.LayoutParams(48.dp, 48.dp).apply {
-                            gravity = Gravity.CENTER_VERTICAL
-                        }
-                    })
-                    row.addView(ImageView(requireContext()).apply {
-                        setImageResource(resolveLedgerIcon(ledger))
-                        setColorFilter(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
-                        layoutParams = LinearLayout.LayoutParams(32.dp, 32.dp)
-                    })
-                    row.addView(LinearLayout(requireContext()).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(12.dp, 0, 0, 0)
-                        addView(TextView(requireContext()).apply {
-                            text = ledger.name
-                            textSize = 16f
-                            setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurface_light))
-                        })
-                        addView(TextView(requireContext()).apply {
-                            text = ledger.subtitle
-                            textSize = 14f
-                            setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
-                        })
-                        layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                    })
-                    if (ledger.id == currentId) row.addView(TextView(requireContext()).apply {
-                        text = getString(R.string.ledger_management_asset_pool_current)
-                        textSize = 12f
-                        setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
-                        setPadding(6.dp, 4.dp, 6.dp, 4.dp)
-                        background = GradientDrawable().apply {
-                            setColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.surface_container_high))
-                            cornerRadius = 4.dp.toFloat()
-                        }
-                    })
-                    if (!selectionMode) row.addView(ImageView(requireContext()).apply {
-                        setImageResource(R.drawable.ic_arrow_right)
-                        setColorFilter(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(20.dp, 20.dp).apply { marginStart = 8.dp })
-                    row.contentDescription = listOfNotNull(ledger.name, ledger.subtitle,
-                        if (ledger.id == currentId) getString(R.string.ledger_management_asset_pool_current) else null,
-                        if (selectionMode) getString(if (ledger.id in selectedLedgerIds) R.string.ledger_ui_checked else R.string.ledger_ui_unchecked) else null
-                    ).joinToString(", ")
-                    val rowParams = LinearLayout.LayoutParams(-1, -2).apply {
-                        if (index < poolLedgers.lastIndex) bottomMargin = 2.dp
-                    }
-                    card.addView(row, rowParams)
-                }
-                assetList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8.dp })
+        val currentId = LedgerSession.getCurrentId(requireContext())
+        val card = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(ThemeColorHelper.resolveCardSurface(requireContext()))
+                cornerRadius = 12.dp.toFloat()
             }
+            setPadding(12.dp, 8.dp, 12.dp, 8.dp)
+        }
+        ledgers.forEachIndexed { index, ledger ->
+            val row = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = 64.dp
+                setPadding(0, 4.dp, 0, 4.dp)
+                background = GradientDrawable().apply {
+                    setColor(if (ledger.id in selectedLedgerIds) ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.surface_container_high)
+                        else android.graphics.Color.TRANSPARENT)
+                    cornerRadius = 8.dp.toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (selectionMode) {
+                        if (!selectedLedgerIds.add(ledger.id)) selectedLedgerIds.remove(ledger.id)
+                        render()
+                    } else showLedgerActions(ledger.id)
+                }
+            }
+            if (selectionMode) row.addView(AppCompatCheckBox(requireContext()).apply {
+                isChecked = ledger.id in selectedLedgerIds
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(48.dp, 48.dp).apply { gravity = Gravity.CENTER_VERTICAL }
+            })
+            row.addView(ImageView(requireContext()).apply {
+                setImageResource(resolveLedgerIcon(ledger))
+                setColorFilter(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
+                layoutParams = LinearLayout.LayoutParams(32.dp, 32.dp)
+            })
+            row.addView(LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(12.dp, 0, 0, 0)
+                addView(TextView(requireContext()).apply {
+                    text = ledger.name
+                    textSize = 16f
+                    setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurface_light))
+                })
+                addView(TextView(requireContext()).apply {
+                    text = ledger.subtitle
+                    textSize = 14f
+                    setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
+                })
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            })
+            if (ledger.id == currentId) row.addView(TextView(requireContext()).apply {
+                text = getString(R.string.ledger_management_asset_pool_current)
+                textSize = 12f
+                setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
+                setPadding(6.dp, 4.dp, 6.dp, 4.dp)
+                background = GradientDrawable().apply {
+                    setColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.surface_container_high))
+                    cornerRadius = 4.dp.toFloat()
+                }
+            })
+            row.contentDescription = listOfNotNull(
+                ledger.name, ledger.subtitle,
+                if (ledger.id == currentId) getString(R.string.ledger_management_asset_pool_current) else null,
+                if (selectionMode) getString(if (ledger.id in selectedLedgerIds) R.string.ledger_ui_checked else R.string.ledger_ui_unchecked) else null
+            ).joinToString(", ")
+            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                if (index < ledgers.lastIndex) bottomMargin = 2.dp
+            })
+        }
+        assetList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8.dp })
     }
 
     private fun showLedgerActions(ledgerId: Long) {
@@ -314,6 +266,13 @@ class LedgerManagementFragment : Fragment() {
         val hasTargets = mergeTargets(ledgerId).isNotEmpty()
         showSheet(ledger.name) { content, dialog ->
             content.body.addView(sheetText(getString(R.string.ledger_ui_action_hint)))
+            content.body.addView(CategorySheetUi.button(
+                requireContext(),
+                getString(R.string.asset_availability_manage)
+            ) {
+                dialog.dismiss()
+                AssetAvailabilityDialog.forLedger(requireContext(), databaseHelper, ledger)
+            })
             content.body.addView(CategorySheetUi.button(requireContext(), getString(R.string.ledger_ui_merge_into), navigation = true) {
                 dialog.dismiss()
                 showMergeTargets(ledgerId)
@@ -337,7 +296,7 @@ class LedgerManagementFragment : Fragment() {
     }
 
     private fun mergeTargets(sourceId: Long): List<Ledger> = databaseHelper.getLedgers().filter {
-        databaseHelper.validateLedgerMerge(sourceId, it.id) == DatabaseHelper.LedgerMergeFailure.NONE
+        it.id != sourceId && databaseHelper.validateLedgerMerge(sourceId, it.id) == DatabaseHelper.LedgerMergeFailure.NONE
     }
 
     private fun showMergeTargets(sourceId: Long) {
@@ -379,8 +338,6 @@ class LedgerManagementFragment : Fragment() {
                 content.body.addView(sheetText(getString(R.string.ledger_ui_delete_item, ledger.name,
                     databaseHelper.getLedgerRecordCount(ledger.id)), 16f))
             }
-            val removesPool = ledgers.groupBy { resolvePoolId(it.id) }.values.any { members -> members.all { it.id in deleting } }
-            content.body.addView(sheetText(getString(if (removesPool) R.string.ledger_ui_delete_pool_warning else R.string.ledger_ui_delete_shared_warning)))
             content.body.addView(sheetText(getString(R.string.ledger_ui_delete_warning)))
             val confirm = CategorySheetUi.button(requireContext(), getString(R.string.ledger_ui_delete_confirm), primary = true, danger = true) {
                 if (databaseHelper.deleteLedgers(deleting)) {
@@ -411,10 +368,6 @@ class LedgerManagementFragment : Fragment() {
     private fun chooseBatchMergeTarget(selected: Set<Long>) {
         val ledgers = databaseHelper.getLedgers()
         if (selected.size < 2 || !selected.all { id -> ledgers.any { it.id == id } }) return
-        if (selected.map(::resolvePoolId).distinct().size != 1) {
-            Toast.makeText(requireContext(), R.string.ledger_management_merge_cross_group, Toast.LENGTH_LONG).show()
-            return
-        }
         val masterId = databaseHelper.getMasterLedgerId()
         val targets = ledgers.filter { it.id in selected && (it.id == masterId || masterId !in selected) }
         showSheet(getString(R.string.ledger_management_merge_keep_title)) { content, dialog ->

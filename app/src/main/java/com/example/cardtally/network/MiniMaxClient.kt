@@ -77,6 +77,14 @@ fun interface AiChatSender {
         return MiniMaxRequestHandle {}
     }
 
+    fun sendVisionChatWithPrompt(
+        config: MiniMaxConfig,
+        messages: List<AiChatMessage>,
+        imageDataUrl: String,
+        systemPrompt: String,
+        callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle = sendVisionChat(config, messages, imageDataUrl, callback)
+
     /** Ordinary chat with an optional system/persona prompt; fakes may keep overriding sendChat. */
     fun sendPromptChat(
         config: MiniMaxConfig,
@@ -141,6 +149,16 @@ class MiniMaxClient(
         messages: List<AiChatMessage>,
         imageDataUrl: String,
         callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle = sendVisionChatWithPrompt(
+        config, messages, imageDataUrl, "", callback
+    )
+
+    override fun sendVisionChatWithPrompt(
+        config: MiniMaxConfig,
+        messages: List<AiChatMessage>,
+        imageDataUrl: String,
+        systemPrompt: String,
+        callback: (MiniMaxChatResult) -> Unit
     ): MiniMaxRequestHandle {
         val normalized = config.normalized()
         if (!AiVisionCapabilities.supportsOfficialDeepSeekFlash(normalized) ||
@@ -157,6 +175,7 @@ class MiniMaxClient(
         }
         return sendConfigured(
             normalized, messages, imageDataUrl, visionClient, prepareBodyOffMain = true,
+            systemPrompt = systemPrompt,
             callback = callback
         )
     }

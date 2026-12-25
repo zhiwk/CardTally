@@ -94,7 +94,7 @@ internal object AiRecordAdvice {
     /** Meal-category ranking must be scoped to returned leaf categories, never guessed IDs. */
     fun requiresMealCategoryScope(request: String): Boolean =
         Regex(
-            """吃|饭|餐|食物|食品|饮料|饮品|零食|小吃|水果|糕点|甜点|食材|咖啡|奶茶|酒水|meal|food|dining|restaurant|lunch|dinner|breakfast|snack|beverage|drink|fruit|dessert|ingredient|coffee|tea""",
+            """吃|饭|餐|正餐|食物|食品|饮料|饮品|零食|小吃|水果|糕点|甜点|食材|咖啡|奶茶|酒水|meal|food|dining|restaurant|lunch|dinner|breakfast|snack|beverage|drink|fruit|dessert|ingredient|coffee|tea""",
             RegexOption.IGNORE_CASE
         )
             .containsMatchIn(request)

@@ -1,0 +1,4 @@
+<resources>
+    <string name="profile_default_expense_account">默认支出账户</string>
+    <string name="profile_default_income_account">默认收入账户</string>
+</resources>

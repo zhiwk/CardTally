@@ -29,6 +29,15 @@
             android:orientation="vertical">
             <TextView android:id="@+id/text_recurring_name" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/onSurface_light" android:textSize="16sp" android:fontFamily="sans-serif-medium" />
             <TextView android:id="@+id/text_recurring_meta" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/onSurfaceVariant_light" android:textSize="12sp" />
+            <TextView
+                android:id="@+id/text_recurring_account_warning"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/recurring_account_reselect"
+                android:textColor="?attr/colorError"
+                android:textSize="12sp"
+                android:visibility="gone" />
         </LinearLayout>
         <TextView android:id="@+id/text_recurring_amount" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:textColor="@color/onSurface_light" android:textSize="15sp" android:fontFamily="sans-serif-medium" />
     </LinearLayout>

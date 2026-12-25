@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_asset_edit">Edit asset</string>
+    <string name="asset_form_availability_label">Available ledgers</string>
+    <string name="menu_asset_balance_adjust">Adjust balance</string>
+    <string name="archived_assets_note">Archived assets are excluded from totals. Swipe for restore or permanent-delete actions.</string>
+    <string name="asset_page_hide_amounts">Hide asset balances</string>
+    <string name="asset_page_show_amounts">Show asset balances</string>
+    <string name="asset_page_included_in_total">Included in asset total</string>
+    <string name="asset_page_excluded_from_total">Excluded from asset total</string>
+    <string name="asset_page_all_ledgers">Available in all ledgers</string>
+    <string name="asset_page_selected_ledgers">Available ledgers: %1$s</string>
+    <string name="asset_page_section_summary">%1$d items · Total %2$s</string>
+    <string name="asset_page_expand_section">Expand asset group</string>
+    <string name="asset_page_collapse_section">Collapse asset group</string>
+    <string name="asset_balance_adjust_title">Adjust asset balance</string>
+    <string name="asset_balance_adjust_message">Saving records a balance-adjustment event, not income or expense.</string>
+    <string name="asset_balance_adjust_confirm">Save adjustment</string>
+    <string name="asset_balance_adjust_input">New asset balance</string>
+    <string name="asset_balance_adjust_invalid">Enter a valid amount</string>
+    <string name="asset_balance_adjust_success">Balance adjusted</string>
+    <string name="asset_balance_adjust_failed">Balance adjustment failed. Try again.</string>
+    <string name="asset_delete_impact_counts">Bill references: %1$d; valid undo references: %2$d; recurring references: %3$d; default-asset ledgers: %4$d.</string>
+    <string name="asset_delete_impact_ledgers">Related ledgers: %1$s</string>
+    <string name="asset_delete_block_missing">The asset no longer exists.</string>
+    <string name="asset_delete_block_not_archived">Archive the asset before permanently deleting it.</string>
+    <string name="asset_delete_block_bills">Bill references prevent permanent deletion.</string>
+    <string name="asset_delete_block_undo">An active deletion-undo reference prevents permanent deletion.</string>
+    <string name="asset_delete_block_recurring">Recurring-task references prevent permanent deletion.</string>
+    <string name="asset_delete_block_default">A ledger default-asset setting prevents permanent deletion.</string>
+    <string name="asset_delete_confirm_with_impact">Permanently delete this asset? This cannot be undone.</string>
+    <string name="asset_delete_confirm">Permanently delete</string>
+    <string name="asset_delete_forbidden">This asset cannot be permanently deleted yet. References were retained.</string>
+    <string name="asset_history_filter_all">All ledgers</string>
+    <string name="asset_history_filter_title">Filter history by ledger</string>
+    <string name="asset_history_filter_empty">No asset history matches this ledger</string>
+    <string name="asset_history_filter_unknown">Unlinked/unknown ledger</string>
+    <string name="asset_history_scan_next">Continue checking older unlinked history</string>
+</resources>

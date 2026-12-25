@@ -176,7 +176,13 @@ class RecurringRecordEditFragment : Fragment() {
             RecordAssetPickerBottomSheetFragment.RESULT_KEY,
             viewLifecycleOwner
         ) { _, result ->
-            val asset = database.getAllAssets(ledgerId).firstOrNull {
+            val assets = if (type == 2) {
+                database.getAllAssets()
+            } else {
+                val selectedLedgerId = ledgerId ?: return@setFragmentResultListener
+                database.getLedgerAvailableAssets(selectedLedgerId)
+            }
+            val asset = assets.firstOrNull {
                 it.id == result.getLong(RecordAssetPickerBottomSheetFragment.RESULT_ASSET_ID)
             } ?: return@setFragmentResultListener
             onAssetPickerSelected(
@@ -296,7 +302,6 @@ class RecurringRecordEditFragment : Fragment() {
                     ledgerId = ledger.id
                     ledgerName = ledger.name
                     categoryId = null; categoryName = ""; categoryPath = null; categoryDisplayPath = null
-                    assetId = null; assetSource = null; destinationAssetId = null; destinationAssetSource = null
                     dialog.dismiss(); bindLabels()
                 }
             }
@@ -369,7 +374,8 @@ class RecurringRecordEditFragment : Fragment() {
             selectDestination,
             if (selectDestination) assetId else destinationAssetId,
             if (selectDestination) destinationAssetId else assetId,
-            ledgerId
+            ledgerId,
+            globalAssetScope = type == 2
         )
             .show(parentFragmentManager, RecordAssetPickerBottomSheetFragment.TAG)
     }
@@ -705,7 +711,12 @@ class RecurringRecordEditFragment : Fragment() {
 
     private fun saveDraft(item: RecurringRecord, choice: RecurringStartChoice? = null) {
         val result = runCatching { database.saveRecurringEdit(item, choice) }.getOrElse {
-            Toast.makeText(requireContext(), R.string.recurring_save_failed, Toast.LENGTH_SHORT).show()
+            val message = if (it.message == "Asset unavailable") {
+                R.string.recurring_account_unavailable
+            } else {
+                R.string.recurring_save_failed
+            }
+            Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
             return
         }
         when (result) {

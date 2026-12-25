@@ -14,6 +14,7 @@ import com.example.cardtally.adapter.AiRecordPreviewRenderer
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiClarificationCard
 import com.example.cardtally.model.AiLocalNotice
 import com.example.cardtally.model.AiToolCard
 import com.example.cardtally.model.AiToolCardType
@@ -50,6 +51,8 @@ internal class AiRecordAssistant(
     private val onComplete: (Completion) -> Unit,
     private val transport: RecordToolTransport = OkHttpRecordToolTransport(),
     private val clarificationFollowUp: Boolean = false,
+    private val priorClarificationCard: AiClarificationCard? = null,
+    private val priorClarificationUserText: String? = null,
     private val onEditCreateProposal: (
         AiRecordEngine.Plan,
         View,
@@ -82,6 +85,8 @@ internal class AiRecordAssistant(
     )
 
     private val db = DatabaseHelper(context, ledgerId)
+    private val continuationPriorCard = if (clarificationFollowUp) priorClarificationCard else null
+    private val continuationPriorUserText = if (clarificationFollowUp) priorClarificationUserText else null
     private val engine = AiRecordEngine(context, db)
     private val audit get() = AiRecordAuditStore(db.writableDatabase)
     private val main = Handler(Looper.getMainLooper())
@@ -92,6 +97,7 @@ internal class AiRecordAssistant(
     private var analysisFuture: Future<*>? = null
     private var analysisCancellationSignal: CancellationSignal? = null
     private var pending: AiRecordEngine.Plan? = null
+    private var pendingWireCall: RecordToolProtocol.Call? = null
     private var pendingReasoningContent: String? = null
     private var pendingLocallyEdited = false
     private var operationId: String? = null
@@ -112,6 +118,9 @@ internal class AiRecordAssistant(
     private var clarificationIntent = false
     private var localPaymentHint: String? = null
     private var forceApproximateAmount = false
+    private var localDirectory: AiRecordLocalDirectory? = null
+    private var directoryPayload: String? = null
+    private var directorySelectionNeedsClarification = false
     private val allowedCategoryIds = mutableSetOf<Long>()
     private val allowedAssetIds = mutableSetOf<Long>()
     private val allowedAssetNames = mutableMapOf<Long, String>()
@@ -147,6 +156,28 @@ internal class AiRecordAssistant(
             RecordClarificationProtocol.isSingleCreateIntent(content))
         localPaymentHint = RecordClarificationProtocol.paymentChannelHint(content)
         forceApproximateAmount = RecordClarificationProtocol.hasApproximateWording(content)
+        localDirectory = null
+        directoryPayload = null
+        directorySelectionNeedsClarification = false
+        val candidateDirectory = if (clarificationIntent) AiRecordLocalDirectory.current(db) else null
+        if (candidateDirectory != null &&
+            AiAssistantSettingsHelper.textDirectoryConsentDecision(
+                context, config, ledgerId, candidateDirectory.scopeFingerprint()
+            ) == true
+        ) {
+            val candidate = candidateDirectory
+            val payload = candidate.payload()
+            val contextBudget = minOf(4_000, AiAssistantSettingsHelper.getContextSettings(context).windowTokens / 4)
+            if (AiContextPolicy.estimateTokens(payload) <= contextBudget) {
+                localDirectory = candidate
+                directoryPayload = payload
+                allowedCategoryIds.addAll(candidate.categories().map { it.id })
+                allowedAssetIds.addAll(candidate.accounts().map { it.id })
+                candidate.accounts().forEach { allowedAssetNames[it.id] = it.name }
+            } else {
+                onLocalResult(context.getString(R.string.ai_record_directory_too_large))
+            }
+        }
         val persona = AiAssistantSettingsHelper.getEffectiveAssistantPrompt(context)
         val requestedRanges = requestedPeriods.map { "${it.start} through ${it.end}" }
         val fixedOverhead = AiContextPolicy.estimateTokens(
@@ -155,11 +186,13 @@ internal class AiRecordAssistant(
                 requestedRanges = requestedRanges,
                 readOnlyHistoryContext = true,
                 clarificationContinuation = continuation,
-                personaPrompt = persona
+                personaPrompt = persona,
+                temporaryDirectoryIds = localDirectory != null
             ).getString("content")
         ) + AiContextPolicy.estimateTokens(RecordToolProtocol.tools().toString()) +
             AiContextPolicy.OVERHEAD_MARGIN_TOKENS
-        val currentInputTokens = AiContextPolicy.estimateTokens(content)
+        val currentInputTokens = AiContextPolicy.estimateTokens(content) +
+            (directoryPayload?.let { AiContextPolicy.estimateTokens(it) } ?: 0)
         val contextPlan = AiContextPolicy.resolve(
             AiAssistantSettingsHelper.getContextSettings(context),
             fixedOverhead,
@@ -180,9 +213,12 @@ internal class AiRecordAssistant(
             requestedRanges = requestedRanges,
             readOnlyHistoryContext = flattenHistory,
             clarificationContinuation = continuation,
-            personaPrompt = persona
+            personaPrompt = persona,
+            temporaryDirectoryIds = localDirectory != null
         ))
-        RecordToolProtocol.appendToolUserContext(messages, approvedHistory, content, flattenHistory)
+        RecordToolProtocol.appendToolUserContext(
+            messages, approvedHistory, content, flattenHistory, directoryPayload
+        )
         if (adviceRequested) onLocalResult(context.getString(R.string.ai_record_analyzing))
         request()
         return handle
@@ -192,6 +228,11 @@ internal class AiRecordAssistant(
         AiAssistantSettingsHelper.getRecordToolsEnabled(context) &&
         AiAssistantSettingsHelper.getMiniMaxConfig(context) == config &&
         LedgerSession.getCurrentId(context) == ledgerId &&
+        (localDirectory == null ||
+            (AiAssistantSettingsHelper.textDirectoryConsentDecision(
+                context, config, ledgerId, localDirectory?.scopeFingerprint().orEmpty()
+            ) == true &&
+                localDirectory?.stillCurrent(db) == true)) &&
         AiAssistantSettingsHelper.getActiveSessionId(context) == sessionId &&
         db.getAiChatSessionById(sessionId)?.ledgerId == ledgerId
 
@@ -283,7 +324,7 @@ internal class AiRecordAssistant(
         }
         if (clarificationIntent) {
             val parsed = RecordClarificationProtocol.parse(rawText)
-            val draft = parsed.draft
+            val draft = parsed.draft?.let(::mapDirectoryDraft)
             when {
                 parsed.hadMarker && writeCount > 0 -> finish(
                     context.getString(R.string.ai_record_write_finished), isError = true,
@@ -299,7 +340,11 @@ internal class AiRecordAssistant(
                             allowedAssetIds = allowedAssetIds,
                             paymentChannelHint = localPaymentHint,
                             forceApproximateAmount = forceApproximateAmount,
-                            rawUserText = currentUserRequest
+                            rawUserText = currentUserRequest,
+                            priorCard = continuationPriorCard,
+                            priorUserText = continuationPriorUserText,
+                            explicitDirectoryAssetIds = localDirectory?.accounts()
+                                ?.mapTo(mutableSetOf()) { it.id }.orEmpty()
                         )
                     } catch (_: Exception) {
                         null
@@ -459,7 +504,7 @@ internal class AiRecordAssistant(
             currentUserRequest.containsExactPhrase(it)
         }
         val localAssetMatches = if (accountFilterCue) {
-            db.getAllAssets().filter { currentUserRequest.containsExactPhrase(it.name) }
+            db.getLedgerAvailableAssets().filter { currentUserRequest.containsExactPhrase(it.name) }
                 .associate { it.id to it.name }
         } else emptyMap()
         val accountMatches = optionMatches + localAssetMatches
@@ -595,7 +640,7 @@ internal class AiRecordAssistant(
                 .filterNot {
                     deferAggregateUntilSeparateCall && it.name == "analyze_records"
                 }
-                .map(engine::prepare)
+                .map { engine.prepare(mapDirectoryCall(it)) }
                 .sortedBy { if (it.call.name == "record_options") 0 else 1 }
             val results = linkedMapOf<String, JSONObject>()
             if (deferAggregateUntilSeparateCall) {
@@ -620,14 +665,20 @@ internal class AiRecordAssistant(
                 audit.propose(op, sessionId, ledgerId, origin, config.model,
                     plan.call.name, plan.targetId, plan.fingerprint)
                 val execution = engine.executeWithReceipt(plan, op)
-                val result = execution.result
+                val localResult = execution.result
+                recordToolResultIds(plan.call, localResult)
+                val result = if (plan.call.name == "record_options" && localDirectory != null) {
+                    if (localResult.optBoolean("has_more")) {
+                        throw IllegalArgumentException("option catalog exceeded safe complete page")
+                    }
+                    localDirectory!!.replaceOptionsWithTokens(localResult)
+                } else localResult
                 if (plan.call.name == "analyze_records" && result.optBoolean("success")) {
                     aggregateQueryExecuted = true
                     aggregateQueryComplete = result.optJSONObject("analysis")?.optBoolean("complete") == true
                 }
-                recordToolResultIds(plan.call, result)
                 results[plan.call.id] = result
-                val receipt = engine.receipt(plan, result, execution.card)
+                val receipt = engine.receipt(plan, localResult, execution.card)
                 operationId = null
                 recordReceipt(receipt)
                 if (!active) return
@@ -653,10 +704,116 @@ internal class AiRecordAssistant(
         }
     }
 
-    private fun shouldConvertCreateToClarification(tool: RecordToolProtocol.Call): Boolean =
-        tool.name == "create_record" &&
-            clarificationIntent && !adviceRequested &&
-            (forceApproximateAmount || localPaymentHint != null)
+    private fun shouldConvertCreateToClarification(tool: RecordToolProtocol.Call): Boolean {
+        if (tool.name != "create_record" || !clarificationIntent || adviceRequested) return false
+        if (directorySelectionNeedsClarification) return true
+        if (continuationPriorCard != null) return true
+        if (forceApproximateAmount || localPaymentHint != null) return true
+        return transferCreateConflictsWithLocalText(tool)
+    }
+
+    private fun mapDirectoryCall(call: RecordToolProtocol.Call): RecordToolProtocol.Call {
+        val directory = localDirectory ?: return call
+        if (call.name !in RecordToolProtocol.writeNames) return call
+        val args = JSONObject(call.arguments)
+        val type = args.optInt("type", -1)
+        var invalidSelection = false
+        if (args.has("category_id") && !args.isNull("category_id")) {
+            val category = exactDirectoryToken(args.opt("category_id"))
+                ?.let { directory.categoryForToken(it, type.takeIf { value -> value in 0..1 }) }
+            if (category == null) {
+                args.remove("category_id")
+                invalidSelection = true
+            } else {
+                args.put("category_id", category.id)
+            }
+        }
+        fun mappedAsset(key: String): com.example.cardtally.model.Asset? {
+            if (!args.has(key) || args.isNull(key)) return null
+            val asset = exactDirectoryToken(args.opt(key))?.let(directory::assetForToken)
+            if (asset == null) {
+                args.remove(key)
+                invalidSelection = true
+                return null
+            }
+            args.put(key, asset.id)
+            return asset
+        }
+        val source = mappedAsset("asset_id")
+        val destination = mappedAsset("destination_asset_id")
+        val accountEvidenceText = listOfNotNull(continuationPriorUserText, currentUserRequest)
+            .joinToString("\n")
+        if (type == 2) {
+            if (source == null || destination == null ||
+                !directory.validTransferEvidence(
+                    currentUserRequest, source, destination, continuationPriorUserText
+                )
+            ) {
+                args.remove("asset_id")
+                args.remove("destination_asset_id")
+                invalidSelection = true
+            }
+        } else if (type in 0..1 && source != null &&
+            !directory.validExpenseOrIncomeAccountEvidence(accountEvidenceText, source, type)
+        ) {
+            args.put("asset_id", JSONObject.NULL)
+            invalidSelection = true
+        }
+        if (invalidSelection) directorySelectionNeedsClarification = true
+        return call.copy(arguments = args.toString())
+    }
+
+    private fun exactDirectoryToken(value: Any?): Long? {
+        val number = value as? Number ?: return null
+        return number.toString().toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    private fun mapDirectoryDraft(draft: RecordClarificationProtocol.Draft):
+        RecordClarificationProtocol.Draft {
+        val directory = localDirectory ?: return draft
+        val type = draft.type
+        val category = draft.categoryId?.let { directory.categoryForToken(it, type) }
+        val source = draft.assetId?.let(directory::assetForToken)
+        val destination = draft.destinationAssetId?.let(directory::assetForToken)
+        val accountEvidenceText = listOfNotNull(continuationPriorUserText, currentUserRequest)
+            .joinToString("\n")
+        val validTransfer = when (type) {
+            2 -> directory.validTransferEvidence(
+                currentUserRequest, source, destination, continuationPriorUserText
+            )
+            null -> source == null && destination == null
+            else -> true
+        }
+        val validExpenseAsset = when (type) {
+            0, 1 -> source == null ||
+                directory.validExpenseOrIncomeAccountEvidence(accountEvidenceText, source, type)
+            null -> source == null
+            else -> true
+        }
+        return draft.copy(
+            categoryId = category?.id,
+            assetId = source?.id.takeIf { validTransfer && validExpenseAsset },
+            destinationAssetId = destination?.id.takeIf { validTransfer }
+        )
+    }
+
+    private fun transferCreateConflictsWithLocalText(tool: RecordToolProtocol.Call): Boolean {
+        val args = runCatching { JSONObject(tool.arguments) }.getOrNull() ?: return false
+        if (args.optInt("type", -1) != 2) return false
+        val source = args.optLong("asset_id", 0L).takeIf { it > 0L }
+        val destination = args.optLong("destination_asset_id", 0L).takeIf { it > 0L }
+        val accounts = db.getLedgerAvailableAssets().map {
+            AiRecordLocalTransferAccounts.Account(it.id, it.name)
+        }
+        val matched = AiRecordLocalTransferAccounts.resolve(
+            currentText = currentUserRequest,
+            priorText = null,
+            accounts = accounts,
+            draftSourceId = source,
+            draftDestinationId = destination
+        )
+        return matched.sourceId != source || matched.destinationId != destination
+    }
 
     private fun propose(tool: RecordToolProtocol.Call, responseReasoning: String? = null) {
         if (structuredQueryRequired &&
@@ -691,7 +848,7 @@ internal class AiRecordAssistant(
                     args.put("asset_ids", JSONArray(completeScope.assetNames.keys.sorted()))
                 }
                 tool.copy(arguments = args.toString())
-            } else tool
+            } else mapDirectoryCall(tool)
             validateStructuredToolSource(scoped)
             scoped
         } catch (_: Exception) {
@@ -720,8 +877,8 @@ internal class AiRecordAssistant(
         val op = UUID.randomUUID().toString()
         operationId = op
         try {
-            if (shouldConvertCreateToClarification(tool)) {
-                val args = JSONObject(tool.arguments)
+            if (shouldConvertCreateToClarification(effectiveTool)) {
+                val args = JSONObject(effectiveTool.arguments)
                 val draft = RecordClarificationProtocol.draftFromCreateArguments(args)
                 if (draft != null) {
                     // An unexecuted write suggestion follows the deferred-write audit rule:
@@ -736,7 +893,11 @@ internal class AiRecordAssistant(
                             allowedAssetIds = allowedAssetIds,
                             paymentChannelHint = localPaymentHint,
                             forceApproximateAmount = forceApproximateAmount,
-                            rawUserText = currentUserRequest
+                            rawUserText = currentUserRequest,
+                            priorCard = continuationPriorCard,
+                            priorUserText = continuationPriorUserText,
+                            explicitDirectoryAssetIds = localDirectory?.accounts()
+                                ?.mapTo(mutableSetOf()) { it.id }.orEmpty()
                         )
                     } catch (_: Exception) {
                         null
@@ -757,6 +918,7 @@ internal class AiRecordAssistant(
             audit.propose(op, sessionId, ledgerId, origin, config.model, tool.name, plan.targetId, plan.fingerprint)
             if (RecordToolProtocol.requiresConfirmation(tool.name)) {
                 pending = plan
+                pendingWireCall = tool
                 pendingReasoningContent = replayReasoning(responseReasoning)
                 pendingLocallyEdited = false
                 onPending(plan)
@@ -771,7 +933,13 @@ internal class AiRecordAssistant(
             } else {
                 val execution = engine.executeWithReceipt(plan, op)
                 recordToolResultIds(plan.call, execution.result)
-                continueAfterExecution(plan, execution.result, execution.card, responseReasoning)
+                val result = if (plan.call.name == "record_options" && localDirectory != null) {
+                    if (execution.result.optBoolean("has_more")) {
+                        throw IllegalArgumentException("option catalog exceeded safe complete page")
+                    }
+                    localDirectory!!.replaceOptionsWithTokens(execution.result)
+                } else execution.result
+                continueAfterExecution(plan, result, execution.card, responseReasoning)
             }
         } catch (error: Exception) {
             // A rejected suggestion never reaches a write or a provider continuation.
@@ -1019,6 +1187,8 @@ internal class AiRecordAssistant(
         if (engine.isExpired(plan)) { expire(); return }
         val op = operationId ?: return
         pending = null // Consume before any SQLite operation: double clicks cannot execute twice.
+        val wireCall = pendingWireCall
+        pendingWireCall = null
         val responseReasoning = pendingReasoningContent
         pendingReasoningContent = null
         dialog?.dismiss()
@@ -1034,7 +1204,9 @@ internal class AiRecordAssistant(
                 // Local edits are never appended to a provider tool round or sent back as a result.
                 finish("")
             } else {
-                continueAfterExecution(plan, execution.result, execution.card, responseReasoning)
+                continueAfterExecution(
+                    plan, execution.result, execution.card, responseReasoning, wireCall
+                )
             }
         } catch (error: Exception) {
             audit.finish(op, "failed")
@@ -1052,13 +1224,18 @@ internal class AiRecordAssistant(
         plan: AiRecordEngine.Plan,
         result: JSONObject,
         card: AiToolCard?,
-        responseReasoning: String? = null
+        responseReasoning: String? = null,
+        wireCall: RecordToolProtocol.Call? = null
     ) {
         val receipt = engine.receipt(plan, result, card)
         operationId = null
         recordReceipt(receipt)
-        messages.put(RecordToolProtocol.assistantCall(plan.call, replayReasoning(responseReasoning)))
-        messages.put(RecordToolProtocol.toolResult(plan.call, result))
+        val callForModel = wireCall ?: plan.call
+        val resultForModel = if (localDirectory != null &&
+            plan.call.name in RecordToolProtocol.writeNames && result.optBoolean("success")
+        ) JSONObject().put("success", true) else result
+        messages.put(RecordToolProtocol.assistantCall(callForModel, replayReasoning(responseReasoning)))
+        messages.put(RecordToolProtocol.toolResult(callForModel, resultForModel))
         request()
     }
 
@@ -1134,6 +1311,7 @@ internal class AiRecordAssistant(
         analysisFuture = null
         analysisExecutor.shutdownNow()
         pending = null
+        pendingWireCall = null
         pendingReasoningContent = null
         dialog?.dismiss()
         dialog = null

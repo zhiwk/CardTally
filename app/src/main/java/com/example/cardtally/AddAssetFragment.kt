@@ -58,6 +58,8 @@ class AddAssetFragment : Fragment() {
     private lateinit var chipGroupType: ChipGroup
     private lateinit var btnSave: Button
     private lateinit var switchIncludeTotal: SwitchCompat
+    private lateinit var cardAssetAvailability: View
+    private lateinit var textAssetAvailabilitySummary: TextView
     private lateinit var databaseHelper: DatabaseHelper
     private var editingAsset: Asset? = null
     private var selectedTypeLabel: String? = null
@@ -78,6 +80,8 @@ class AddAssetFragment : Fragment() {
         chipGroupType = view.findViewById(R.id.chip_group_type)
         btnSave = view.findViewById(R.id.btn_save)
         switchIncludeTotal = view.findViewById(R.id.switch_include_total)
+        cardAssetAvailability = view.findViewById(R.id.card_asset_availability)
+        textAssetAvailabilitySummary = view.findViewById(R.id.text_asset_availability_summary)
         val textTitle = view.findViewById<TextView>(R.id.text_title)
         val btnDelete = view.findViewById<Button>(R.id.btn_delete)
         AmountKeypadController(
@@ -107,6 +111,21 @@ class AddAssetFragment : Fragment() {
             btnSave.text = getString(R.string.asset_update_cta)
             btnDelete.visibility = View.VISIBLE
             btnDelete.setOnClickListener { archiveAsset() }
+            cardAssetAvailability.visibility = View.VISIBLE
+            updateAvailabilitySummary()
+            view.findViewById<View>(R.id.row_asset_availability).setOnClickListener {
+                val asset = editingAsset ?: return@setOnClickListener
+                val dialogAsset = asset.copy(
+                    name = editName.text.toString().trim().ifEmpty { asset.name }
+                )
+                AssetAvailabilityDialog.forAsset(
+                    requireContext(),
+                    databaseHelper,
+                    dialogAsset
+                ) {
+                    if (isAdded) updateAvailabilitySummary()
+                }
+            }
         }
 
         val initialType = loadedAsset?.type?.let(AssetType::fromDatabaseValue)
@@ -230,6 +249,15 @@ class AddAssetFragment : Fragment() {
         } else {
             Toast.makeText(requireContext(), getString(if (isEditMode) R.string.toast_update_failed else R.string.asset_toast_add_failed), Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun updateAvailabilitySummary() {
+        val assetId = editingAsset?.id ?: return
+        textAssetAvailabilitySummary.text = AssetAvailabilityDialog.assetScopeSummary(
+            requireContext(),
+            databaseHelper,
+            assetId
+        )
     }
 
     private fun currentState(): AssetFormState {

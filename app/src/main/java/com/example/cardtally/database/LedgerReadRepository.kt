@@ -75,10 +75,9 @@ internal class LedgerReadRepository(
         arrayOf(ledgerId.toString())
     ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
 
-    fun canManageAsset(assetId: Long, currentLedgerId: Long): Boolean = readableDatabase().rawQuery(
-        "SELECT 1 FROM ${columns.assetsTable} WHERE ${columns.assetId} = ? " +
-            "AND ${columns.assetLedgerId} = ? LIMIT 1",
-        arrayOf(assetId.toString(), currentLedgerId.toString())
+    fun canManageAsset(assetId: Long, @Suppress("UNUSED_PARAMETER") currentLedgerId: Long): Boolean = readableDatabase().rawQuery(
+        "SELECT 1 FROM ${columns.assetsTable} WHERE ${columns.assetId} = ? LIMIT 1",
+        arrayOf(assetId.toString())
     ).use { it.moveToFirst() }
 
     fun getLedgerRecordCount(ledgerId: Long): Int = readableDatabase().rawQuery(

@@ -8,9 +8,10 @@ import com.example.cardtally.util.Money
 internal class RecordWriteValidator(
     private val findCategory: (SQLiteDatabase, Long) -> com.example.cardtally.model.Category?,
     private val categoryHasChildren: (SQLiteDatabase, Long) -> Boolean,
-    private val isAvailableAsset: (SQLiteDatabase, Long) -> Boolean
+    private val isAvailableAsset: (SQLiteDatabase, Long) -> Boolean,
+    private val isActiveAsset: (SQLiteDatabase, Long) -> Boolean
 ) {
-    fun validate(db: SQLiteDatabase, record: Record) {
+    fun validate(db: SQLiteDatabase, record: Record, preservedAssetIds: Set<Long> = emptySet()) {
         require(record.type in 0..2) { "Unsupported record type" }
         require(record.amount > 0.0 && Money.toMinor(record.amount) != null) { "Amount must be positive and finite" }
         require(record.fee >= 0.0 && Money.toMinor(record.fee) != null) { "Fee cannot be negative" }
@@ -27,7 +28,9 @@ internal class RecordWriteValidator(
             }
         }
         listOfNotNull(record.assetId, record.destinationAssetId).forEach { assetId ->
-            require(isAvailableAsset(db, assetId)) { "Asset unavailable" }
+            val valid = assetId in preservedAssetIds ||
+                if (record.type == 2) isActiveAsset(db, assetId) else isAvailableAsset(db, assetId)
+            require(valid) { "Asset unavailable" }
         }
     }
 }

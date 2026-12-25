@@ -19,6 +19,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.platform.view.inspector.WindowInspectorCompat
+import com.example.cardtally.ai.AiChatArchivePolicy
+import com.example.cardtally.ai.AiChatAutoArchiveSettings
 import com.example.cardtally.ai.AiRecordAssistant
 import com.example.cardtally.ai.AiRecordAnalysis
 import com.example.cardtally.ai.AiVisionImageProcessor
@@ -86,6 +88,7 @@ class AgentSendLifecycleTest {
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
+    private var originalDirectorySharingPreference = true
 
     /** Records how the sender was invoked and lets the test choose sync/async. */
     private class FakeSender(
@@ -114,6 +117,8 @@ class AgentSendLifecycleTest {
             private set
         var visionDataUrl: String? = null
             private set
+        var visionSystemPrompt: String? = null
+            private set
 
         override fun sendChat(
             config: MiniMaxConfig,
@@ -135,6 +140,17 @@ class AgentSendLifecycleTest {
             visionCallbacks.add(callback)
             visionArrived.countDown()
             return MiniMaxRequestHandle { cancelCount++ }
+        }
+
+        override fun sendVisionChatWithPrompt(
+            config: MiniMaxConfig,
+            messages: List<AiChatMessage>,
+            imageDataUrl: String,
+            systemPrompt: String,
+            callback: (MiniMaxChatResult) -> Unit
+        ): MiniMaxRequestHandle {
+            visionSystemPrompt = systemPrompt
+            return sendVisionChat(config, messages, imageDataUrl, callback)
         }
 
         fun emit(result: MiniMaxChatResult) {
@@ -189,11 +205,17 @@ class AgentSendLifecycleTest {
     @Before
     fun setUp() {
         IsolatedTestGuard.requireIsolatedBuild()
+        originalDirectorySharingPreference =
+            AiAssistantSettingsHelper.getTextDirectorySharingPreference(context)
         com.example.cardtally.util.AiChatThumbnailCoordinator.clearPendingForTest()
         context.deleteDatabase("CardTally.db")
         AiChatThumbnailStore.directory(context).deleteRecursively()
         AiAssistantSettingsHelper.saveActiveSessionId(context, 0L)
+        AiAssistantSettingsHelper.saveAutoArchiveSettings(
+            context, AiChatAutoArchiveSettings(enabled = false, days = AiChatArchivePolicy.DEFAULT_DAYS)
+        )
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, false)
         AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
             apiKey = "test-key-no-network",
             model = "test-model",
@@ -208,7 +230,13 @@ class AgentSendLifecycleTest {
         AgentFragment.senderFactory = { com.example.cardtally.network.MiniMaxClient() }
         AgentFragment.recordTransportFactory = { OkHttpRecordToolTransport() }
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(
+            context, originalDirectorySharingPreference
+        )
         AiAssistantSettingsHelper.saveNewSessionOnEntry(context, true)
+        AiAssistantSettingsHelper.saveAutoArchiveSettings(
+            context, AiChatAutoArchiveSettings(enabled = true, days = AiChatArchivePolicy.DEFAULT_DAYS)
+        )
         AiAssistantSettingsHelper.resetAssistantPrompt(context)
         AiAssistantSettingsHelper.saveApiKey(context, "")
         AiAssistantSettingsHelper.saveAiAssistantEnabled(context, false)
@@ -417,6 +445,11 @@ class AgentSendLifecycleTest {
             between = {
                 assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
                 assertTrue(sender.visionDataUrl?.startsWith("data:image/jpeg;base64,") == true)
+                assertEquals("", sender.visionSystemPrompt)
+                assertFalse(
+                    sender.visionMessages?.singleOrNull()?.content
+                        ?.contains("current_ledger_options") == true
+                )
                 instrumentation.runOnMainSync {
                     sender.emitVision(MiniMaxChatResult.Success(
                         """```cardtally-clarification
@@ -555,6 +588,79 @@ class AgentSendLifecycleTest {
                 assertNotNull("successful visual send persists a private thumbnail",
                     AiChatThumbnailStore.file(context, savedUser.localThumbnail))
                 File(requireNotNull(imageUri.path)).delete()
+            }
+        )
+    }
+
+    @Test
+    fun visionDirectoryIsAttachedOnConfirmationWhenSharedPreferenceEnabled() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        val testAssetId = DatabaseHelper(context).use {
+            it.addAsset(Asset(name = "Synthetic wallet", type = 2, categoryLabel = "e-wallet"))
+        }
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
+
+        withAgent(
+            sender,
+            action = { fragment ->
+                fragment.setVisionImageForTest(imageUri)
+                fragment.setComposerTextForTest("Recognize this receipt")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                fragment.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            },
+            between = {
+                assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+                val payload = requireNotNull(sender.visionMessages?.singleOrNull()?.content)
+                assertTrue(payload.contains("current_ledger_options"))
+                assertTrue(payload.contains("Synthetic wallet"))
+                assertTrue(payload.contains("a_"))
+                assertTrue(payload.contains("c_"))
+                assertFalse(payload.contains("\"id\":$testAssetId"))
+                assertTrue(sender.visionSystemPrompt?.contains("Payment platform names") == true)
+            },
+            assertion = { }
+        )
+    }
+
+    @Test
+    fun imageConfirmationCanOmitDirectoryForOneSendWithoutChangingSharedPreference() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
+
+        withAgent(
+            sender,
+            action = { fragment ->
+                fragment.setVisionImageForTest(imageUri)
+                fragment.setComposerTextForTest("Recognize this receipt")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                fragment.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
+            },
+            between = {
+                assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+                assertEquals("", sender.visionSystemPrompt)
+                assertFalse(
+                    sender.visionMessages?.singleOrNull()?.content
+                        ?.contains("current_ledger_options") == true
+                )
+            },
+            assertion = {
+                assertTrue(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
             }
         )
     }
@@ -1051,6 +1157,31 @@ class AgentSendLifecycleTest {
                         if (noAsset) put("no_asset", true)
                     }
                     .put("question", "请确认")
+                    .toString() +
+                "\n```",
+            emptyList()
+        )
+    )
+
+    private fun transferClarificationReply(
+        date: String,
+        amount: String? = null,
+        type: Int = 2,
+        assetId: Long? = null,
+        destinationAssetId: Long? = null
+    ) = RecordToolClient.Result.Success(
+        RecordToolProtocol.Reply(
+            "```cardtally-clarification\n" +
+                JSONObject()
+                    .put("version", 1)
+                    .put("action", "create_record")
+                    .put("type", type)
+                    .put("date", date)
+                    .apply {
+                        amount?.let { put("amount", it) }
+                        assetId?.let { put("asset_id", it) }
+                        destinationAssetId?.let { put("destination_asset_id", it) }
+                    }
                     .toString() +
                 "\n```",
             emptyList()
@@ -2050,11 +2181,15 @@ class AgentSendLifecycleTest {
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
                 val row = (0 until recycler.childCount)
                     .map { recycler.getChildAt(it) }
-                    .lastOrNull { it.findViewById<View>(R.id.text_ai_query_card_count) != null }
-                assertNotNull("explicit composite query result must be visible", row)
+                    .lastOrNull { it.findViewById<View>(R.id.row_ai_query_toggle) != null }
+                assertNotNull("explicit composite query keeps its compact disclosure", row)
                 assertNull(
                     "explicit composite query must not be hidden in a process fold",
                     row!!.findViewById<View>(R.id.row_ai_process_toggle)
+                )
+                assertNull(
+                    "explicit composite query details start collapsed",
+                    row.findViewById<View>(R.id.layout_ai_query_card)
                 )
                 assertNull(
                     "explicit composite reply must not fold requested details",
@@ -3792,14 +3927,40 @@ class AgentSendLifecycleTest {
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
                 val rows = (0 until recycler.childCount).map { recycler.getChildAt(it) }
                 val queryRow = rows.lastOrNull {
-                    it.findViewById<View>(R.id.text_ai_query_card_count) != null
+                    it.findViewById<View>(R.id.row_ai_query_toggle) != null
                 }
-                assertNotNull("explicit query card must be displayed", queryRow)
+                assertNotNull("explicit query disclosure must be displayed", queryRow)
                 assertNull(
                     "explicit query native result must not be process-folded",
                     queryRow!!.findViewById<View>(R.id.row_ai_process_toggle)
                 )
-                assertEquals(View.VISIBLE, queryRow.findViewById<View>(R.id.text_ai_query_card_count).visibility)
+                assertEquals(
+                    View.VISIBLE,
+                    queryRow.findViewById<View>(R.id.row_ai_query_toggle).visibility
+                )
+                assertNull(
+                    "explicit query details start collapsed",
+                    queryRow.findViewById<View>(R.id.layout_ai_query_card)
+                )
+                queryRow.findViewById<View>(R.id.row_ai_query_toggle).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
+                val rows = (0 until recycler.childCount).map { recycler.getChildAt(it) }
+                val expandedQueryRow = rows.lastOrNull {
+                    it.findViewById<View>(R.id.text_ai_query_card_count) != null
+                }
+                assertNotNull("expanded query card must be displayed", expandedQueryRow)
+                assertEquals(
+                    View.VISIBLE,
+                    expandedQueryRow!!.findViewById<View>(R.id.layout_ai_query_card).visibility
+                )
+                assertEquals(
+                    View.VISIBLE,
+                    expandedQueryRow.findViewById<View>(R.id.text_ai_query_card_count).visibility
+                )
             }
 
             scenario.onActivity { activity ->
@@ -3863,12 +4024,16 @@ class AgentSendLifecycleTest {
                 val rows = (0 until recycler.childCount).map { recycler.getChildAt(it) }
                 val adviceRow = rows.lastOrNull {
                     it.findViewById<View>(R.id.layout_agent_reasoning)?.visibility == View.VISIBLE &&
-                        it.findViewById<View>(R.id.text_ai_query_card_count) != null
+                        it.findViewById<View>(R.id.row_ai_query_toggle) != null
                 }
-                assertNotNull("advice must retain its native query evidence", adviceRow)
+                assertNotNull("advice must retain its folded query disclosure", adviceRow)
                 assertEquals(
                     View.VISIBLE,
                     adviceRow!!.findViewById<View>(R.id.layout_agent_reasoning).visibility
+                )
+                assertNull(
+                    "advice query details start collapsed",
+                    adviceRow.findViewById<View>(R.id.layout_ai_query_card)
                 )
                 val body = adviceRow.findViewById<TextView>(R.id.text_agent_message_body)
                 assertEquals("advice body stays direct", View.VISIBLE, body.visibility)
@@ -4185,6 +4350,261 @@ class AgentSendLifecycleTest {
                     }
                 )
             }
+            DatabaseHelper(context).use { helper -> assertTrue(helper.getAllRecords().isEmpty()) }
+        }
+    }
+
+    @Test
+    fun recordClarification_transferRoleSupplementKeepsCardFieldsAndOverridesReversedDraft() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        val (_, today) = databaseSetup()
+        val (sourceId, destinationId) = DatabaseHelper(context).use { helper ->
+            helper.addAsset(Asset(name = "青松钱包", amount = 500.0)) to
+                helper.addAsset(Asset(name = "白鹭账户", amount = 100.0))
+        }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("今天转账 140 元")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            instrumentation.runOnMainSync {
+                transport.respond(0, transferClarificationReply(today, amount = "140.00"))
+            }
+            instrumentation.waitForIdleSync()
+            var initialCardId = ""
+            scenario.onActivity { activity ->
+                val initial = requireNotNull(currentAgent(activity).clarificationSnapshotForTest())
+                assertEquals(2, initial.type)
+                assertEquals(today, initial.date)
+                assertEquals("140.00", initial.amount)
+                assertNull(initial.assetId)
+                assertNull(initial.destinationAssetId)
+                assertFalse(initial.isComplete())
+                initialCardId = initial.id
+            }
+
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("青松钱包是转出账户，白鹭账户是转入账户")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(2, transport.requests.size)
+            instrumentation.runOnMainSync {
+                val system = transport.requests[1].messages.getJSONObject(0).getString("content")
+                assertTrue("role supplement must continue the active card: $system",
+                    system.contains("one-turn follow-up"))
+                transport.respond(1, optionsToolReply())
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(3, transport.requests.size)
+            instrumentation.runOnMainSync {
+                transport.respond(2, transferClarificationReply(
+                    "2000-01-01", amount = "999.00", type = 0,
+                    assetId = destinationId, destinationAssetId = sourceId
+                ))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest())
+                assertTrue("a supplement turn creates a new card id", card.id != initialCardId)
+                assertEquals("old transfer type must not be downgraded by the model", 2, card.type)
+                assertEquals("old date must survive account supplementation", today, card.date)
+                assertEquals("old amount must survive account supplementation", "140.00", card.amount)
+                assertEquals("explicit source must override a reversed model id",
+                    sourceId, card.assetId ?: -1L)
+                assertEquals("explicit destination must override a reversed model id",
+                    destinationId, card.destinationAssetId ?: -1L)
+                assertTrue("complete transfer card is ready for existing preview", card.isComplete())
+                assertEquals(3, transport.requests.size)
+                assertEquals(
+                    "only the newest clarification card stays active",
+                    1,
+                    clarificationCardViews(agent).count {
+                        it.findViewById<View>(R.id.button_ai_clarification_preview).visibility == View.VISIBLE
+                    }
+                )
+            }
+            DatabaseHelper(context).use { helper -> assertTrue(helper.getAllRecords().isEmpty()) }
+        }
+    }
+
+    @Test
+    fun recordClarification_amountOnlySupplementContinuesButNewTransferIsNotSwallowed() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        val (_, today) = databaseSetup()
+        val (sourceId, destinationId) = DatabaseHelper(context).use { helper ->
+            helper.addAsset(Asset(name = "青松钱包", amount = 500.0)) to
+                helper.addAsset(Asset(name = "白鹭账户", amount = 100.0))
+        }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("从青松钱包往白鹭账户转账")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            instrumentation.runOnMainSync {
+                transport.respond(0, transferClarificationReply(today))
+            }
+            instrumentation.waitForIdleSync()
+            var firstCardId = ""
+            scenario.onActivity { activity ->
+                val card = requireNotNull(currentAgent(activity).clarificationSnapshotForTest())
+                assertEquals(2, card.type)
+                assertEquals(sourceId, card.assetId ?: -1L)
+                assertEquals(destinationId, card.destinationAssetId ?: -1L)
+                assertNull(card.amount)
+                assertFalse(card.isComplete())
+                firstCardId = card.id
+            }
+
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("37元")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(2, transport.requests.size)
+            instrumentation.runOnMainSync {
+                val system = transport.requests[1].messages.getJSONObject(0).getString("content")
+                assertTrue("amount-only supplement must continue the active card",
+                    system.contains("one-turn follow-up"))
+                transport.respond(1, transferClarificationReply(today, amount = "37.00"))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest())
+                assertTrue(card.id != firstCardId)
+                assertEquals(2, card.type)
+                assertEquals(today, card.date)
+                assertEquals("37.00", card.amount)
+                assertEquals(sourceId, card.assetId ?: -1L)
+                assertEquals(destinationId, card.destinationAssetId ?: -1L)
+                assertTrue(card.isComplete())
+            }
+
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("从白鹭账户往青松钱包转账")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(3, transport.requests.size)
+            instrumentation.runOnMainSync {
+                transport.respond(2, transferClarificationReply(today))
+            }
+            instrumentation.waitForIdleSync()
+            var incompleteCardId = ""
+            scenario.onActivity { activity ->
+                val card = requireNotNull(currentAgent(activity).clarificationSnapshotForTest())
+                assertEquals(destinationId, card.assetId ?: -1L)
+                assertEquals(sourceId, card.destinationAssetId ?: -1L)
+                assertNull(card.amount)
+                assertFalse(card.isComplete())
+                incompleteCardId = card.id
+            }
+
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("从白鹭账户往青松钱包转 88 元")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(4, transport.requests.size)
+            instrumentation.runOnMainSync {
+                val system = transport.requests[3].messages.getJSONObject(0).getString("content")
+                assertFalse("a new transfer with amount must not be swallowed as a supplement",
+                    system.contains("one-turn follow-up"))
+                transport.respond(3, transferClarificationReply(today, amount = "88.00"))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest())
+                assertTrue(card.id != incompleteCardId)
+                assertEquals(2, card.type)
+                assertEquals("88.00", card.amount)
+                assertEquals(destinationId, card.assetId ?: -1L)
+                assertEquals(sourceId, card.destinationAssetId ?: -1L)
+                assertTrue(card.isComplete())
+                assertEquals(
+                    "previous cards become inactive when a new transfer is sent",
+                    1,
+                    clarificationCardViews(agent).count {
+                        it.findViewById<View>(R.id.button_ai_clarification_preview).visibility == View.VISIBLE
+                    }
+                )
+            }
+            DatabaseHelper(context).use { helper -> assertTrue(helper.getAllRecords().isEmpty()) }
+        }
+    }
+
+    @Test
+    fun recordClarification_directTransferCreateWithReversedDraftCannotSkipCard() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        val (_, today) = databaseSetup()
+        val (sourceId, destinationId) = DatabaseHelper(context).use { helper ->
+            helper.addAsset(Asset(name = "青松钱包", amount = 500.0)) to
+                helper.addAsset(Asset(name = "白鹭账户", amount = 100.0))
+        }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("从青松钱包往白鹭账户转 140 元")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            instrumentation.runOnMainSync {
+                val args = JSONObject()
+                    .put("date", today)
+                    .put("type", 2)
+                    .put("amount", "140.00")
+                    .put("asset_id", destinationId)
+                    .put("destination_asset_id", sourceId)
+                transport.respond(0, RecordToolClient.Result.Success(
+                    RecordToolProtocol.Reply(
+                        "",
+                        listOf(RecordToolProtocol.Call(
+                            "call-reversed-transfer", "create_record", args.toString()
+                        ))
+                    )
+                ))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest()) {
+                    "conflicting direct create_record must become a local clarification card"
+                }
+                assertEquals(2, card.type)
+                assertEquals(today, card.date)
+                assertEquals("140.00", card.amount)
+                assertEquals(sourceId, card.assetId ?: -1L)
+                assertEquals(destinationId, card.destinationAssetId ?: -1L)
+                assertTrue(card.isComplete())
+                assertEquals(1, transport.requests.size)
+            }
+            instrumentation.waitForIdleSync()
+            assertNoConfirmationDialogShown()
+            assertTrue("unexecuted conflicting draft has no confirmation time",
+                auditRows().none { it.second })
             DatabaseHelper(context).use { helper -> assertTrue(helper.getAllRecords().isEmpty()) }
         }
     }

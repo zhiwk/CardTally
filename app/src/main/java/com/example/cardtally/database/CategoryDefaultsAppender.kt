@@ -6,6 +6,7 @@ import com.example.cardtally.model.Category
 internal object CategoryDefaultsAppender {
     fun append(
         existing: List<Category>,
+        catalog: List<DefaultCategoryCatalog.Entry> = DefaultCategoryCatalog.entries,
         insert: (DefaultCategoryCatalog.Entry, Long?, Int) -> Long
     ) {
         val rows = existing.toMutableList()
@@ -20,8 +21,8 @@ internal object CategoryDefaultsAppender {
                 parentId = parentId, sortOrder = order).also { rows += it }
         }
 
-        for (root in DefaultCategoryCatalog.entries.filter { it.parent == null }) {
-            val children = DefaultCategoryCatalog.entries.filter { it.type == root.type && it.parent == root.name }
+        for (root in catalog.filter { it.parent == null }) {
+            val children = catalog.filter { it.type == root.type && it.parent == root.name }
             // A same-named leaf may be referenced by records, recurring rules or preferences.
             // Preserve it as a leaf; put the default group after existing roots instead.
             val parent = rows.filter {

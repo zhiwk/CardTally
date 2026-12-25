@@ -12,5 +12,6 @@ object LedgerSession {
     fun setCurrentId(context: Context, id: Long) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong(KEY_CURRENT_ID, id).apply()
+        AiAssistantSettingsHelper.clearTextDirectoryConsent(context)
     }
 }

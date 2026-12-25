@@ -95,7 +95,9 @@ class AiRecordEngine(
         // this can run inside executeWithReceipt's open transaction on the same helper.
         val categories = db.getCategoriesByType(0) + db.getCategoriesByType(1)
         val assets = if (includeAssets) {
-            (db.getAllAssets() + db.getArchivedAssets()).associateBy { it.id }
+            (db.getLedgerAvailableAssets(ledger.id) + db.getArchivedAssets().filter {
+                db.isAssetAvailable(ledger.id, it.id)
+            }).associateBy { it.id }
         } else emptyMap()
         return SnapshotContext(
             ledger = ledger,
@@ -243,7 +245,13 @@ class AiRecordEngine(
             }.joinToString("\n")
             return Plan(call, title, filters, "", clock(), target)
         }
-        val assets = (db.getAllAssets() + db.getArchivedAssets()).associateBy { it.id }
+        // AI is narrower than the native transfer UI: even transfer proposals may use only the
+        // current ledger directory and its active available accounts.
+        val availableAssets = db.getLedgerAvailableAssets(ledger.id)
+        val preservedIds = listOfNotNull(old?.assetId, old?.destinationAssetId).toSet()
+        val assets = (availableAssets + db.getArchivedAssets().filter {
+            db.isAssetAvailable(ledger.id, it.id) || it.id in preservedIds
+        } + db.getAllAssets().filter { it.id in preservedIds }).associateBy { it.id }
         // Replacing or clearing an account still requires reversing the original balance effect.
         if (call.name == "update_record" &&
             listOfNotNull(old?.assetId, old?.destinationAssetId).any { assets[it]?.isArchived == true }
@@ -269,8 +277,9 @@ class AiRecordEngine(
         val impact = balanceChanges.joinToString("\n") {
             text(R.string.ai_record_balance_change, it.assetName, it.assetId, it.beforeYuan, it.afterYuan)
         }
-        val members = db.getAssetGroupMemberIds(ledger.id).toSet()
-        val memberLedgers = db.getLedgers().filter { it.id in members }
+        val memberLedgers = db.getLedgers().filter { other ->
+            other.id != ledger.id && balanceChanges.any { db.isAssetAvailable(other.id, it.assetId) }
+        }
         // Shared-balance impact exists only when this operation actually moves an asset balance.
         val sharedLedgerNames = if (balanceChanges.isNotEmpty()) {
             memberLedgers.filter { it.id != ledger.id }.map { it.name }
@@ -351,11 +360,11 @@ class AiRecordEngine(
             val ledger = requireNotNull(db.getCurrentLedger())
             // Build snapshot display data only for branches that need it; record_options has no records.
             val snapshotData by lazy { snapshotContext(ledger) }
-            val activeAssets = db.getAllAssets().associateBy { it.id }
+            val activeAssets = db.getLedgerAvailableAssets(ledger.id).associateBy { it.id }
             var card: AiToolCard? = null
             val result = when (plan.call.name) {
                 "record_options" -> {
-                    val value = options(args)
+                    val value = options(args, ledger.id)
                     card = AiToolCard(
                         type = AiToolCardType.OPTIONS,
                         status = AiToolStatus.SUCCESS,
@@ -386,7 +395,7 @@ class AiRecordEngine(
                             rows = page.records.map { snapshot(it, snapshotData) }
                         )
                     )
-                    queryResult(key, page)
+                    queryResult(key, page, activeAssets.keys)
                 }
                 "get_record" -> {
                     val record = requireNotNull(db.getRecordById(id(args, "record_id")))
@@ -395,7 +404,7 @@ class AiRecordEngine(
                         status = AiToolStatus.SUCCESS,
                         after = snapshot(record, snapshotData)
                     )
-                    JSONObject().put("record", recordJson(record))
+                    JSONObject().put("record", recordJson(record, activeAssets.keys))
                 }
                 "create_record" -> {
                     val newId = db.addRecord(proposedRecord(args, null, activeAssets))
@@ -499,9 +508,9 @@ class AiRecordEngine(
         if (name == "get_record") id(args, "record_id")
     }
 
-    private fun options(args: JSONObject): JSONObject {
+    private fun options(args: JSONObject, ledgerId: Long): JSONObject {
         val keyword = args.optString("keyword").trim()
-        val assets = db.getAllAssets().filter { it.name.contains(keyword, true) }
+        val assets = db.getLedgerAvailableAssets(ledgerId).filter { it.name.contains(keyword, true) }
         // Resolve all category paths from one read instead of querying each parent chain separately.
         val allCategories = db.getCategoriesByType(0) + db.getCategoriesByType(1)
         val categoryPaths = RecordCategoryDisplay.paths(allCategories)
@@ -514,7 +523,11 @@ class AiRecordEngine(
             .put("has_more", assets.size > 100 || categories.size > 100)
     }
 
-    private fun queryResult(key: QueryKey, page: DatabaseHelper.RecordListPage): JSONObject {
+    private fun queryResult(
+        key: QueryKey,
+        page: DatabaseHelper.RecordListPage,
+        availableAssetIds: Set<Long>
+    ): JSONObject {
         val next = page.nextCursor?.let {
             JSONObject().put("date", it.date).put("sort_order", it.sortOrder).put("record_id", it.recordId)
         }
@@ -526,7 +539,10 @@ class AiRecordEngine(
             .put("after", key.after?.let {
                 JSONObject().put("date", it.date).put("sort_order", it.sortOrder).put("record_id", it.recordId)
             } ?: JSONObject.NULL)
-        return JSONObject().put("records", JSONArray(page.records.map(::recordJson)))
+        return JSONObject().put(
+            "records",
+            JSONArray(page.records.map { recordJson(it, availableAssetIds) })
+        )
             .put("next_cursor", next ?: JSONObject.NULL)
             .put("returned_count", page.records.size)
             .put("page_complete", page.nextCursor == null)
@@ -809,12 +825,19 @@ class AiRecordEngine(
             require(args.get(name) is String)
             return requireNotNull(Money.parseYuan(args.getString(name))).also { require(if (zeroAllowed) it >= 0 else it > 0) }
         }
-        fun recordJson(record: Record): JSONObject = JSONObject().put("id", record.id).put("date", record.date)
-            .put("amount", Money.formatYuan(record.amount)).put("type", record.type)
-            .put("category_id", record.categoryId ?: JSONObject.NULL).put("category", record.categoryPathSnapshot ?: record.category)
-            .put("asset_id", record.assetId ?: JSONObject.NULL).put("asset", record.assetSource.orEmpty())
-            .put("destination_asset_id", record.destinationAssetId ?: JSONObject.NULL).put("destination_asset", record.destinationAssetSource.orEmpty())
-            .put("fee", Money.formatYuan(record.fee)).put("description", record.description.orEmpty())
+        internal fun recordJson(record: Record, availableAssetIds: Set<Long>): JSONObject {
+            val assetId = record.assetId?.takeIf { it in availableAssetIds }
+            val destinationAssetId = record.destinationAssetId?.takeIf { it in availableAssetIds }
+            return JSONObject().put("id", record.id).put("date", record.date)
+                .put("amount", Money.formatYuan(record.amount)).put("type", record.type)
+                .put("category_id", record.categoryId ?: JSONObject.NULL)
+                .put("category", record.categoryPathSnapshot ?: record.category)
+                .put("asset_id", assetId ?: JSONObject.NULL)
+                .put("asset", assetId?.let { record.assetSource }.orEmpty())
+                .put("destination_asset_id", destinationAssetId ?: JSONObject.NULL)
+                .put("destination_asset", destinationAssetId?.let { record.destinationAssetSource }.orEmpty())
+                .put("fee", Money.formatYuan(record.fee)).put("description", record.description.orEmpty())
+        }
         private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }

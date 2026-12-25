@@ -33,6 +33,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 abstract class AssetPickerSheetFragment : BottomSheetDialogFragment() {
     protected abstract val selectedAssetId: Long?
     protected open val pickerLedgerId: Long? = null
+    protected open val globalAssetScope: Boolean = false
     protected open val excludedAssetId: Long? = null
     protected open val allowNoAsset: Boolean = false
     protected abstract val titleRes: Int
@@ -66,7 +67,7 @@ abstract class AssetPickerSheetFragment : BottomSheetDialogFragment() {
         view.findViewById<View>(R.id.button_close_default_asset).setOnClickListener { dismiss() }
         DatabaseHelper(requireContext(), pickerLedgerId).use { helper ->
             ledgerId = helper.getCurrentLedger()?.id
-            assets = helper.getAllAssets(pickerLedgerId).filter { it.id != excludedAssetId }
+            assets = pickerAssets(helper).filter { it.id != excludedAssetId }
         }
         val list = view.findViewById<RecyclerView>(R.id.recycler_default_assets)
         list.layoutManager = LinearLayoutManager(requireContext())
@@ -149,11 +150,11 @@ abstract class AssetPickerSheetFragment : BottomSheetDialogFragment() {
         }
         // Revalidate against the original ledger's available pool, not asset ownership.
         val available = DatabaseHelper(requireContext(), ledgerId).use { helper ->
-            helper.getAllAssets(pickerLedgerId).any { it.id == asset.id && it.id != excludedAssetId }
+            pickerAssets(helper).any { it.id == asset.id && it.id != excludedAssetId }
         }
         if (!available) {
             DatabaseHelper(requireContext(), ledgerId).use {
-                assets = it.getAllAssets(pickerLedgerId).filter { candidate -> candidate.id != excludedAssetId }
+                assets = pickerAssets(it).filter { candidate -> candidate.id != excludedAssetId }
             }
             view?.let(::showAssets)
             return
@@ -162,6 +163,9 @@ abstract class AssetPickerSheetFragment : BottomSheetDialogFragment() {
         returnAssetSelection(asset.id)
         dismiss()
     }
+
+    private fun pickerAssets(helper: DatabaseHelper) =
+        if (globalAssetScope) helper.getAllAssets() else helper.getAllAssets(pickerLedgerId)
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(KEY_QUERY, query)

@@ -8,10 +8,13 @@ import com.example.cardtally.ai.AiContextSettings
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.database.RecurringProgress
 import com.example.cardtally.database.RecurringSaveResult
+import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
 import com.example.cardtally.model.RecurringRecord
+import com.example.cardtally.util.LedgerSession
 import org.json.JSONObject
 import com.example.cardtally.testing.ForegroundHostRule
 import com.example.cardtally.testing.IsolatedTestGuard
@@ -21,6 +24,7 @@ import com.example.cardtally.testing.TestLifecycleDiagnostics
 import com.example.cardtally.testing.TestLifecycleDiagnosticsRule
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -115,7 +119,11 @@ class BackupArchiveManagerTest {
             Triple("ai_assistant_settings_prefs", "ai_assistant_enabled", "false"),
             Triple("ai_assistant_settings_prefs", "active_session_id", "1"),
             Triple("ai_assistant_settings_prefs", "compression_target_tokens", "20000"),
+            Triple("ai_assistant_settings_prefs", "auto_archive_enabled", "false"),
+            Triple("ai_assistant_settings_prefs", "auto_archive_days", "30"),
             Triple("ai_assistant_settings_prefs", "thinking_effort", false),
+            Triple("ai_assistant_settings_prefs", "text_directory_consent_state", "granted"),
+            Triple("ai_assistant_settings_prefs", "text_directory_consent_scope", "scope"),
             Triple("ledger_session", "current_ledger_id", 1.5),
             Triple("theme_prefs", "theme_mode", 2147483648L),
             Triple("language_prefs", "app_language", false),
@@ -176,6 +184,19 @@ class BackupArchiveManagerTest {
         assertEquals(20_000, prefs.getInt("compression_target_tokens", 0))
         assertEquals(AiContextSettings(64_000, 70), AiAssistantSettingsHelper.getContextSettings(context))
         assertEquals(29_866L, AiContextPolicy.targetTokens(AiContextSettings(64_000, 70)))
+    }
+
+    @Test fun typedAndLegacyTransfersCannotRestoreDirectoryAuthorization() {
+        val payload = """{"format":"cardtally-json","version":1,"tables":{"assets":[]},
+            "preferences":{"ai_assistant_settings_prefs":{
+                "text_directory_consent_state":"granted",
+                "text_directory_consent_scope":"forged-scope"}}}"""
+        assertThrows(IllegalArgumentException::class.java) {
+            DataTransferManager.parseLegacyBackup(payload)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupArchiveManager(context).inspectLocal(payload.byteInputStream())
+        }
     }
 
     @Test fun legacyIntegerLiteralsRestoreKnownIntAndLongTypesEvenOnFreshInstall() {
@@ -429,7 +450,7 @@ class BackupArchiveManagerTest {
             id
         }
         val archive = zipManifest { root ->
-            assertEquals(5, root.getInt("version"))
+            assertTrue(root.getInt("version") >= 5)
             val tables = root.getJSONObject("tables")
             assertTrue(!tables.has("recurring_progress"))
             assertTrue(!tables.getJSONArray("recurring_records").getJSONObject(0).has("last_completed"))
@@ -470,6 +491,51 @@ class BackupArchiveManagerTest {
         }
     }
 
+    @Test fun sessionArchiveTimestampsStayOutsideV5SessionRowsAndRoundTrip() {
+        DatabaseHelper(context).use { helper ->
+            val archived = helper.addAiChatSession("Archived")
+            helper.addAiChatMessage(AiChatMessage(
+                sessionId = archived, role = AiChatRole.USER, content = "Quiet", createdAt = 500L
+            ))
+            assertTrue(helper.archiveAiChatSession(archived, 1_000L))
+            assertTrue(helper.unarchiveAiChatSession(archived, 1_500L))
+            assertTrue(helper.archiveAiChatSession(archived, 2_000L))
+            val restored = helper.addAiChatSession("Restored")
+            helper.addAiChatMessage(AiChatMessage(
+                sessionId = restored, role = AiChatRole.USER, content = "Grace", createdAt = 600L
+            ))
+            assertTrue(helper.archiveAiChatSession(restored, 1_000L))
+            assertTrue(helper.unarchiveAiChatSession(restored, 3_000L))
+        }
+        val archive = zipManifest { root ->
+            val sessions = root.getJSONObject("tables").getJSONArray("ai_chat_sessions")
+            for (index in 0 until sessions.length()) {
+                val row = sessions.getJSONObject(index)
+                assertFalse("old v5 row shape must not gain archive columns", row.has("archived_at"))
+                assertFalse("old v5 row shape must not gain archive columns", row.has("restored_at"))
+            }
+            assertEquals(2, root.getJSONArray("sessionArchive").length())
+        }
+        val oldArchive = zipManifest { it.remove("sessionArchive") }
+        resetInstallation()
+        restore(archive)
+        DatabaseHelper(context).use { helper ->
+            val archived = helper.getAiChatSessions(archived = true).single { it.title == "Archived" }
+            assertEquals(2_000L, archived.archivedAt)
+            assertEquals(1_500L, archived.restoredAt)
+            val restored = helper.getAiChatSessions().single { it.title == "Restored" }
+            assertEquals(0L, restored.archivedAt)
+            assertEquals(3_000L, restored.restoredAt)
+        }
+        resetInstallation()
+        restore(oldArchive)
+        DatabaseHelper(context).use { helper ->
+            assertEquals(2, helper.getAiChatSessions().size)
+            assertTrue(helper.getAiChatSessions(archived = true).isEmpty())
+            assertTrue(helper.getAiChatSessions().all { it.archivedAt == 0L && it.restoredAt == 0L })
+        }
+    }
+
     @Test fun inconsistentProgressRejectsTheBackupBeforeImportingTasks() {
         DatabaseHelper(context).use { it.saveRecurringRecord(recurring("Invalid")) }
         val archive = zipManifest { root ->
@@ -491,6 +557,86 @@ class BackupArchiveManagerTest {
         assertEquals(0, helper.getAllRecords().size)
         assertEquals(0L, helper.getTotalByTypeMinor(0))
         assertEquals(0L, helper.getTotalByTypeMinor(1))
+    }
+
+    @Test fun backupRoundTripPreservesTwoSidedGlobalAssetAvailability() {
+        val archive = DatabaseHelper(context).use { helper ->
+            val master = helper.getMasterLedgerId()
+            LedgerSession.setCurrentId(context, master)
+            val business = helper.addLedger("Business")
+            val restricted = helper.addAsset(Asset(name = "Business cash", amount = 120.0, type = 0, categoryLabel = "Cash"))
+            val other = helper.addAsset(Asset(name = "Personal cash", amount = 80.0, type = 0, categoryLabel = "Cash"))
+            helper.updateLedgerAssetAvailability(business, allAssets = false, assetIds = setOf(restricted))
+            helper.updateAssetLedgerAvailability(other, allLedgers = false, ledgerIds = setOf(master))
+            backup()
+        }
+        resetInstallation()
+        importArchive(archive)
+        DatabaseHelper(context).use { restored ->
+            val business = restored.getLedgers().first { it.name == "Business" }
+            assertEquals(listOf("Business cash"), restored.getAllAssets(business.id).map { it.name })
+            assertEquals(20_000L, restored.getTotalAssetsMinor())
+        }
+    }
+
+    @Test fun legacyZipPoliciesAndAssetGroupsDoNotRestoreIsolationRestrictions() {
+        DatabaseHelper(context).use { helper ->
+            val master = helper.getMasterLedgerId()
+            LedgerSession.setCurrentId(context, master)
+            val business = helper.addLedger("Business")
+            val businessCash = helper.addAsset(
+                Asset(name = "Business cash", amount = 120.0, type = 0, categoryLabel = "Cash")
+            )
+            val personalCash = helper.addAsset(
+                Asset(name = "Personal cash", amount = 80.0, type = 0, categoryLabel = "Cash")
+            )
+            val archivedCash = helper.addAsset(
+                Asset(name = "Archived cash", amount = 30.0, type = 0, categoryLabel = "Cash")
+            )
+            helper.updateLedgerAssetAvailability(business, allAssets = false, assetIds = setOf(businessCash))
+            helper.updateAssetLedgerAvailability(personalCash, allLedgers = false, ledgerIds = setOf(master))
+            helper.updateAssetLedgerAvailability(archivedCash, allLedgers = false, ledgerIds = setOf(master))
+            helper.archiveAsset(archivedCash)
+        }
+        val v7Archive = zipManifest { root ->
+            assertEquals(8, root.getInt("version"))
+            root.put("version", 7)
+        }
+        val v5Archive = zipManifest { root ->
+            root.put("version", 5)
+            val tables = root.getJSONObject("tables")
+            listOf(
+                "ledger_asset_policy", "ledger_asset_allow", "asset_ledger_policy",
+                "asset_ledger_allow", "ledger_asset_override"
+            ).forEach { tables.remove(it) }
+        }
+        resetInstallation()
+        restore(v7Archive)
+        DatabaseHelper(context).use { restored ->
+            val business = restored.getLedgers().first { it.name == "Business" }
+            assertEquals(
+                setOf("Business cash", "Personal cash"),
+                restored.getAllAssets(business.id).map { it.name }.toSet()
+            )
+            assertEquals(20_000L, restored.getTotalAssetsMinor())
+            val archived = restored.getArchivedAssets().single { it.name == "Archived cash" }
+            assertTrue(restored.getAllAssets(business.id).none { it.id == archived.id })
+            assertTrue(restored.unarchiveAsset(archived.id))
+            assertTrue(restored.getAllAssets(business.id).any { it.id == archived.id })
+            assertEquals(23_000L, restored.getTotalAssetsMinor())
+        }
+        resetInstallation()
+        restore(v5Archive)
+        DatabaseHelper(context).use { restored ->
+            val business = restored.getLedgers().first { it.name == "Business" }
+            assertEquals(
+                setOf("Business cash", "Personal cash"),
+                restored.getAllAssets(business.id).map { it.name }.toSet()
+            )
+            assertEquals(20_000L, restored.getTotalAssetsMinor())
+            val archived = restored.getArchivedAssets().single { it.name == "Archived cash" }
+            assertTrue(restored.getAllAssets(business.id).none { it.id == archived.id })
+        }
     }
 
     private fun zipManifest(change: (JSONObject) -> Unit): ByteArray {

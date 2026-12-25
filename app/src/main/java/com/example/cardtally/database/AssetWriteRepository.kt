@@ -10,10 +10,11 @@ import com.example.cardtally.util.Money
 /** Metadata and lifecycle writes for assets; record-balance transactions remain in DatabaseHelper. */
 internal class AssetWriteRepository(
     private val writableDatabase: () -> SQLiteDatabase,
-    private val currentLedgerId: () -> Long,
+    private val globalAssetLedgerId: () -> Long,
     private val activeAssetScope: () -> String,
     private val isAssetNameReferenced: (SQLiteDatabase, String) -> Boolean,
     private val isArchivedAssetReferenced: (SQLiteDatabase, Long, String) -> Boolean,
+    private val clearAvailabilityLinks: (SQLiteDatabase, Long) -> Unit,
     private val throwError: (DatabaseHelper.AssetOperationError) -> Nothing,
     private val columns: Columns
 ) {
@@ -27,6 +28,7 @@ internal class AssetWriteRepository(
         val categoryLabel: String,
         val categoryIcon: String,
         val archived: String,
+        val archivedAt: String,
         val pinned: String,
         val includeInTotal: String,
         val sortOrder: String
@@ -38,7 +40,7 @@ internal class AssetWriteRepository(
         db.beginTransaction()
         return try {
             val id = db.insertOrThrow(columns.table, null, assetValues(asset, amount).apply {
-                put(columns.ledgerId, currentLedgerId())
+                put(columns.ledgerId, globalAssetLedgerId())
                 put(columns.sortOrder, nextSortOrder(db))
             })
             AssetHistoryRepository.insertBalanceEvent(db, id, AssetBalanceEvent.INITIAL, 0, amount)
@@ -56,25 +58,46 @@ internal class AssetWriteRepository(
             columns.table,
             ContentValues().apply {
                 put(columns.archived, 1)
+                put(columns.archivedAt, System.currentTimeMillis())
                 put(columns.pinned, 0)
             },
-            "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ?",
+            "${activeAssetScope()} AND ${columns.id} = ?",
             arrayOf(id.toString())
         )
     }
 
-    fun unarchive(id: Long): Boolean =
-        writableDatabase().update(
-            columns.table,
-            ContentValues().apply { put(columns.archived, 0) },
-            "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ? AND ${columns.archived} = 1",
-            arrayOf(id.toString())
-        ) == 1
+    fun unarchive(id: Long): Boolean {
+        val db = writableDatabase()
+        db.beginTransaction()
+        return try {
+            val restored = db.update(
+                columns.table,
+                ContentValues().apply {
+                    put(columns.archived, 0)
+                    put(columns.archivedAt, 0L)
+                },
+                "${activeAssetScope()} AND ${columns.id} = ? AND ${columns.archived} = 1",
+                arrayOf(id.toString())
+            ) == 1
+            if (restored) {
+                // A restored active asset returns to the default "all ledgers" scope; preserve
+                // explicit ledger-side restrictions and only clear this asset's own side.
+                val args = arrayOf(id.toString())
+                db.delete("ledger_asset_override", "asset_id = ?", args)
+                db.delete("asset_ledger_allow", "asset_id = ?", args)
+                db.delete("asset_ledger_policy", "asset_id = ?", args)
+            }
+            db.setTransactionSuccessful()
+            restored
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     fun update(asset: Asset): Int {
         val db = writableDatabase()
         val amount = requireNotNull(Money.toMinor(asset.amount))
-        val selection = "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ?"
+        val selection = "${activeAssetScope()} AND ${columns.id} = ?"
         val args = arrayOf(asset.id.toString())
         db.beginTransaction()
         return try {
@@ -99,6 +122,41 @@ internal class AssetWriteRepository(
         }
     }
 
+    /** Changes only the current balance and its audit event in the same transaction. */
+    fun adjustBalance(id: Long, newAmountMinor: Long): Boolean {
+        val db = writableDatabase()
+        db.beginTransaction()
+        return try {
+            val before = db.query(
+                columns.table,
+                arrayOf(columns.amount),
+                "${activeAssetScope()} AND ${columns.id} = ? AND ${columns.archived} = 0",
+                arrayOf(id.toString()),
+                null, null, null
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else return false }
+            val changed = db.update(
+                columns.table,
+                ContentValues().apply { put(columns.amount, newAmountMinor) },
+                "${activeAssetScope()} AND ${columns.id} = ? AND ${columns.archived} = 0",
+                arrayOf(id.toString())
+            )
+            if (changed != 1) return false
+            if (before != newAmountMinor) {
+                AssetHistoryRepository.insertBalanceEvent(
+                    db, id, AssetBalanceEvent.ADJUSTMENT, before, newAmountMinor
+                )
+            }
+            db.setTransactionSuccessful()
+            true
+        } catch (_: SQLException) {
+            false
+        } catch (_: ArithmeticException) {
+            false
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun assetValues(asset: Asset, amount: Long) = ContentValues().apply {
         put(columns.name, asset.name)
         put(columns.amount, amount)
@@ -118,7 +176,7 @@ internal class AssetWriteRepository(
                 put(columns.pinned, if (pinned) 1 else 0)
                 put(columns.sortOrder, nextSortOrder(db))
             },
-            "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ? AND ${columns.archived} = 0",
+            "${activeAssetScope()} AND ${columns.id} = ? AND ${columns.archived} = 0",
             arrayOf(id.toString())
         ).also { db.close() }
     }
@@ -157,9 +215,10 @@ internal class AssetWriteRepository(
             if (isArchivedAssetReferenced(db, id, asset.first)) {
                 throwError(DatabaseHelper.AssetOperationError.IN_USE_BY_RECORDS)
             }
+            clearAvailabilityLinks(db, id)
             val deleted = db.delete(
                 columns.table,
-                "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ?",
+                "${activeAssetScope()} AND ${columns.id} = ?",
                 arrayOf(id.toString())
             ) == 1
             db.setTransactionSuccessful()
@@ -177,12 +236,13 @@ internal class AssetWriteRepository(
                 db.setTransactionSuccessful()
                 return false
             }
-            if (isAssetNameReferenced(db, assetName)) {
+            if (isArchivedAssetReferenced(db, id, assetName) || isAssetNameReferenced(db, assetName)) {
                 throwError(DatabaseHelper.AssetOperationError.IN_USE_BY_RECORDS)
             }
+            clearAvailabilityLinks(db, id)
             val deleted = db.delete(
                 columns.table,
-                "${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ?",
+                "${activeAssetScope()} AND ${columns.id} = ?",
                 arrayOf(id.toString())
             ) == 1
             db.setTransactionSuccessful()
@@ -194,7 +254,7 @@ internal class AssetWriteRepository(
 
     private fun findAsset(db: SQLiteDatabase, id: Long): Pair<String, Boolean>? = db.rawQuery(
         "SELECT ${columns.name}, ${columns.archived} FROM ${columns.table} " +
-            "WHERE ${columns.ledgerId} = ${currentLedgerId()} AND ${columns.id} = ?",
+        "WHERE ${activeAssetScope()} AND ${columns.id} = ?",
         arrayOf(id.toString())
     ).use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0) to (cursor.getInt(1) == 1) else null

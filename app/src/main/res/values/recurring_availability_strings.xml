@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recurring_account_unavailable">关联账户已不可用，请重新选择账户后保存。</string>
+    <string name="recurring_account_reselect">账户不可用 · 点击重新选择</string>
+</resources>

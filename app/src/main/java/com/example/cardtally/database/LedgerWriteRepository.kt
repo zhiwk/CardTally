@@ -11,6 +11,7 @@ internal class LedgerWriteRepository(
     private val getLedgers: () -> List<Ledger>,
     private val getMasterLedgerId: () -> Long,
     private val getSharedSourceLedgerId: (Long) -> Long?,
+    private val isAssetAvailable: (SQLiteDatabase, Long, Long) -> Boolean,
     private val columns: Columns
 ) {
     data class Columns(
@@ -37,7 +38,12 @@ internal class LedgerWriteRepository(
         val assetPinned: String,
         val assetIncludeInTotal: String,
         val recordsTable: String,
-        val recordLedgerId: String
+        val recordLedgerId: String,
+        val recurringTable: String,
+        val recurringId: String,
+        val recurringLedgerId: String,
+        val recurringType: String,
+        val recurringAssetId: String
     )
 
     fun addLedger(name: String, subtitle: String = "", iconName: String = "tabler_book"): Long =
@@ -190,45 +196,25 @@ internal class LedgerWriteRepository(
             ledgerIds.isEmpty() || getMasterLedgerId() in ledgerIds || ledgerIds.size >= allLedgers.size ||
             !ledgerIds.all { id -> allLedgers.any { it.id == id } }
         ) return false
-        val roots = allLedgers.associate { it.id to poolRoot(it.id) }
         val db = writableDatabase()
         db.beginTransaction()
         return try {
             ledgerIds.forEach { db.delete(columns.recordsTable, "${columns.recordLedgerId} = ?", arrayOf(it.toString())) }
-            roots.values.distinct()
-                .filter { root -> roots.any { it.value == root && it.key in ledgerIds } }
-                .forEach { root ->
-                    val members = roots.filterValues { it == root }.keys
-                    val survivors = members - ledgerIds
-                    val keeper = survivors.minOrNull()
-                    if (keeper == null) {
-                        db.delete(columns.assetsTable, "${columns.assetLedgerId} = ?", arrayOf(root.toString()))
-                    } else {
-                        members.filter { it in ledgerIds }.forEach { deletedId ->
-                            db.update(
-                                columns.assetsTable,
-                                ContentValues().apply { put(columns.assetLedgerId, keeper) },
-                                "${columns.assetLedgerId} = ?",
-                                arrayOf(deletedId.toString())
-                            )
-                        }
-                        deleteSharedLedgers(db, survivors)
-                        survivors.filter { it != keeper }.forEach { survivor ->
-                            db.insertWithOnConflict(columns.sharedLedgersTable, null, ContentValues().apply {
-                                put(columns.sharedLedgerId, survivor)
-                                put(columns.sharedSourceLedgerId, keeper)
-                            }, SQLiteDatabase.CONFLICT_IGNORE)
-                        }
-                    }
-                }
             deleteSharedLedgers(db, ledgerIds)
             db.delete(
                 columns.sharedLedgersTable,
                 "${columns.sharedSourceLedgerId} IN (${ledgerIds.joinToString { "?" }})",
                 ledgerIds.map(Long::toString).toTypedArray()
             )
-            ledgerIds.forEach { db.delete(columns.assetsTable, "${columns.assetLedgerId} = ?", arrayOf(it.toString())) }
-            ledgerIds.forEach { db.execSQL("UPDATE ai_chat_sessions SET ledger_id = NULL WHERE ledger_id = ?", arrayOf(it)) }
+            // Assets and their balances are global and survive ledger deletion unchanged.
+            ledgerIds.forEach { id ->
+                db.update(columns.recurringTable, ContentValues().apply { put("enabled", 0) },
+                    "${columns.recurringLedgerId} = ?", arrayOf(id.toString()))
+                db.delete("ledger_asset_policy", "ledger_id = ?", arrayOf(id.toString()))
+                db.delete("ledger_asset_allow", "ledger_id = ?", arrayOf(id.toString()))
+                db.delete("asset_ledger_allow", "ledger_id = ?", arrayOf(id.toString()))
+                db.delete("ledger_asset_override", "ledger_id = ?", arrayOf(id.toString()))
+            }
             db.delete(
                 columns.ledgersTable,
                 "${columns.ledgerId} IN (${ledgerIds.joinToString { "?" }})",
@@ -277,7 +263,6 @@ internal class LedgerWriteRepository(
         val ids = getLedgers().map { it.id }.toSet()
         if (sourceLedgerId !in ids || targetLedgerId !in ids) return DatabaseHelper.LedgerMergeFailure.MISSING_LEDGER
         if (sourceLedgerId == getMasterLedgerId()) return DatabaseHelper.LedgerMergeFailure.MASTER_AS_SOURCE
-        if (poolRoot(sourceLedgerId) != poolRoot(targetLedgerId)) return DatabaseHelper.LedgerMergeFailure.CROSS_GROUP
         return DatabaseHelper.LedgerMergeFailure.NONE
     }
 
@@ -293,27 +278,26 @@ internal class LedgerWriteRepository(
         return try {
             if (sources.any { validateMerge(it, targetLedgerId) != DatabaseHelper.LedgerMergeFailure.NONE }) return false
             sources.forEach { sourceLedgerId ->
-                // Earlier sources may have owned the pool. Resolve membership again after each removal.
-                val root = poolRoot(sourceLedgerId)
-                val members = getLedgers().map { it.id }.filter { poolRoot(it) == root }
                 db.update(
                     columns.recordsTable,
                     ContentValues().apply { put(columns.recordLedgerId, targetLedgerId) },
                     "${columns.recordLedgerId} = ?",
                     arrayOf(sourceLedgerId.toString())
                 )
-                if (root == sourceLedgerId) {
-                    db.update(
-                        columns.assetsTable,
-                        ContentValues().apply { put(columns.assetLedgerId, targetLedgerId) },
-                        "${columns.assetLedgerId} = ?",
-                        arrayOf(sourceLedgerId.toString())
-                    )
-                }
+                moveRecurringTasksSafely(db, sourceLedgerId, targetLedgerId)
                 db.delete(columns.sharedLedgersTable, "${columns.sharedLedgerId} = ?", arrayOf(sourceLedgerId.toString()))
-                db.execSQL("UPDATE ai_chat_sessions SET ledger_id = NULL WHERE ledger_id = ?", arrayOf(sourceLedgerId))
+                db.delete(
+                    columns.sharedLedgersTable,
+                    "${columns.sharedSourceLedgerId} = ?",
+                    arrayOf(sourceLedgerId.toString())
+                )
+                // Keep AI sessions scoped to the removed source ID. Making them global or moving
+                // them to the target could silently expand their ledger authorization.
+                db.delete("ledger_asset_policy", "ledger_id = ?", arrayOf(sourceLedgerId.toString()))
+                db.delete("ledger_asset_allow", "ledger_id = ?", arrayOf(sourceLedgerId.toString()))
+                db.delete("asset_ledger_allow", "ledger_id = ?", arrayOf(sourceLedgerId.toString()))
+                db.delete("ledger_asset_override", "ledger_id = ?", arrayOf(sourceLedgerId.toString()))
                 db.delete(columns.ledgersTable, "${columns.ledgerId} = ?", arrayOf(sourceLedgerId.toString()))
-                repointSharedReferences(db, members, sourceLedgerId, targetLedgerId)
             }
             db.setTransactionSuccessful()
             true
@@ -321,6 +305,39 @@ internal class LedgerWriteRepository(
             false
         } finally {
             db.endTransaction()
+        }
+    }
+
+    private fun moveRecurringTasksSafely(db: SQLiteDatabase, sourceLedgerId: Long, targetLedgerId: Long) {
+        val incompatible = db.rawQuery(
+            "SELECT ${columns.recurringId}, ${columns.recurringAssetId} FROM ${columns.recurringTable} " +
+                "WHERE ${columns.recurringLedgerId} = ? AND ${columns.recurringType} != 2 " +
+                "AND ${columns.recurringAssetId} IS NOT NULL",
+            arrayOf(sourceLedgerId.toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val taskId = cursor.getLong(0)
+                    val assetId = cursor.getLong(1)
+                    if (!isAssetAvailable(db, targetLedgerId, assetId)) add(taskId)
+                }
+            }
+        }
+        db.update(
+            columns.recurringTable,
+            ContentValues().apply {
+                put(columns.recurringLedgerId, targetLedgerId)
+            },
+            "${columns.recurringLedgerId} = ?",
+            arrayOf(sourceLedgerId.toString())
+        )
+        incompatible.forEach { taskId ->
+            db.update(
+                columns.recurringTable,
+                ContentValues().apply { put("enabled", 0) },
+                "${columns.recurringId} = ?",
+                arrayOf(taskId.toString())
+            )
         }
     }
 
@@ -345,7 +362,7 @@ internal class LedgerWriteRepository(
             ).use { cursor ->
                 if (!cursor.moveToFirst()) return -1L
                 ContentValues().apply {
-                    put(columns.assetLedgerId, targetLedgerId)
+                    put(columns.assetLedgerId, getMasterLedgerId())
                     put(columns.assetName, cursor.getString(cursor.getColumnIndexOrThrow(columns.assetName)))
                     put(columns.assetAmount, cursor.getLong(cursor.getColumnIndexOrThrow(columns.assetAmount)))
                     put(columns.assetType, cursor.getInt(cursor.getColumnIndexOrThrow(columns.assetType)))

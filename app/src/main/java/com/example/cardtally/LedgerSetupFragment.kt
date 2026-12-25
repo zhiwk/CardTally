@@ -102,8 +102,8 @@ class LedgerSetupFragment : Fragment() {
         initialDraft = Draft(original?.name.orEmpty(), original?.iconName ?: "tabler_book", true, databaseHelper.getMasterLedgerId())
         submitting = false
         saved = false
-        view.findViewById<View>(R.id.ledger_setup_asset_relation_section).visibility =
-            if (isEditing) View.GONE else View.VISIBLE
+        // Asset groups are replaced by global assets with independently editable availability.
+        view.findViewById<View>(R.id.ledger_setup_asset_relation_section).visibility = View.GONE
         view.findViewById<View>(R.id.ledger_setup_create_note).visibility = if (isEditing) View.GONE else View.VISIBLE
 
         view.findViewById<TextView>(R.id.ledger_setup_title).setText(
@@ -136,6 +136,7 @@ class LedgerSetupFragment : Fragment() {
 
         applyInsets()
         restoreState(savedInstanceState, isEditing)
+        if (!isEditing) useExistingGroup = false
         renderIcon()
         renderGroupState()
         nameInput.doAfterTextChanged {
@@ -369,20 +370,7 @@ class LedgerSetupFragment : Fragment() {
                 }
                 Toast.makeText(requireContext(), R.string.ledger_setup_updated, Toast.LENGTH_SHORT).show()
             } else {
-                val groupRootId = if (useExistingGroup) selectedGroupRootId else null
-                val ledgerId = databaseHelper.createLedgerInAssetGroup(
-                    name = name,
-                    sharedSourceLedgerId = groupRootId,
-                    iconName = selectedIconName
-                )
-                if (ledgerId == null) {
-                    Toast.makeText(
-                        requireContext(),
-                        R.string.ledger_asset_group_created_failed,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    return
-                }
+                val ledgerId = databaseHelper.addLedger(name, iconName = selectedIconName)
                 LedgerSession.setCurrentId(requireContext(), ledgerId)
                 Toast.makeText(requireContext(), R.string.ledger_setup_saved, Toast.LENGTH_SHORT).show()
             }

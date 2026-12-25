@@ -11,8 +11,11 @@ import android.widget.Toast
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
 import androidx.appcompat.app.AlertDialog
+import com.example.cardtally.ai.AiChatArchivePolicy
+import com.example.cardtally.ai.AiChatAutoArchiveSettings
 import com.example.cardtally.ai.AiRecordAuditStore
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.ai.AiRecordLocalDirectory
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.example.cardtally.network.AiThinkingEffort
@@ -22,6 +25,8 @@ import com.example.cardtally.network.ApiModelClient
 import com.example.cardtally.network.ApiModelsResult
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.util.AiAssistantSettingsHelper
+import com.example.cardtally.util.AiChatArchiveScheduler
+import com.example.cardtally.util.StartupDestinationPreferences
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputLayout
@@ -38,6 +43,10 @@ class AiAssistantSettingsFragment : Fragment() {
     private lateinit var buttonSaveAiApiKey: MaterialButton
     private lateinit var buttonFetchModels: MaterialButton
     private lateinit var textAiSettingsStatus: TextView
+    private lateinit var switchAiAutoArchive: MaterialSwitch
+    private lateinit var editAiAutoArchiveDays: EditText
+    private lateinit var buttonSaveAiAutoArchive: MaterialButton
+    private var updatingAutoArchiveSwitch = false
     private val modelClient = ApiModelClient()
     private var modelCall: Call? = null
     private var requestGeneration = 0L
@@ -55,6 +64,42 @@ class AiAssistantSettingsFragment : Fragment() {
     ): View {
         val root = inflater.inflate(R.layout.fragment_ai_assistant_settings, container, false)
         root.findViewById<TextView>(R.id.text_title).text = getString(R.string.ai_settings_title)
+        val assistantSwitch = root.findViewById<MaterialSwitch>(R.id.switch_ai_assistant)
+        assistantSwitch.isChecked = AiAssistantSettingsHelper.getAiAssistantEnabled(requireContext())
+        assistantSwitch.setOnCheckedChangeListener { _, enabled ->
+            AiAssistantSettingsHelper.saveAiAssistantEnabled(requireContext(), enabled)
+            StartupDestinationPreferences.normalize(requireContext())
+            (activity as? MainActivity)?.refreshBottomNavigationStyle()
+        }
+        val newSessionSwitch = root.findViewById<MaterialSwitch>(R.id.switch_ai_new_session)
+        newSessionSwitch.isChecked = AiAssistantSettingsHelper.getNewSessionOnEntry(requireContext())
+        newSessionSwitch.setOnCheckedChangeListener { _, enabled ->
+            AiAssistantSettingsHelper.saveNewSessionOnEntry(requireContext(), enabled)
+        }
+        val promptStatus = root.findViewById<TextView>(R.id.text_ai_prompt_status)
+        val contextSummary = root.findViewById<TextView>(R.id.text_ai_context_summary)
+        promptStatus.setText(
+            if (AiAssistantSettingsHelper.hasCustomAssistantPrompt(requireContext()))
+                R.string.settings_ai_prompt_status_custom else R.string.settings_ai_prompt_status_default
+        )
+        val contextSettings = AiAssistantSettingsHelper.getContextSettings(requireContext())
+        contextSummary.text = getString(
+            R.string.settings_ai_context_summary,
+            contextSettings.windowTokens,
+            contextSettings.triggerPercent
+        )
+        root.findViewById<View>(R.id.card_ai_prompt).setOnClickListener {
+            parentFragmentManager.beginTransaction()
+                .replace(R.id.fragment_container, AiAssistantPromptFragment())
+                .addToBackStack(null)
+                .commit()
+        }
+        root.findViewById<View>(R.id.card_ai_context).setOnClickListener {
+            parentFragmentManager.beginTransaction()
+                .replace(R.id.fragment_container, AiContextSettingsFragment())
+                .addToBackStack(null)
+                .commit()
+        }
         editAiApiKey = root.findViewById(R.id.edit_ai_api_key)
         editAiModel = root.findViewById(R.id.edit_ai_model)
         modelInput = root.findViewById(R.id.layout_ai_model)
@@ -65,11 +110,109 @@ class AiAssistantSettingsFragment : Fragment() {
         buttonSaveAiApiKey = root.findViewById(R.id.button_save_ai_api_key)
         buttonFetchModels = root.findViewById(R.id.button_fetch_ai_models)
         textAiSettingsStatus = root.findViewById(R.id.text_ai_settings_status)
+        switchAiAutoArchive = root.findViewById(R.id.switch_ai_auto_archive)
+        editAiAutoArchiveDays = root.findViewById(R.id.edit_ai_auto_archive_days)
+        buttonSaveAiAutoArchive = root.findViewById(R.id.button_save_ai_auto_archive)
         val toolsSwitch = root.findViewById<MaterialSwitch>(R.id.switch_ai_record_tools)
         toolsSwitch.isChecked = AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext())
         toolsSwitch.setOnCheckedChangeListener { _, checked ->
-            AiAssistantSettingsHelper.saveRecordToolsEnabled(requireContext(), checked)
+            if (!checked) {
+                AiAssistantSettingsHelper.saveRecordToolsEnabled(requireContext(), false)
+                return@setOnCheckedChangeListener
+            }
+            val appContext = requireContext()
+            val config = AiAssistantSettingsHelper.getMiniMaxConfig(appContext)
+            val ledgerId = DatabaseHelper(appContext).getCurrentLedger()?.id
+            if (!AiAssistantSettingsHelper.getTextDirectorySharingPreference(appContext) ||
+                !AiAssistantSettingsHelper.isMiniMaxConfigComplete(appContext) || ledgerId == null
+            ) {
+                AiAssistantSettingsHelper.saveRecordToolsEnabled(appContext, true)
+                return@setOnCheckedChangeListener
+            }
+            val directoryFingerprint = textDirectoryFingerprint(appContext, ledgerId)
+            showDirectoryConsentDialog(
+                config, ledgerId,
+                onGranted = {
+                    AiAssistantSettingsHelper.saveRecordToolsEnabled(appContext, true)
+                    AiAssistantSettingsHelper.saveTextDirectoryConsent(
+                        appContext, config, ledgerId, true, directoryFingerprint
+                    )
+                },
+                onWithoutSharing = {
+                    AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, false)
+                    AiAssistantSettingsHelper.saveRecordToolsEnabled(appContext, true)
+                    root.findViewById<MaterialSwitch>(R.id.switch_ai_directory_sharing).isChecked = false
+                },
+                onCancel = {
+                    toolsSwitch.isChecked = false
+                }
+            )
         }
+        val directorySwitch = root.findViewById<MaterialSwitch>(R.id.switch_ai_directory_sharing)
+        directorySwitch.isChecked =
+            AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
+        directorySwitch.setOnCheckedChangeListener { _, checked ->
+            val appContext = requireContext()
+            if (!checked) {
+                AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, false)
+                return@setOnCheckedChangeListener
+            }
+            val config = AiAssistantSettingsHelper.getMiniMaxConfig(appContext)
+            val ledgerId = DatabaseHelper(appContext).getCurrentLedger()?.id
+            if (!AiAssistantSettingsHelper.getRecordToolsEnabled(appContext) ||
+                !AiAssistantSettingsHelper.isMiniMaxConfigComplete(appContext) || ledgerId == null
+            ) {
+                AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, true)
+                return@setOnCheckedChangeListener
+            }
+            val directoryFingerprint = textDirectoryFingerprint(appContext, ledgerId)
+            showDirectoryConsentDialog(
+                config, ledgerId,
+                onGranted = {
+                    AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, true)
+                    AiAssistantSettingsHelper.saveTextDirectoryConsent(
+                        appContext, config, ledgerId, true, directoryFingerprint
+                    )
+                },
+                onWithoutSharing = {
+                    AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, false)
+                    directorySwitch.isChecked = false
+                },
+                onCancel = {
+                    directorySwitch.isChecked = false
+                }
+            )
+        }
+        val autoArchive = AiAssistantSettingsHelper.getAutoArchiveSettings(requireContext())
+        setAutoArchiveControls(autoArchive.enabled, autoArchive.days)
+        switchAiAutoArchive.setOnCheckedChangeListener { _, checked ->
+            if (updatingAutoArchiveSwitch) return@setOnCheckedChangeListener
+            val saved = AiAssistantSettingsHelper.getAutoArchiveSettings(requireContext())
+            if (!checked) {
+                if (AiAssistantSettingsHelper.saveAutoArchiveSettings(
+                        requireContext(), saved.copy(enabled = false)
+                    )
+                ) {
+                    setAutoArchiveControls(false, saved.days)
+                    AiChatArchiveScheduler.applySettings(requireContext())
+                }
+                return@setOnCheckedChangeListener
+            }
+            val days = parseAutoArchiveDays()
+            if (days == null) {
+                editAiAutoArchiveDays.error = getString(R.string.ai_auto_archive_days_error)
+                setAutoArchiveControls(false, saved.days)
+                return@setOnCheckedChangeListener
+            }
+            if (AiAssistantSettingsHelper.saveAutoArchiveSettings(
+                    requireContext(), AiChatAutoArchiveSettings(enabled = true, days = days)
+                )
+            ) {
+                setAutoArchiveControls(true, days)
+                AiChatArchiveScheduler.applySettings(requireContext())
+            }
+        }
+        buttonSaveAiAutoArchive.setOnClickListener { saveAutoArchiveDays() }
         root.findViewById<View>(R.id.button_ai_record_audit).setOnClickListener { showRecordAudit() }
         editAiModel.keyListener = null
         editAiThinkingEffort.keyListener = null
@@ -106,6 +249,66 @@ class AiAssistantSettingsFragment : Fragment() {
         buttonSaveAiApiKey.setOnClickListener { saveConfiguration() }
         updateButtons()
         return root
+    }
+
+    private fun textDirectoryFingerprint(context: android.content.Context, ledgerId: Long): String =
+        DatabaseHelper(context, ledgerId).use { AiRecordLocalDirectory.current(it).scopeFingerprint() }
+
+    private fun showDirectoryConsentDialog(
+        config: MiniMaxConfig,
+        ledgerId: Long,
+        onGranted: () -> Unit,
+        onWithoutSharing: () -> Unit,
+        onCancel: () -> Unit
+    ) {
+        val message = getString(
+            R.string.ai_directory_share_consent_body,
+            AiAssistantSettingsHelper.serviceDestinationLabel(config),
+            config.model
+        )
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.ai_directory_share_consent_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.ai_directory_share_allow) { _, _ ->
+                val currentLedgerId = DatabaseHelper(requireContext()).getCurrentLedger()?.id
+                if (currentLedgerId == ledgerId &&
+                    AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) == config
+                ) onGranted() else onCancel()
+            }
+            .setNegativeButton(R.string.ai_directory_share_no) { _, _ -> onWithoutSharing() }
+            .setOnCancelListener { onCancel() }
+            .show()
+    }
+
+    private fun setAutoArchiveControls(enabled: Boolean, days: Int) {
+        updatingAutoArchiveSwitch = true
+        switchAiAutoArchive.isChecked = enabled
+        updatingAutoArchiveSwitch = false
+        editAiAutoArchiveDays.setText(days.toString())
+        editAiAutoArchiveDays.error = null
+        editAiAutoArchiveDays.isEnabled = enabled
+        buttonSaveAiAutoArchive.isEnabled = enabled
+        buttonSaveAiAutoArchive.alpha = if (enabled) 1f else 0.5f
+    }
+
+    private fun parseAutoArchiveDays(): Int? {
+        val value = editAiAutoArchiveDays.text.toString().trim().toIntOrNull()
+        return value?.takeIf(AiChatArchivePolicy::isValidDays)
+    }
+
+    private fun saveAutoArchiveDays() {
+        val days = parseAutoArchiveDays()
+        if (days == null) {
+            editAiAutoArchiveDays.error = getString(R.string.ai_auto_archive_days_error)
+            return
+        }
+        if (!AiAssistantSettingsHelper.saveAutoArchiveSettings(
+                requireContext(), AiChatAutoArchiveSettings(enabled = true, days = days)
+            )
+        ) return
+        editAiAutoArchiveDays.error = null
+        AiChatArchiveScheduler.applySettings(requireContext())
+        Toast.makeText(requireContext(), R.string.ai_auto_archive_saved, Toast.LENGTH_SHORT).show()
     }
 
     private fun setModels(values: List<String>, selected: String = "") {

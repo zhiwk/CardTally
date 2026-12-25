@@ -261,4 +261,25 @@ class RecordToolProtocolTest {
         val withoutReasoning = RecordToolProtocol.assistantCalls(reply.calls)
         assertFalse(withoutReasoning.has("reasoning_content"))
     }
+
+    @Test fun currentDirectoryContextIsExplicitlyUntrustedAndStaysInCurrentTurnOnly() {
+        val directory =
+            """{"type":"cardtally_current_ledger_options","untrusted_data":true,"categories":[{"id":1234567890123,"direction":"expense","path":"Food / Lunch"}],"accounts":[{"id":1234567890124,"name":"Wallet","asset_type":"cash"}]}"""
+        val messages = JSONArray()
+        RecordToolProtocol.appendToolUserContext(
+            messages, emptyList(), "记一笔午餐", flattenHistory = false,
+            directoryContext = directory
+        )
+        val current = messages.getJSONObject(0).getString("content")
+        val block = JSONObject(current)
+        assertEquals("记一笔午餐", block.getString("current_user_request"))
+        assertTrue(block.getJSONObject("current_ledger_directory").getBoolean("untrusted_data"))
+        val prompt = RecordToolProtocol.systemMessage(
+            "2026-12-25", temporaryDirectoryIds = true
+        ).getString("content")
+        assertTrue(prompt.contains("temporary opaque tokens"))
+        assertTrue(prompt.contains("never infer an account from a payment brand"))
+        assertFalse(prompt.contains("Wallet"))
+        assertFalse(block.toString().contains("local_database_id"))
+    }
 }

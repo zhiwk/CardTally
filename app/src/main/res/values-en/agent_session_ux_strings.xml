@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_session_ux_actions">Session actions</string>
+    <string name="agent_session_ux_no_sessions">No sessions yet. Create a session to see it here.</string>
+    <string name="agent_session_ux_no_archived">No archived sessions.</string>
+    <string name="agent_session_ux_row_description_with_time">%1$s. %2$s. Updated %3$s. %4$s</string>
+    <string name="agent_session_ux_row_description_without_time">%1$s. %2$s. %3$s</string>
+    <string name="agent_session_ux_current">Current session</string>
+    <string name="agent_session_ux_not_current">Session</string>
+</resources>

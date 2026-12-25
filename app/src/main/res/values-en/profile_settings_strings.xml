@@ -1,0 +1,4 @@
+<resources>
+    <string name="profile_default_expense_account">Default expense account</string>
+    <string name="profile_default_income_account">Default income account</string>
+</resources>

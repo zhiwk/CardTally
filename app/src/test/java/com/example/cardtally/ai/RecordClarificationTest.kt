@@ -182,6 +182,40 @@ class RecordClarificationTest {
     }
 
     @Test
+    fun visionDirectoryChoicesAreOpaqueScopedByTypeAndRequireExplicitAccountEvidence() {
+        val reply = """```cardtally-clarification
+{"version":1,"action":"create_record","type":0,"amount":"12.00","category_choice":"c_123","account_choice":"a_456","account_evidence":"The statement shows Main card charged 12.00"}
+```"""
+        val parsed = RecordClarificationProtocol.parseVisionSuggestion(
+            reply,
+            resolveCategoryChoice = { choice, type -> if (choice == "c_123" && type == 0) 71L else null },
+            resolveAccountChoice = { choice, type, evidence ->
+                if (choice == "a_456" && type == 0 &&
+                    evidence?.contains("Main card charged", ignoreCase = true) == true
+                ) 82L else null
+            }
+        )
+        assertEquals(71L, parsed?.categoryId)
+        assertEquals(82L, parsed?.assetId)
+
+        val wrongType = RecordClarificationProtocol.parseVisionSuggestion(
+            reply.replace("\"type\":0", "\"type\":1"),
+            resolveCategoryChoice = { _, _ -> null },
+            resolveAccountChoice = { _, _, _ -> null }
+        )
+        assertNull(wrongType?.categoryId)
+        assertNull(wrongType?.assetId)
+
+        val noEvidence = RecordClarificationProtocol.parseVisionSuggestion(
+            reply.replace(",\"account_evidence\":\"The statement shows Main card charged 12.00\"", ""),
+            resolveCategoryChoice = { _, _ -> 71L },
+            resolveAccountChoice = { _, _, _ -> null }
+        )
+        assertEquals(71L, noEvidence?.categoryId)
+        assertNull(noEvidence?.assetId)
+    }
+
+    @Test
     fun genericClarificationSharesMoneyHintValidationWithVision() {
         fun block(json: String) = RecordClarificationProtocol.parse(
             "```cardtally-clarification\n$json\n```"
@@ -367,6 +401,302 @@ class RecordClarificationTest {
         ).forEach {
             assertFalse("must remain a normal new turn: $it",
                 RecordClarificationProtocol.isClearClarificationSupplement(it))
+        }
+    }
+
+    @Test
+    fun localTransferAccountsResolveOnlyUniqueExplicitCurrentLedgerMatches() {
+        assertTrue(RecordClarificationProtocol.isSingleCreateIntent(
+            "今天，从青松钱包往白鹭账户转 140 元。"
+        ))
+        assertTrue(RecordClarificationProtocol.isClearClarificationSupplement(
+            "青松钱包和白鹭账户，就是账户。"
+        ))
+        val accounts = listOf(
+            AiRecordLocalTransferAccounts.Account(1, "青松"),
+            AiRecordLocalTransferAccounts.Account(2, "青松钱包"),
+            AiRecordLocalTransferAccounts.Account(3, "白鹭账户"),
+            AiRecordLocalTransferAccounts.Account(4, "远山储蓄")
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(2, 3),
+            AiRecordLocalTransferAccounts.resolve("今天，从青松钱包往白鹭账户转 140 元。", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(2, 3),
+            AiRecordLocalTransferAccounts.resolve("从青松钱包向白鹭账户转 140 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(2, 3),
+            AiRecordLocalTransferAccounts.resolve("从青松钱包转到白鹭账户 140 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(2, 3),
+            AiRecordLocalTransferAccounts.resolve("青松钱包转到白鹭账户 140 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(1, 3),
+            AiRecordLocalTransferAccounts.resolve("从青松往白鹭账户转 10 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(2, 3),
+            AiRecordLocalTransferAccounts.resolve("从我的青松钱包转到白鹭账户", null, accounts)
+        )
+        assertEquals(
+            "a longer unknown account name must not fall back to its shorter account",
+            AiRecordLocalTransferAccounts.Matched(null, 3),
+            AiRecordLocalTransferAccounts.resolve(
+                "从青松钱包往白鹭账户转 10 元", null,
+                listOf(
+                    AiRecordLocalTransferAccounts.Account(1, "青松"),
+                    AiRecordLocalTransferAccounts.Account(3, "白鹭账户")
+                )
+            )
+        )
+    }
+
+    @Test
+    fun localTransferAccountsKeepPartialMatchesAndRejectDuplicatesSameAccountAndPayees() {
+        val accounts = listOf(
+            AiRecordLocalTransferAccounts.Account(1, "青松"),
+            AiRecordLocalTransferAccounts.Account(2, "现金"),
+            AiRecordLocalTransferAccounts.Account(3, "现金"),
+            AiRecordLocalTransferAccounts.Account(4, "白鹭账户"),
+            AiRecordLocalTransferAccounts.Account(5, "张三")
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(1, null),
+            AiRecordLocalTransferAccounts.resolve("从青松往现金转 10 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(null, 4),
+            AiRecordLocalTransferAccounts.resolve("从现金往白鹭账户转 10 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(1, null),
+            AiRecordLocalTransferAccounts.resolve("从青松转出 20 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(null, 4),
+            AiRecordLocalTransferAccounts.resolve("转 20 元到白鹭账户", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(null, null),
+            AiRecordLocalTransferAccounts.resolve("从青松往青松转 10 元", null, accounts)
+        )
+        assertEquals(
+            "a payee after 转给 is not a destination account",
+            AiRecordLocalTransferAccounts.Matched(1, null),
+            AiRecordLocalTransferAccounts.resolve("从青松转给张三 20 元", null, accounts)
+        )
+        assertEquals(
+            "a bare channel or brand is never mapped to an account",
+            AiRecordLocalTransferAccounts.Matched(null, null),
+            AiRecordLocalTransferAccounts.resolve(
+                "用白鹭账户转账 20 元", null,
+                listOf(AiRecordLocalTransferAccounts.Account(1, "白鹭账户"))
+            )
+        )
+    }
+
+    @Test
+    fun clarificationConfirmationUsesOnlyValidPriorDirectionAndPreservesExistingChoice() {
+        val accounts = listOf(
+            AiRecordLocalTransferAccounts.Account(1, "青松钱包"),
+            AiRecordLocalTransferAccounts.Account(2, "白鹭账户"),
+            AiRecordLocalTransferAccounts.Account(3, "远山储蓄")
+        )
+        val prior = "今天，从青松钱包往白鹭账户转 140 元。"
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(1, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "青松钱包和白鹭账户，就是账户。", prior, accounts
+            )
+        )
+        assertEquals(
+            "the follow-up list order must not reverse the explicit prior direction",
+            AiRecordLocalTransferAccounts.Matched(1, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "白鹭账户和青松钱包就是账户。", prior, accounts
+            )
+        )
+        assertEquals(
+            "two accounts without any explicit direction must not be assigned by order",
+            AiRecordLocalTransferAccounts.Matched(null, null),
+            AiRecordLocalTransferAccounts.resolve(
+                "青松钱包和白鹭账户就是账户。",
+                "今天转账 140 元，青松钱包和白鹭账户。",
+                accounts
+            )
+        )
+        assertEquals(
+            "only the missing side is matched while an existing hand-picked side is preserved",
+            AiRecordLocalTransferAccounts.Matched(3, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "青松钱包和白鹭账户就是账户。", prior, accounts,
+                existingSourceId = 3
+            )
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(1, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "白鹭账户就是账户。", "从青松钱包转出 140 元。", accounts,
+                existingSourceId = 1
+            )
+        )
+        assertEquals(
+            "ambiguous duplicate mentions do not assign the other side by elimination",
+            AiRecordLocalTransferAccounts.Matched(1, null),
+            AiRecordLocalTransferAccounts.resolve(
+                "白鹭账户和现金就是账户。", "从青松钱包转出 140 元。",
+                accounts + listOf(
+                    AiRecordLocalTransferAccounts.Account(4, "现金"),
+                    AiRecordLocalTransferAccounts.Account(5, "现金")
+                ),
+                existingSourceId = 1
+            )
+        )
+        assertEquals(
+            "a longer unknown name in the follow-up does not fall back to a shorter account",
+            AiRecordLocalTransferAccounts.Matched(null, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "青松钱包和白鹭账户就是账户。", prior,
+                listOf(
+                    AiRecordLocalTransferAccounts.Account(1, "青松"),
+                    AiRecordLocalTransferAccounts.Account(2, "白鹭账户")
+                )
+            )
+        )
+    }
+
+    @Test
+    fun localTransferAccountsPreferExplicitTextOverModelDraftAndAcceptLongNames() {
+        val longName = "青松转出转入基金账户" + "很".repeat(45)
+        val accounts = listOf(
+            AiRecordLocalTransferAccounts.Account(1, "青松钱包"),
+            AiRecordLocalTransferAccounts.Account(2, "白鹭账户"),
+            AiRecordLocalTransferAccounts.Account(3, "转出基金"),
+            AiRecordLocalTransferAccounts.Account(4, "转入基金"),
+            AiRecordLocalTransferAccounts.Account(5, longName)
+        )
+        assertEquals(
+            "explicit A to B must override a reversed model draft",
+            AiRecordLocalTransferAccounts.Matched(1, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "从青松钱包往白鹭账户转 140 元", null, accounts,
+                draftSourceId = 2, draftDestinationId = 1
+            )
+        )
+        assertEquals(
+            "a conflicting single model side must not reverse the explicit source",
+            AiRecordLocalTransferAccounts.Matched(1, null),
+            AiRecordLocalTransferAccounts.resolve(
+                "从青松钱包转出 140 元", null, accounts,
+                draftSourceId = 2, draftDestinationId = 1
+            )
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(1, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "从青松钱包转到白鹭账户 140 元", null, accounts,
+                draftSourceId = 2, draftDestinationId = 1
+            )
+        )
+        assertEquals(
+            "a model proposal is only a fallback when the text names no account side",
+            AiRecordLocalTransferAccounts.Matched(1, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "今天转账 140 元", null, accounts,
+                draftSourceId = 1, draftDestinationId = 2
+            )
+        )
+        assertEquals(
+            "an account list without explicit direction must not use model draft order either",
+            AiRecordLocalTransferAccounts.Matched(null, null),
+            AiRecordLocalTransferAccounts.resolve(
+                "青松钱包和白鹭账户就是账户。", null, accounts,
+                draftSourceId = 1, draftDestinationId = 2
+            )
+        )
+        assertEquals(
+            "ambiguous explicit text blocks model fallback for that side",
+            AiRecordLocalTransferAccounts.Matched(null, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "从现金转到白鹭账户 140 元", null,
+                accounts + listOf(
+                    AiRecordLocalTransferAccounts.Account(6, "现金"),
+                    AiRecordLocalTransferAccounts.Account(7, "现金")
+                ),
+                draftSourceId = 1, draftDestinationId = 2
+            )
+        )
+        assertEquals(
+            "long names and direction characters inside names are matched as complete local names",
+            AiRecordLocalTransferAccounts.Matched(5, 2),
+            AiRecordLocalTransferAccounts.resolve(
+                "从${longName}往白鹭账户转 140 元", null, accounts
+            )
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(3, 4),
+            AiRecordLocalTransferAccounts.resolve(
+                "从转出基金往转入基金转 140 元", null, accounts
+            )
+        )
+    }
+
+    @Test
+    fun localTransferAccountsSupportFromTransferInSourceAndLeaveBareTransferInAmbiguous() {
+        val accounts = listOf(
+            AiRecordLocalTransferAccounts.Account(1, "青松钱包"),
+            AiRecordLocalTransferAccounts.Account(2, "白鹭账户")
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(1, null),
+            AiRecordLocalTransferAccounts.resolve(
+                "从青松钱包转入 37 元", null, accounts
+            )
+        )
+        assertEquals(
+            "a bare B转入 has no explicit direction and must stay unselected",
+            AiRecordLocalTransferAccounts.Matched(null, null),
+            AiRecordLocalTransferAccounts.resolve("白鹭账户转入 37 元", null, accounts)
+        )
+        assertEquals(
+            AiRecordLocalTransferAccounts.Matched(null, null),
+            AiRecordLocalTransferAccounts.resolve("白鹭账户转入", null, accounts)
+        )
+    }
+
+    @Test
+    fun safeClarificationFollowUpAcceptsFieldSupplementsButNotNewRecords() {
+        listOf(
+            "青松钱包是转出账户，白鹭账户是转入账户",
+            "从青松钱包转出",
+            "37元",
+            "大概6元",
+            "用支付宝零钱",
+            "支出",
+            "医疗",
+            "今天",
+            "从青松钱包转入 37 元"
+        ).forEach {
+            assertTrue("should safely continue an incomplete card: $it",
+                RecordClarificationProtocol.isSafeClarificationFollowUp(it))
+        }
+        listOf(
+            "今天买药6元",
+            "买药6元",
+            "从青松钱包往白鹭账户转 140 元",
+            "从青松钱包转到白鹭账户 140 元",
+            "从青松钱包往白鹭账户转账",
+            "午饭30元",
+            "查询上个月账单",
+            "你好",
+            "取消支付宝"
+        ).forEach {
+            assertFalse("must not swallow a new request or chat: $it",
+                RecordClarificationProtocol.isSafeClarificationFollowUp(it))
         }
     }
 

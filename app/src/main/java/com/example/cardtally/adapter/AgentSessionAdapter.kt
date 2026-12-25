@@ -1,9 +1,13 @@
 package com.example.cardtally.adapter
 
+import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.R
 import com.google.android.material.card.MaterialCardView
@@ -24,6 +28,7 @@ class AgentSessionAdapter(
     interface SessionActionListener {
         fun onSessionSelected(item: AgentSessionListItem)
         fun onSessionLongPressed(item: AgentSessionListItem)
+        fun onSessionActionsRequested(item: AgentSessionListItem)
     }
 
     private val items = mutableListOf<AgentSessionListItem>()
@@ -47,7 +52,29 @@ class AgentSessionAdapter(
         holder.textTitle.text = item.title
         holder.textPreview.text = item.preview
         holder.textTimestamp.text = item.timestamp
+        holder.textTimestamp.visibility = if (item.timestamp.isBlank()) View.GONE else View.VISIBLE
         holder.viewIndicator.visibility = if (item.isCurrent) View.VISIBLE else View.INVISIBLE
+        val context = holder.itemView.context
+        val selectionLabel = context.getString(
+            if (item.isCurrent) R.string.agent_session_ux_current
+            else R.string.agent_session_ux_not_current
+        )
+        holder.cardView.contentDescription = if (item.timestamp.isBlank()) {
+            context.getString(
+                R.string.agent_session_ux_row_description_without_time,
+                item.title,
+                item.preview,
+                selectionLabel
+            )
+        } else {
+            context.getString(
+                R.string.agent_session_ux_row_description_with_time,
+                item.title,
+                item.preview,
+                item.timestamp,
+                selectionLabel
+            )
+        }
 
         val backgroundColor = MaterialColors.getColor(
             holder.cardView,
@@ -80,6 +107,41 @@ class AgentSessionAdapter(
                 false
             }
         }
+        holder.actionButton.setOnClickListener {
+            if (interactionsEnabled) listener.onSessionActionsRequested(item)
+        }
+        holder.actionButton.isEnabled = interactionsEnabled
+        holder.actionButton.alpha = if (interactionsEnabled) 1f else 0.72f
+        ViewCompat.setAccessibilityDelegate(holder.cardView, object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(
+                host: View,
+                info: AccessibilityNodeInfoCompat
+            ) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = "android.widget.Button"
+                info.isSelected = item.isCurrent
+                info.isEnabled = interactionsEnabled
+                info.addAction(
+                    AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        R.id.action_agent_session_actions,
+                        host.context.getString(R.string.agent_session_action_more)
+                    )
+                )
+            }
+
+            override fun performAccessibilityAction(
+                host: View,
+                action: Int,
+                args: Bundle?
+            ): Boolean {
+                if (action == R.id.action_agent_session_actions) {
+                    if (!interactionsEnabled) return false
+                    listener.onSessionLongPressed(item)
+                    return true
+                }
+                return super.performAccessibilityAction(host, action, args)
+            }
+        })
     }
 
     override fun getItemCount(): Int = items.size
@@ -90,6 +152,7 @@ class AgentSessionAdapter(
         val textTitle: TextView = itemView.findViewById(R.id.text_agent_session_title)
         val textTimestamp: TextView = itemView.findViewById(R.id.text_agent_session_timestamp)
         val textPreview: TextView = itemView.findViewById(R.id.text_agent_session_preview)
+        val actionButton: TextView = itemView.findViewById(R.id.button_agent_session_actions)
     }
 
 }

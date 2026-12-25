@@ -317,6 +317,20 @@ class AiRecordAnalysisTest {
             ).ids.isEmpty())
     }
 
+    @Test fun v3MealAndPaperKeywordsResolveOnlyToLocalCurrentOrLegacyLeaves() {
+        val paths = mapOf(
+            1L to "餐饮食品/正餐",
+            2L to "日用购物/日用百货",
+            3L to "日用购物/纸品",
+            4L to "餐饮食品/零食饮品"
+        )
+        assertEquals(listOf(1L), AiRecordAnalysis.resolveMealCategoryScope(paths, "本月正餐花了多少").ids)
+        val paper = AiRecordAnalysis.localVisionCategoryRecommendationScope(paths, "买了纸巾", null)
+        assertEquals(listOf(2L, 3L), paper.ids.sorted())
+        assertFalse(1L in paper.ids)
+        assertFalse(4L in paper.ids)
+    }
+
     @Test fun coreMealExclusionsAreClarifiedInsteadOfInvertedIntoMealOnlyScope() {
         assertNull(AiRecordAnalysis.deriveUserIntent(
             "本月餐饮以外支出总额", "2026-12-24"

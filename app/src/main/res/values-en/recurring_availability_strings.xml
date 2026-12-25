@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recurring_account_unavailable">The linked account is unavailable. Select an account again before saving.</string>
+    <string name="recurring_account_reselect">Account unavailable · Tap to choose again</string>
+</resources>

@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.example.cardtally.ai.AgentLegacyGreeting
+import com.example.cardtally.ai.AiChatArchivePolicy
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
@@ -44,7 +45,9 @@ internal class AiChatRepository(
         val messageReasoning: String,
         val messageIsError: String,
         val messageCreatedAt: String,
-        val messageLocalOnly: String = "local_only"
+        val messageLocalOnly: String = "local_only",
+        val sessionArchivedAt: String = "archived_at",
+        val sessionRestoredAt: String = "restored_at"
     )
 
     fun addSession(title: String, createdAt: Long, updatedAt: Long, ledgerId: Long): Long {
@@ -77,7 +80,7 @@ internal class AiChatRepository(
             "AND ${prefix}${columns.messageId} = ($firstMessageOfSession))"
     }
 
-    fun getSessions(): List<AiChatSession> = readableDatabase().rawQuery(
+    fun getSessions(archived: Boolean = false): List<AiChatSession> = readableDatabase().rawQuery(
         "SELECT s.*, m.last_message_at FROM ${columns.sessionsTable} s " +
             "LEFT JOIN (" +
             "SELECT msg.${columns.messageSessionId} AS message_session_id, " +
@@ -85,6 +88,8 @@ internal class AiChatRepository(
             "FROM ${columns.messagesTable} msg WHERE ${realMessagePredicate("msg")} " +
             "GROUP BY msg.${columns.messageSessionId}) m " +
             "ON m.message_session_id = s.${columns.sessionId} " +
+            "WHERE ${if (archived) "COALESCE(s.${columns.sessionArchivedAt}, 0) > 0"
+                else "COALESCE(s.${columns.sessionArchivedAt}, 0) = 0"} " +
             "ORDER BY CASE WHEN m.last_message_at IS NULL THEN 1 ELSE 0 END ASC, " +
             "COALESCE(m.last_message_at, s.${columns.sessionCreatedAt}) DESC, " +
             "s.${columns.sessionCreatedAt} DESC, s.${columns.sessionId} DESC",
@@ -109,6 +114,67 @@ internal class AiChatRepository(
         "${columns.sessionId} = ?",
         arrayOf(id.toString())
     )
+
+    fun archiveSession(id: Long, ledgerId: Long, archivedAt: Long): Boolean {
+        if (id <= 0L || archivedAt <= 0L) return false
+        return writableDatabase().update(
+            columns.sessionsTable,
+            ContentValues().apply { put(columns.sessionArchivedAt, archivedAt) },
+            "${columns.sessionId} = ? AND (ledger_id IS NULL OR ledger_id = ?) " +
+                "AND COALESCE(${columns.sessionArchivedAt}, 0) = 0",
+            arrayOf(id.toString(), ledgerId.toString())
+        ) == 1
+    }
+
+    fun unarchiveSession(id: Long, ledgerId: Long, restoredAt: Long): Boolean {
+        if (id <= 0L || restoredAt <= 0L) return false
+        return writableDatabase().update(
+            columns.sessionsTable,
+            ContentValues().apply {
+                put(columns.sessionArchivedAt, 0L)
+                put(columns.sessionRestoredAt, restoredAt)
+            },
+            "${columns.sessionId} = ? AND (ledger_id IS NULL OR ledger_id = ?) " +
+                "AND COALESCE(${columns.sessionArchivedAt}, 0) > 0",
+            arrayOf(id.toString(), ledgerId.toString())
+        ) == 1
+    }
+
+    /**
+     * Archives quiet sessions across all ledgers in one statement. Only the archive
+     * timestamp changes; messages, last-message time, records, images and audit stay intact.
+     */
+    fun archiveEligibleSessions(
+        nowMillis: Long,
+        retentionDays: Int,
+        protectedSessionIds: Set<Long>
+    ): Int {
+        if (!AiChatArchivePolicy.isValidDays(retentionDays) || nowMillis <= 0L) return 0
+        val cutoff = AiChatArchivePolicy.cutoffMillis(nowMillis, retentionDays)
+        val protectedIds = protectedSessionIds.filter { it > 0L }.distinct().sorted()
+        val protectedClause = if (protectedIds.isEmpty()) "" else
+            " AND ${columns.sessionId} NOT IN (${protectedIds.joinToString(",") { "?" }})"
+        val realNow = "(SELECT MAX(m2.${columns.messageCreatedAt}) FROM ${columns.messagesTable} m2 " +
+            "WHERE m2.${columns.messageSessionId} = ${columns.sessionsTable}.${columns.sessionId} " +
+            "AND ${realMessagePredicate("m2")})"
+        val sql = "UPDATE ${columns.sessionsTable} SET ${columns.sessionArchivedAt} = ? " +
+            "WHERE COALESCE(${columns.sessionArchivedAt}, 0) = 0" +
+            protectedClause +
+            " AND EXISTS (SELECT 1 FROM ${columns.messagesTable} m " +
+            "WHERE m.${columns.messageSessionId} = ${columns.sessionsTable}.${columns.sessionId} " +
+            "AND ${realMessagePredicate("m")})" +
+            " AND MAX($realNow, COALESCE(${columns.sessionRestoredAt}, 0)) <= ?"
+        val statement = writableDatabase().compileStatement(sql)
+        return try {
+            var index = 1
+            statement.bindLong(index++, nowMillis)
+            protectedIds.forEach { statement.bindLong(index++, it) }
+            statement.bindLong(index, cutoff)
+            statement.executeUpdateDelete()
+        } finally {
+            statement.close()
+        }
+    }
 
     fun addMessage(message: AiChatMessage): Long {
         val createdAt = message.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -175,12 +241,26 @@ internal class AiChatRepository(
         buildList { while (cursor.moveToNext()) add(cursor.toMessage()) }
     }
 
-    fun deleteSession(sessionId: Long): Boolean {
+    fun deleteSession(sessionId: Long, allowedLedgerId: Long? = null): Boolean {
         val db = writableDatabase()
         db.beginTransaction()
         return try {
+            val selection = if (allowedLedgerId == null) {
+                "${columns.sessionId} = ?"
+            } else {
+                "${columns.sessionId} = ? AND (ledger_id IS NULL OR ledger_id = ?)"
+            }
+            val args = if (allowedLedgerId == null) arrayOf(sessionId.toString())
+            else arrayOf(sessionId.toString(), allowedLedgerId.toString())
+            val owned = db.rawQuery(
+                "SELECT 1 FROM ${columns.sessionsTable} WHERE $selection LIMIT 1", args
+            ).use { it.moveToFirst() }
+            if (!owned) {
+                db.setTransactionSuccessful()
+                return false
+            }
             db.delete(columns.messagesTable, "${columns.messageSessionId} = ?", arrayOf(sessionId.toString()))
-            val deleted = db.delete(columns.sessionsTable, "${columns.sessionId} = ?", arrayOf(sessionId.toString()))
+            val deleted = db.delete(columns.sessionsTable, selection, args)
             db.setTransactionSuccessful()
             deleted > 0
         } finally {
@@ -212,8 +292,15 @@ internal class AiChatRepository(
             title = getString(column(columns.sessionTitle)),
             createdAt = getLong(column(columns.sessionCreatedAt)),
             updatedAt = lastMessageAt,
-            ledgerId = getColumnIndex("ledger_id").takeIf { it >= 0 && !isNull(it) }?.let { getLong(it) }
+            ledgerId = getColumnIndex("ledger_id").takeIf { it >= 0 && !isNull(it) }?.let { getLong(it) },
+            archivedAt = optionalLong(columns.sessionArchivedAt),
+            restoredAt = optionalLong(columns.sessionRestoredAt)
         )
+    }
+
+    private fun Cursor.optionalLong(name: String): Long {
+        val index = getColumnIndex(name)
+        return if (index >= 0 && !isNull(index)) getLong(index) else 0L
     }
 
     private fun Cursor.toMessage(): AiChatMessage {

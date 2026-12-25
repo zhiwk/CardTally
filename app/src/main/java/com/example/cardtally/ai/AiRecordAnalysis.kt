@@ -36,7 +36,7 @@ internal object AiRecordAnalysis {
         highestIntent.containsMatchIn(text) || lowestIntent.containsMatchIn(text) ||
             topIntent.containsMatchIn(text) || categoryRankIntent.containsMatchIn(text)
     private val mealCategoryLabel = Regex(
-        """餐饮|食品|食物|饭|餐馆|餐厅|饭店|用餐|吃饭|食堂|外卖|早餐|午餐|晚餐|restaurant|dining|lunch|dinner|breakfast|meal|food""",
+        """餐饮|食品|食物|饭|餐馆|餐厅|饭店|用餐|吃饭|食堂|外卖|正餐|早餐|午餐|晚餐|restaurant|dining|lunch|dinner|breakfast|meal|food""",
         RegexOption.IGNORE_CASE
     )
     private val optionalMealCategoryLabel = Regex(
@@ -62,7 +62,7 @@ internal object AiRecordAnalysis {
         RegexOption.IGNORE_CASE
     )
     private val specificMealLeafLabel = Regex(
-        """餐饮|餐馆|餐厅|饭店|食堂|外卖|早餐|午餐|晚餐|快餐|dining|restaurant|lunch|dinner|breakfast|meal""",
+        """餐饮|餐馆|餐厅|饭店|食堂|外卖|正餐|早餐|午餐|晚餐|快餐|dining|restaurant|lunch|dinner|breakfast|meal""",
         RegexOption.IGNORE_CASE
     )
     private val localDiningMerchantSignal = Regex(
@@ -153,7 +153,7 @@ internal object AiRecordAnalysis {
     }
 
     private val retailIntentSignal = Regex(
-        """包装|袋装|盒装|瓶装|罐装|桶装|箱装|整箱|预包装|散装|超市|商超|便利店|商店|小卖部|杂货店|杂货|百货|商场|购物|网购|电商|零售|商品|日用|日用品|家庭用品|家居用品|家居|清洁|洗护|纸品|粮油|粮食|米面|大米|面粉|面条|挂面|米线|食用油|酱油|香醋|食醋|食盐|调味|干货|生鲜|蔬菜|水果|冷冻|速冻|冷藏|乳制品|奶制品|牛奶|酸奶|零食|饼干|糖果|巧克力|薯片|坚果|罐头|方便面|速食|麦片|饮料|饮品|矿泉水|苏打水|果汁|茶叶|咖啡豆|咖啡粉|\b(?:packaged|package|bagged|boxed|bottled|canned|jarred|carton|supermarket|grocery|convenience|store|retail|household|daily|shopping|snacks?|biscuits?|cookies?|candy|chocolate|chips|nuts?|instant noodles?|frozen|cold chain|dairy|yogurt|milk|beverages?|drinks?|bottled water|juice|tea|coffee beans?|rice|grain|flour|noodles?|pasta|cooking oil|seasoning|sauce|vinegar|salt|sugar)\b""",
+        """包装|袋装|盒装|瓶装|罐装|桶装|箱装|整箱|预包装|散装|超市|商超|便利店|商店|小卖部|杂货店|杂货|百货|商场|购物|网购|电商|零售|商品|日用|日用品|家庭用品|家居用品|家居|清洁|洗护|纸品|纸巾|抽纸|卫生纸|卷纸|面巾纸|粮油|粮食|米面|大米|面粉|面条|挂面|米线|食用油|酱油|香醋|食醋|食盐|调味|干货|生鲜|蔬菜|水果|冷冻|速冻|冷藏|乳制品|奶制品|牛奶|酸奶|零食|饼干|糖果|巧克力|薯片|坚果|罐头|方便面|速食|麦片|饮料|饮品|矿泉水|苏打水|果汁|茶叶|咖啡豆|咖啡粉|\b(?:packaged|package|bagged|boxed|bottled|canned|jarred|carton|supermarket|grocery|convenience|store|retail|household|daily|shopping|snacks?|biscuits?|cookies?|candy|chocolate|chips|nuts?|instant noodles?|frozen|cold chain|dairy|yogurt|milk|beverages?|drinks?|bottled water|juice|tea|coffee beans?|rice|grain|flour|noodles?|pasta|cooking oil|seasoning|sauce|vinegar|salt|sugar)\b""",
         RegexOption.IGNORE_CASE
     )
     private val cookedDiningSignal = Regex(
@@ -167,6 +167,13 @@ internal object AiRecordAnalysis {
     private val mealPathSignal = Regex(
         """餐饮食品|餐饮|餐厅|餐馆|饭店|食堂|外卖|\b(?:dining|restaurant|meal|cafe|canteen|takeout|takeaway)\b""",
         RegexOption.IGNORE_CASE
+    )
+    private val retailCategoryAliases = mapOf(
+        "纸巾" to listOf("纸巾", "抽纸", "卫生纸", "卷纸", "面巾纸", "纸品", "日用百货"),
+        "抽纸" to listOf("抽纸", "纸品", "日用百货"),
+        "卫生纸" to listOf("卫生纸", "纸品", "日用百货"),
+        "卷纸" to listOf("卷纸", "纸品", "日用百货"),
+        "面巾纸" to listOf("面巾纸", "纸品", "日用百货")
     )
 
     /** Local-only vision category candidates from complete ledger leaves; never trusts external IDs. */
@@ -286,12 +293,13 @@ internal object AiRecordAnalysis {
     private fun retailTermsMatchPath(path: String, terms: List<String>): Boolean {
         val normalized = normalizedCategoryPath(path)
         return terms.any { term ->
-            if (term.all { it.code < 128 }) {
-                Regex(
-                    """(?<![a-z0-9])${Regex.escape(term)}(?![a-z0-9])"""
-                ).containsMatchIn(normalized)
-            } else {
-                normalized.contains(term)
+            val aliases = retailCategoryAliases[term].orEmpty() + term
+            aliases.any { alias ->
+                if (alias.all { it.code < 128 }) {
+                    Regex("""(?<![a-z0-9])${Regex.escape(alias)}(?![a-z0-9])""").containsMatchIn(normalized)
+                } else {
+                    normalized.contains(alias)
+                }
             }
         }
     }

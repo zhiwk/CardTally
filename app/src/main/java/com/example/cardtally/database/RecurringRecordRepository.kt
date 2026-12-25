@@ -41,7 +41,7 @@ internal class RecurringRecordRepository(
     private val writableDatabase: () -> SQLiteDatabase,
     private val currentLedgerId: () -> Long,
     private val validateCategory: (SQLiteDatabase, RecurringRecord) -> Unit,
-    private val isAssetAvailable: (SQLiteDatabase, Long, Long) -> Boolean,
+    private val isAssetAvailable: (SQLiteDatabase, Long, Long, Int) -> Boolean,
     private val columns: Columns
 ) {
     data class Columns(
@@ -131,10 +131,10 @@ internal class RecurringRecordRepository(
         try {
             require(ledgerExists(db, ledgerId)) { "Ledger unavailable" }
             recurring.categoryId?.let { validateCategory(db, recurring) }
-            recurring.assetId?.let { require(isAssetAvailable(db, ledgerId, it)) { "Asset unavailable" } }
+            recurring.assetId?.let { require(isAssetAvailable(db, ledgerId, it, recurring.type)) { "Asset unavailable" } }
             recurring.destinationAssetId?.let {
                 require(recurring.type == 2 && it != recurring.assetId)
-                require(isAssetAvailable(db, ledgerId, it)) { "Asset unavailable" }
+                require(isAssetAvailable(db, ledgerId, it, recurring.type)) { "Asset unavailable" }
             }
             if (recurring.type == 2) require(recurring.assetId != null && recurring.destinationAssetId != null)
             val values = toContentValues(recurring, ledgerId)
@@ -303,6 +303,16 @@ internal class RecurringRecordRepository(
             val nextDueDate = if (generate) RecurringScheduleCalculator.nextDate(due, template) else due
             if (generate) {
                 require(nextDueDate > due) { "Recurring date did not advance" }
+                // Account scope can change after a template was saved (archive or
+                // either side of the ledger/account availability relation changed).
+                // Keep the due date untouched so this task can be repaired by its owner.
+                val sourceAvailable = template.assetId?.let {
+                    isAssetAvailable(db, template.ledgerId, it, template.type)
+                } ?: (template.type != 2)
+                val destinationAvailable = template.destinationAssetId?.let {
+                    template.type == 2 && isAssetAvailable(db, template.ledgerId, it, template.type)
+                } ?: (template.type != 2)
+                if (!sourceAvailable || !destinationAvailable) return Occurrence.FAILED
                 // The record writer uses a nested transaction on this thread and database.
                 // Neither its insert nor its balance updates commit until this transaction does.
                 if (!insertRecord(template.toRecord(due))) return Occurrence.FAILED

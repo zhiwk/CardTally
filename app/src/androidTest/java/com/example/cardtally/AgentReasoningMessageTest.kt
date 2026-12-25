@@ -234,6 +234,9 @@ class AgentReasoningMessageTest {
             .map { container.getChildAt(it) }
             .firstOrNull { it.findViewById<View>(id) != null }
 
+    private fun queryToggle(container: LinearLayout): View? =
+        childContaining(container, R.id.row_ai_query_toggle)
+
     private fun assertBoldSpan(text: CharSequence, boldPart: String) {
         val spanned = text as? Spanned ?: throw AssertionError("Expected spanned text: $text")
         val start = spanned.toString().indexOf(boldPart)
@@ -481,8 +484,9 @@ class AgentReasoningMessageTest {
                 keyword = "咖啡", returnedCount = 1, hasMore = true, explicitDetails = false,
                 rows = listOf(snapshot)
             )
+            val adviceAdapter = AgentChatAdapter()
             val adviceHolder = bindWithAdapter(
-                adapterContext, AgentChatAdapter(),
+                adapterContext, adviceAdapter,
                 AiChatMessage(
                     id = 4L, role = AiChatRole.ASSISTANT, content = "$receipt\n\n建议",
                     isLocalOnly = true,
@@ -493,7 +497,21 @@ class AgentReasoningMessageTest {
                     analysis = AiChatAnalysis(receipt.length, "范围：2026-12-03", partial = true)
                 )
             )
-            val queryCard = adviceHolder.layoutRecordCards.getChildAt(0)
+            val adviceQueryToggle = queryToggle(adviceHolder.layoutRecordCards)
+            assertNotNull("advice query evidence starts folded", adviceQueryToggle)
+            assertEquals(
+                adapterContext.getString(R.string.ai_query_view),
+                adviceQueryToggle!!.findViewById<TextView>(R.id.text_ai_query_toggle).text.toString()
+            )
+            assertNull(adviceHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            adviceQueryToggle.performClick()
+            adviceAdapter.onBindViewHolder(adviceHolder, 0)
+            val queryCard = adviceHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card)
+            assertEquals(
+                adapterContext.getString(R.string.ai_query_hide),
+                queryToggle(adviceHolder.layoutRecordCards)!!
+                    .findViewById<TextView>(R.id.text_ai_query_toggle).text.toString()
+            )
             assertEquals(
                 adapterContext.resources.getQuantityString(R.plurals.ai_query_returned_count, 1, 1),
                 queryCard.findViewById<TextView>(R.id.text_ai_query_card_count).text.toString()
@@ -509,8 +527,9 @@ class AgentReasoningMessageTest {
                 adviceHolder.textCoverageNotice.text.toString()
             )
 
+            val explicitAdapter = AgentChatAdapter()
             val explicitHolder = bindWithAdapter(
-                adapterContext, AgentChatAdapter(),
+                adapterContext, explicitAdapter,
                 AiChatMessage(
                     id = 5L, role = AiChatRole.ASSISTANT, content = "$receipt\n\n明细如下",
                     isLocalOnly = true,
@@ -521,11 +540,18 @@ class AgentReasoningMessageTest {
                     transcriptPrefixLength = receipt.length
                 )
             )
-            assertEquals(
-                "explicit query card stays direct without a process fold",
-                1, explicitHolder.layoutRecordCards.childCount
+            assertNotNull("explicit query card starts folded", queryToggle(explicitHolder.layoutRecordCards))
+            assertNull(
+                "explicit query details stay out of the collapsed layout",
+                explicitHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card)
             )
-            val explicitCard = explicitHolder.layoutRecordCards.getChildAt(0)
+            assertEquals(
+                "query toggle plus reply toggle, without a process fold",
+                2, explicitHolder.layoutRecordCards.childCount
+            )
+            queryToggle(explicitHolder.layoutRecordCards)!!.performClick()
+            explicitAdapter.onBindViewHolder(explicitHolder, 0)
+            val explicitCard = explicitHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card)
             val rows = explicitCard.findViewById<LinearLayout>(R.id.layout_ai_query_card_rows)
             assertEquals(View.VISIBLE, rows.visibility)
             assertEquals(1, rows.childCount)
@@ -1075,8 +1101,9 @@ class AgentReasoningMessageTest {
                 returnedCount = 1, hasMore = false, explicitDetails = true,
                 rows = listOf(snapshot)
             )
+            val queryAdapter = AgentChatAdapter()
             val queryHolder = bindWithAdapter(
-                adapterContext, AgentChatAdapter(),
+                adapterContext, queryAdapter,
                 AiChatMessage(
                     id = 202L, role = AiChatRole.ASSISTANT, content = "查询结果",
                     toolCards = listOf(AiToolCard(
@@ -1084,7 +1111,9 @@ class AgentReasoningMessageTest {
                     ))
                 )
             )
-            val rows = queryHolder.layoutRecordCards.getChildAt(0)
+            queryToggle(queryHolder.layoutRecordCards)!!.performClick()
+            queryAdapter.onBindViewHolder(queryHolder, 0)
+            val rows = queryHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card)
                 .findViewById<LinearLayout>(R.id.layout_ai_query_card_rows)
             val rowMetaView = rows.getChildAt(0).findViewById<TextView>(R.id.text_ai_query_row_meta)
             assertTrue(rowMetaView.text.toString().contains(longAccount))
@@ -1201,7 +1230,7 @@ class AgentReasoningMessageTest {
     }
 
     @Test
-    fun legacyNoWritesPrefixAndNaturalMarkdownReply_foldWithExplicitQueryRowsVisible() {
+    fun legacyNoWritesPrefixAndNaturalMarkdownReply_foldWithCollapsedQueryRows() {
         instrumentation.runOnMainSync {
             val adapterContext = themedContext()
             val snapshot = recordSnapshot()
@@ -1232,7 +1261,12 @@ class AgentReasoningMessageTest {
             assertTrue(storedVisible.contains("**日期**"))
             assertEquals(View.GONE, holder.textMessage.visibility)
             assertNull(holder.textCoverageNotice.text)
-            val card = holder.layoutRecordCards.getChildAt(0)
+            assertNull(holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            val queryDisclosure = queryToggle(holder.layoutRecordCards)
+            assertNotNull("query results start folded", queryDisclosure)
+            queryDisclosure!!.performClick()
+            adapter.onBindViewHolder(holder, 0)
+            val card = holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card)
             val rows = card.findViewById<LinearLayout>(R.id.layout_ai_query_card_rows)
             assertEquals(View.VISIBLE, rows.visibility)
             assertEquals(1, rows.childCount)
@@ -1274,8 +1308,9 @@ class AgentReasoningMessageTest {
                 returnedCount = 1, hasMore = false, explicitDetails = true, rows = listOf(snapshot)
             )
             val queryCard = AiToolCard(AiToolCardType.QUERY, AiToolStatus.SUCCESS, query = completeQuery)
+            val multiQueryAdapter = AgentChatAdapter()
             val multiQueryHolder = bindWithAdapter(
-                adapterContext, AgentChatAdapter(),
+                adapterContext, multiQueryAdapter,
                 AiChatMessage(
                     id = 402L, role = AiChatRole.ASSISTANT, content = "已查到 2 笔记录。",
                     isLocalOnly = true, toolCards = listOf(queryCard, queryCard)
@@ -1283,11 +1318,20 @@ class AgentReasoningMessageTest {
             )
             assertEquals(View.GONE, multiQueryHolder.textMessage.visibility)
             assertNotNull(childContaining(multiQueryHolder.layoutRecordCards, R.id.text_ai_reply_toggle))
-            assertEquals(
-                View.VISIBLE,
-                multiQueryHolder.layoutRecordCards.getChildAt(1)
-                    .findViewById<View>(R.id.layout_ai_query_card_rows).visibility
-            )
+            assertEquals(2, multiQueryHolder.layoutRecordCards.childCount)
+            assertNotNull("consecutive queries share one toggle", queryToggle(multiQueryHolder.layoutRecordCards))
+            assertNull(multiQueryHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            queryToggle(multiQueryHolder.layoutRecordCards)!!.performClick()
+            multiQueryAdapter.onBindViewHolder(multiQueryHolder, 0)
+            val multiDetails = multiQueryHolder.layoutRecordCards.getChildAt(1) as LinearLayout
+            assertEquals("both consecutive query cards expand under one toggle", 2, multiDetails.childCount)
+            (0 until multiDetails.childCount).forEach { index ->
+                val card = multiDetails.getChildAt(index)
+                assertEquals(
+                    View.VISIBLE,
+                    card.findViewById<View>(R.id.layout_ai_query_card_rows).visibility
+                )
+            }
 
             val optionsCard = AiToolCard(
                 AiToolCardType.OPTIONS, AiToolStatus.SUCCESS,
@@ -1584,8 +1628,9 @@ class AgentReasoningMessageTest {
                 ledgerName = longLedger, startDate = "2026-12-01", endDate = "2026-12-31",
                 returnedCount = 1, hasMore = false, explicitDetails = true, rows = listOf(longSnapshot)
             )
+            val longQueryAdapter = AgentChatAdapter()
             val queryHolder = bindWithAdapter(
-                adapterContext, AgentChatAdapter(),
+                adapterContext, longQueryAdapter,
                 AiChatMessage(
                     id = 422L, role = AiChatRole.ASSISTANT, content = "查询结果",
                     toolCards = listOf(AiToolCard(
@@ -1593,7 +1638,9 @@ class AgentReasoningMessageTest {
                     ))
                 )
             )
-            val queryCard = queryHolder.layoutRecordCards.getChildAt(0)
+            queryToggle(queryHolder.layoutRecordCards)!!.performClick()
+            longQueryAdapter.onBindViewHolder(queryHolder, 0)
+            val queryCard = queryHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card)
             val queryLedger = queryCard.findViewById<TextView>(R.id.text_ai_query_card_ledger)
             assertEquals(Int.MAX_VALUE, queryLedger.maxLines)
             assertNull(queryLedger.ellipsize)
@@ -2125,6 +2172,11 @@ class AgentReasoningMessageTest {
                 childContaining(holder.layoutRecordCards, R.id.text_ai_process_toggle)
             )
             assertEquals(2, holder.layoutRecordCards.childCount)
+            assertNotNull(
+                "explicit query details start folded without hiding the write receipt",
+                queryToggle(holder.layoutRecordCards)
+            )
+            assertNull(holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
             val rendered = holder.textMessage.text.toString()
             assertFalse(rendered.contains("|"))
             assertTrue(rendered.contains("• 日期：2026-12-02；分类：餐饮；金额：-¥12.50"))
@@ -2393,6 +2445,246 @@ class AgentReasoningMessageTest {
             } finally {
                 AiChatThumbnailStore.delete(target, token)
             }
+        }
+    }
+
+    @Test
+    fun readOnlyQueryResults_collapseSingleAndMultipageByDefaultWithAccessibleDisclosure() {
+        instrumentation.runOnMainSync {
+            val adapterContext = themedContext()
+            val snapshot = recordSnapshot()
+            val dates = listOf("2026-12-01", "2026-12-02")
+            val completeQuery = AiQueryCard(
+                ledgerName = "日常账本", startDate = "2026-12-01", endDate = "2026-12-31",
+                returnedCount = 2, hasMore = false, explicitDetails = true,
+                rows = dates.mapIndexed { index, date ->
+                    snapshot.copy(recordId = index + 1L, date = date, description = "午餐 $index")
+                }
+            )
+            val multipageQuery = completeQuery.copy(returnedCount = 20, hasMore = true)
+            listOf(completeQuery, multipageQuery).forEachIndexed { index, query ->
+                val adapter = AgentChatAdapter()
+                val holder = bindWithAdapter(
+                    adapterContext, adapter,
+                    AiChatMessage(
+                        id = 700L + index, role = AiChatRole.ASSISTANT,
+                        content = "助手说明仍然可见。",
+                        toolCards = listOf(AiToolCard(
+                            AiToolCardType.QUERY, AiToolStatus.SUCCESS, query = query
+                        ))
+                    )
+                )
+                assertEquals("assistant prose stays direct", View.VISIBLE, holder.textMessage.visibility)
+                assertEquals(View.VISIBLE, holder.layoutRecordCards.visibility)
+                val toggle = queryToggle(holder.layoutRecordCards)
+                assertNotNull(toggle)
+                assertEquals(adapterContext.getString(R.string.ai_query_view),
+                    toggle!!.findViewById<TextView>(R.id.text_ai_query_toggle).text.toString())
+                assertFalse("toggle must not invent totals or counts",
+                    toggle.findViewById<TextView>(R.id.text_ai_query_toggle).text.toString().contains("20"))
+                assertEquals(adapterContext.getString(R.string.ai_query_expand),
+                    toggle.contentDescription.toString())
+                assertTrue(toggle.minimumHeight >=
+                    (48 * adapterContext.resources.displayMetrics.density).toInt() - 1)
+                assertTrue(toggle.isClickable)
+                assertTrue(toggle.isFocusable)
+                assertNull(holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+                toggle.performClick()
+                adapter.onBindViewHolder(holder, 0)
+                val card = holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card)
+                assertNotNull("expanded query card returns with original rows", card)
+                val rows = card.findViewById<LinearLayout>(R.id.layout_ai_query_card_rows)
+                assertEquals(View.VISIBLE, rows.visibility)
+                assertEquals(query.rows.size, rows.childCount)
+                val expandedToggle = queryToggle(holder.layoutRecordCards)!!
+                assertEquals(adapterContext.getString(R.string.ai_query_hide),
+                    expandedToggle.findViewById<TextView>(R.id.text_ai_query_toggle).text.toString())
+                assertEquals(adapterContext.getString(R.string.ai_query_collapse),
+                    expandedToggle.contentDescription.toString())
+                expandedToggle.performClick()
+                adapter.onBindViewHolder(holder, 0)
+                assertNull(holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            }
+        }
+    }
+
+    @Test
+    fun queryFolds_groupConsecutiveCardsInSameTurnWithoutCrossTurnOrInterveningMerges() {
+        instrumentation.runOnMainSync {
+            val adapterContext = themedContext()
+            val snapshot = recordSnapshot()
+            val query = AiQueryCard(
+                ledgerName = "日常账本", startDate = "2026-12-01", endDate = "2026-12-31",
+                returnedCount = 1, hasMore = false, explicitDetails = true, rows = listOf(snapshot)
+            )
+            val queryCard = AiToolCard(AiToolCardType.QUERY, AiToolStatus.SUCCESS, query = query)
+            val optionsCard = AiToolCard(
+                AiToolCardType.OPTIONS, AiToolStatus.SUCCESS,
+                options = AiOptionsCard(ledgerName = "日常账本", assetCount = 2, categoryCount = 5)
+            )
+            val adapter = AgentChatAdapter()
+            val holder = bindWithAdapter(
+                adapterContext, adapter,
+                AiChatMessage(
+                    id = 710L, role = AiChatRole.ASSISTANT, content = "分析可见。",
+                    toolCards = listOf(queryCard, queryCard, optionsCard, queryCard)
+                )
+            )
+            assertEquals(View.VISIBLE, holder.textMessage.visibility)
+            assertEquals(3, holder.layoutRecordCards.childCount)
+            fun directQueryToggles(): List<View> =
+                (0 until holder.layoutRecordCards.childCount)
+                    .map { holder.layoutRecordCards.getChildAt(it) }
+                    .filter { it.findViewById<View>(R.id.row_ai_query_toggle) != null }
+            assertEquals("two consecutive runs produce two toggles", 2, directQueryToggles().size)
+            assertNotNull("options card stays direct between query groups",
+                childContaining(holder.layoutRecordCards, R.id.text_ai_tool_card_title))
+            assertNull(holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            directQueryToggles().first().performClick()
+            adapter.onBindViewHolder(holder, 0)
+            val firstDetails = holder.layoutRecordCards.getChildAt(1) as LinearLayout
+            assertEquals("first group expands both consecutive cards", 2, firstDetails.childCount)
+            assertNull("second group remains collapsed",
+                firstDetails.findViewById<View>(R.id.row_ai_query_toggle))
+            assertEquals(2, directQueryToggles().size)
+            directQueryToggles().last().performClick()
+            adapter.onBindViewHolder(holder, 0)
+            val secondDetails = holder.layoutRecordCards.getChildAt(4) as LinearLayout
+            assertEquals("second group keeps its own single card", 1, secondDetails.childCount)
+
+            val secondTurn = AiChatMessage(
+                id = 711L, role = AiChatRole.ASSISTANT, content = "第二轮分析可见。",
+                toolCards = listOf(queryCard)
+            )
+            adapter.submitMessages(listOf(
+                AiChatMessage(id = 709L, role = AiChatRole.ASSISTANT, content = "", toolCards = listOf(queryCard)),
+                secondTurn
+            ))
+            val firstTurnHolder = adapter.onCreateViewHolder(FrameLayout(adapterContext), 0)
+            val secondTurnHolder = adapter.onCreateViewHolder(FrameLayout(adapterContext), 0)
+            adapter.onBindViewHolder(firstTurnHolder, 0)
+            adapter.onBindViewHolder(secondTurnHolder, 1)
+            queryToggle(firstTurnHolder.layoutRecordCards)!!.performClick()
+            adapter.onBindViewHolder(firstTurnHolder, 0)
+            adapter.onBindViewHolder(secondTurnHolder, 1)
+            assertNotNull(firstTurnHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            assertNull("same-turn state never leaks into another turn",
+                secondTurnHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            assertEquals(View.VISIBLE, secondTurnHolder.textMessage.visibility)
+            assertEquals("第二轮分析可见。", secondTurnHolder.textMessage.text.toString())
+        }
+    }
+
+    @Test
+    fun queryFoldState_resetsOnHistoryReloadRecyclingAndStreamingUpdates() {
+        instrumentation.runOnMainSync {
+            val adapterContext = themedContext()
+            val snapshot = recordSnapshot()
+            val query = AiQueryCard(
+                ledgerName = "日常账本", startDate = "2026-12-01", endDate = "2026-12-31",
+                returnedCount = 1, hasMore = false, explicitDetails = true, rows = listOf(snapshot)
+            )
+            val queryCard = AiToolCard(AiToolCardType.QUERY, AiToolStatus.SUCCESS, query = query)
+            val message = AiChatMessage(
+                id = 720L, role = AiChatRole.ASSISTANT, content = "",
+                toolCards = listOf(queryCard, queryCard)
+            )
+            val adapter = AgentChatAdapter()
+            adapter.submitMessages(listOf(message, message.copy(id = 721L)))
+            val recycledHolder = adapter.onCreateViewHolder(FrameLayout(adapterContext), 0)
+            adapter.onBindViewHolder(recycledHolder, 0)
+            queryToggle(recycledHolder.layoutRecordCards)!!.performClick()
+            adapter.onBindViewHolder(recycledHolder, 0)
+            assertNotNull(recycledHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            adapter.onBindViewHolder(recycledHolder, 1)
+            assertNull("recycled row starts collapsed for another position",
+                recycledHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            adapter.onBindViewHolder(recycledHolder, 0)
+            assertNotNull("per-position expanded state survives normal rebind",
+                recycledHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            adapter.submitMessages(listOf(message))
+            adapter.onBindViewHolder(recycledHolder, 0)
+            assertNull("history reopen starts collapsed",
+                recycledHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+
+            val streamingAdapter = AgentChatAdapter()
+            streamingAdapter.startStreamingMessage()
+            streamingAdapter.updateStreamingMessage(message.copy(id = 0L, content = "流式更新中"))
+            val streamingHolder = streamingAdapter.onCreateViewHolder(FrameLayout(adapterContext), 0)
+            streamingAdapter.onBindViewHolder(streamingHolder, 0)
+            queryToggle(streamingHolder.layoutRecordCards)!!.performClick()
+            streamingAdapter.onBindViewHolder(streamingHolder, 0)
+            assertNotNull(streamingHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            streamingAdapter.updateStreamingMessage(message.copy(id = 0L, content = "再次更新"))
+            streamingAdapter.onBindViewHolder(streamingHolder, 0)
+            assertNull("streaming replacement clears stale expanded state",
+                streamingHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            queryToggle(streamingHolder.layoutRecordCards)!!.performClick()
+            streamingAdapter.onBindViewHolder(streamingHolder, 0)
+            assertNotNull(streamingHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+            streamingAdapter.finalizeStreamingMessage(
+                finalContent = "完成", toolCards = listOf(queryCard, queryCard)
+            )
+            streamingAdapter.onBindViewHolder(streamingHolder, 0)
+            assertNull("finalized message starts collapsed",
+                streamingHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+        }
+    }
+
+    @Test
+    fun queryFold_keepsErrorsEmptyStatusesAndWriteConfirmationsVisible() {
+        instrumentation.runOnMainSync {
+            val adapterContext = themedContext()
+            val snapshot = recordSnapshot()
+            val query = AiQueryCard(
+                ledgerName = "日常账本", startDate = "2026-12-01", endDate = "2026-12-31",
+                returnedCount = 1, hasMore = false, explicitDetails = true, rows = listOf(snapshot)
+            )
+            val failedHolder = bindWithAdapter(
+                adapterContext, AgentChatAdapter(),
+                AiChatMessage(
+                    id = 730L, role = AiChatRole.ASSISTANT, content = "查询失败，请稍后重试。",
+                    isError = true,
+                    toolCards = listOf(AiToolCard(
+                        AiToolCardType.QUERY, AiToolStatus.FAILED, query = query
+                    ))
+                )
+            )
+            assertEquals(View.VISIBLE, failedHolder.textMessage.visibility)
+            assertNull("failed query card is never hidden in a query fold",
+                queryToggle(failedHolder.layoutRecordCards))
+            assertNotNull(failedHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+
+            val emptyHolder = bindWithAdapter(
+                adapterContext, AgentChatAdapter(),
+                AiChatMessage(
+                    id = 731L, role = AiChatRole.ASSISTANT, content = "没有符合条件的账单。",
+                    toolCards = listOf(AiToolCard(
+                        AiToolCardType.QUERY, AiToolStatus.EMPTY,
+                        query = query.copy(returnedCount = 0, rows = emptyList())
+                    ))
+                )
+            )
+            assertEquals(View.VISIBLE, emptyHolder.textMessage.visibility)
+            assertNull(queryToggle(emptyHolder.layoutRecordCards))
+            assertNotNull(emptyHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
+
+            val writeHolder = bindWithAdapter(
+                adapterContext, AgentChatAdapter(),
+                AiChatMessage(
+                    id = 732L, role = AiChatRole.ASSISTANT, content = "已记好这笔账单。",
+                    toolCards = listOf(
+                        AiToolCard(AiToolCardType.QUERY, AiToolStatus.SUCCESS, query = query),
+                        AiToolCard(AiToolCardType.RECORD_CREATE, AiToolStatus.SUCCESS, after = snapshot)
+                    ),
+                    explicitReplyRequest = true
+                )
+            )
+            assertEquals(View.VISIBLE, writeHolder.textMessage.visibility)
+            assertNotNull("write receipt stays visible beside a folded query",
+                childContaining(writeHolder.layoutRecordCards, R.id.text_ai_receipt_title))
+            assertNotNull(queryToggle(writeHolder.layoutRecordCards))
+            assertNull(writeHolder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
         }
     }
 }

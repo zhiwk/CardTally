@@ -21,11 +21,14 @@
   Keep actual descriptions below the title and switches in their original trailing position.
   Explicitly map the ten existing option-result IDs; do not classify every secondary text as a value.
   Limit results to 42% of available text width after row padding, value spacing and trailing-icon space; long values use a static single-line end ellipsis, while titles/descriptions may wrap and the row grows.
+  Ordinary Profile rows start at 56dp and grow with content; titles share a normal-weight, start-aligned 16sp treatment, values end-align before the common trailing affordance, and redundant helper copy is omitted when the title/value already states the choice. Keep privacy consent and consequential behavior explanations.
   Full values remain in TextView text/accessibility and in the existing selection surface.
   Recompute the width cap on layout/window/font changes.
   Navigation affordances stay at the end; cloud backup and About also have chevrons.
   Preserve row/control IDs, click/consent handlers and preference persistence.
 - SettingsRowLayout applies this shared binding once when Profile inflates. Toggle rows forward taps to the existing enabled switch handler, preserving any consent flow; disabled switches cannot be activated through the row. Informational hint actions remain individually available.
+- Profile's SettingsRowLayout assembles purpose groups in this order: ledgers/categories/accounts, record preferences, display/startup, AI assistant, backups, app behavior/analytics, then About. Category/ledger and record choices remain early; full/cloud backup actions stay together; About remains independent. Group membership and order are explicit, not inferred from secondary row text.
+- AI Assistant settings group entry/session behavior, prompt/context shortcuts and automatic session archive separately from the API form. API configuration presents connection, model/thinking, then record-tool permission and audit; existing native save actions and nested-page Back behavior remain authoritative.
 - Language, bottom-navigation style and entry-layout choice pages share 56dp minimum rows, 16sp labels, 14sp descriptions, trailing theme-aware radios and whole-row feedback.
   Their card contents scroll below the shared secondary header on small windows/large text.
   Native checked state is not independently restored over the preference; rebind after view-state restoration.
@@ -59,11 +62,11 @@
 - **Accessibility:** row role Button when editable; announces category, description, date/time, income/expense, amount, and available actions. Swipe action has an equivalent accessibility action.
 
 ### Asset card
-- **Structure:** account icon, name, type, tabular balance, optional status/action row inside one meaningful entity card.
-- **Variants:** active, archived, summary compact.
-- **Profile:** overview for list, dense for archived management.
+- **Structure:** account icon and name first; type is secondary; tabular balance is trailing and right-aligned. Keep the excluded-from-total badge with the name.
+- **Variants:** active, archived flat-list row, summary compact, picker-only.
+- **Profile:** overview for active accounts, compact flat rows for archived management.
 - **States:** default, pressed, focused, selected, archive pending, disabled/protected, empty at list owner, error inline when a safeguard rejects deletion.
-- **Accessibility:** role Button for open; archive/restore/edit are separately named actions. Copy acknowledges name-based association limits where relevant.
+- **Accessibility:** role Button for open; long-press and a named accessibility action expose edit, balance adjustment, pin, applicable ledgers and archive. Archived rows expose restore and protected delete. Picker rows expose selection only.
 
 Asset-detail history also contains read-only Initial balance / Balance adjustment rows.
 Reuse the existing record-row geometry, themed card surface, 12dp group corners and long-amount fitting; use a quiet edit icon with the existing warning palette and a neutral signed amount, never income/expense colors.
@@ -72,12 +75,10 @@ These rows have no bill-detail, edit, delete or swipe action, and their amount n
 Ordinary bill rows retain ledger provenance and their existing detail navigation.
 Do not copy the reference screenshot's repayment action, monthly filter or whole-page styling as part of this addition.
 
-Tap a closed archived asset row to open the same account detail, marked Archived below the account name.
-Keep the balance and paged history visible and hide account editing, the More menu, new record and transfer.
-The owning ledger has direct 48dp Unarchive and Delete icon buttons at the end of the toolbar, with accessible names and a destructive tint on Delete.
-Keep the equivalent swipe actions on the list for the owner: a tap on a revealed row closes it first.
-Successful unarchive or confirmed permanent deletion returns to the refreshed archive list.
-Sharing ledgers can view the account but have no archive management actions.
+Tap an archived asset row to open the same account detail, marked Archived below the account name.
+Keep the balance and paged history visible and hide account editing, active-row actions, new record and transfer.
+The archive row-end More menu offers Restore and protected permanent Delete; both use the existing guarded write path and confirmation.
+Successful restore or confirmed permanent deletion refreshes the archive list. Global asset management is not tied to a former owner ledger.
 
 ### Settings group and settings row
 - **Structure:** one outlined group card with section label outside or in the card header; rows use title, current value/help, optional icon, and trailing switch/chevron.

@@ -45,6 +45,7 @@ class AgentChatAdapter(
     private val expandedProcesses = mutableMapOf<Int, Boolean>()
     private val expandedToolProcesses = mutableMapOf<Int, Boolean>()
     private val expandedReplies = mutableMapOf<Int, Boolean>()
+    private val expandedQueryGroups = mutableMapOf<Int, MutableSet<Int>>()
 
     /**
      * Replaces all messages (used for initial load or complete refresh).
@@ -61,6 +62,7 @@ class AgentChatAdapter(
         expandedProcesses.clear()
         expandedToolProcesses.clear()
         expandedReplies.clear()
+        expandedQueryGroups.clear()
         notifyDataSetChanged()
     }
 
@@ -95,6 +97,7 @@ class AgentChatAdapter(
         )
         messages.add(message)
         streamingMessageIndex = messages.size - 1
+        expandedQueryGroups.remove(streamingMessageIndex)
         notifyItemInserted(streamingMessageIndex)
         return streamingMessageIndex
     }
@@ -117,6 +120,7 @@ class AgentChatAdapter(
     fun updateStreamingMessage(message: AiChatMessage) {
         if (streamingMessageIndex in messages.indices) {
             messages[streamingMessageIndex] = message
+            expandedQueryGroups.remove(streamingMessageIndex)
             notifyItemChanged(streamingMessageIndex)
         }
     }
@@ -157,6 +161,7 @@ class AgentChatAdapter(
                 expandedToolProcesses.remove(streamingMessageIndex)
             }
             expandedReplies.remove(streamingMessageIndex)
+            expandedQueryGroups.remove(streamingMessageIndex)
             notifyItemChanged(streamingMessageIndex)
             streamingMessageIndex = -1
         }
@@ -173,6 +178,7 @@ class AgentChatAdapter(
             expandedProcesses.remove(streamingMessageIndex)
             expandedToolProcesses.remove(streamingMessageIndex)
             expandedReplies.remove(streamingMessageIndex)
+            expandedQueryGroups.remove(streamingMessageIndex)
             notifyItemRemoved(streamingMessageIndex)
             streamingMessageIndex = -1
         }
@@ -359,6 +365,16 @@ class AgentChatAdapter(
                     notifyItemChanged(currentPosition, Unit)
                 }
             } else null
+            val toggleQueryGroup: (Int) -> Unit = toggleQuery@{ groupIndex ->
+                val currentPosition = holder.bindingAdapterPosition
+                    .takeIf { it != RecyclerView.NO_POSITION }
+                    ?: position.takeIf { holder.itemView.parent == null }
+                    ?: return@toggleQuery
+                if (messages.getOrNull(currentPosition) !== message) return@toggleQuery
+                val expandedGroups = expandedQueryGroups.getOrPut(currentPosition) { mutableSetOf() }
+                if (!expandedGroups.add(groupIndex)) expandedGroups.remove(groupIndex)
+                notifyItemChanged(currentPosition, Unit)
+            }
             val clarificationCallback: ((AiClarificationAction) -> Unit)? =
                 if (clarification != null && clarificationActive) {
                     { action -> onClarificationAction?.invoke(clarification.id, action) }
@@ -371,7 +387,9 @@ class AgentChatAdapter(
                 unconfirmedWriteNotice = unconfirmedWriteNotice,
                 clarificationActive = clarificationActive,
                 onClarificationAction = clarificationCallback,
-                nowMillis = now
+                nowMillis = now,
+                queryGroupExpanded = expandedQueryGroups[position].orEmpty(),
+                onToggleQueryGroup = toggleQueryGroup
             )
         } else {
             holder.layoutRecordCards.removeAllViews()

@@ -7,6 +7,8 @@ class DefaultRecordAssetPickerBottomSheetFragment : AssetPickerSheetFragment() {
     private val forIncome: Boolean get() = requireArguments().getBoolean(ARG_FOR_INCOME)
     override val selectedAssetId: Long?
         get() = requireArguments().getLong(ARG_SELECTED_ID).takeIf { it > 0L }
+    override val pickerLedgerId: Long?
+        get() = com.example.cardtally.util.LedgerSession.getCurrentId(requireContext())
     override val titleRes: Int
         get() = if (forIncome) R.string.settings_default_income_asset else R.string.settings_default_expense_asset
     override val descriptionRes: Int

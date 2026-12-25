@@ -15,4 +15,4 @@
 
 ## 测试入口
 
-RecurringScheduleCalculatorTest、RecurringWorkerPolicyTest、DatabaseHelperRecurringRecordTest、BackupArchiveManagerTest。
+RecurringScheduleCalculatorTest、RecurringWorkerPolicyTest、DatabaseHelperRecurringRecordTest、RecurringAccountAvailabilityTest、BackupArchiveManagerTest。

@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.database.AssetAvailabilityRepository
 import com.example.cardtally.database.DefaultCategoryCatalog
 import com.example.cardtally.database.RecurringProgress
 import com.example.cardtally.model.AssetBalanceEvent
@@ -74,6 +75,7 @@ class BackupArchiveManager(private val context: Context) {
         val tables = DataTransferManager(context).use { it.exportTables(includeRecurringProgress = true) }
         // Keep v5's row shape and alias namespace intact for older readers.
         val recurringProgress = tables.remove(RecurringProgress.TABLE)
+        val sessionArchive = extractSessionArchive(tables)
         tables.remove("record_deletion_undo")
         normalizeExportedCategoryLedgers(tables)
         val source = sourceId()
@@ -84,6 +86,7 @@ class BackupArchiveManager(private val context: Context) {
             .put("exportedAt", System.currentTimeMillis())
             .put("tables", tables)
             .put("recurringProgress", recurringProgress)
+            .put("sessionArchive", sessionArchive)
             .put("aliases", exportAliases(tables))
             .put("preferences", typedPreferences())
 
@@ -137,6 +140,46 @@ class BackupArchiveManager(private val context: Context) {
             }
         }
         seedSelfMappings(source, tables)
+    }
+
+    /** Keeps archive timestamps out of the old v5 session row shape; old readers ignore this top-level field. */
+    private fun extractSessionArchive(tables: JSONObject): JSONArray {
+        val archive = JSONArray()
+        rows(tables, "ai_chat_sessions").forEach { row ->
+            val archivedAt = row.optLong("archived_at", 0L)
+            val restoredAt = row.optLong("restored_at", 0L)
+            row.remove("archived_at")
+            row.remove("restored_at")
+            if (archivedAt > 0L || restoredAt > 0L) {
+                archive.put(JSONObject()
+                    .put("session_id", row.getLong("id"))
+                    .put("archived_at", archivedAt)
+                    .put("restored_at", restoredAt))
+            }
+        }
+        return archive
+    }
+
+    private data class SessionArchiveState(val archivedAt: Long, val restoredAt: Long)
+
+    private fun readSessionArchive(root: JSONObject, tables: JSONObject): Map<Long, SessionArchiveState> {
+        if (!root.has("sessionArchive")) return emptyMap()
+        val sessions = rows(tables, "ai_chat_sessions").mapTo(mutableSetOf()) { it.getLong("id") }
+        val array = root.getJSONArray("sessionArchive")
+        return buildMap {
+            for (index in 0 until array.length()) {
+                val item = array.getJSONObject(index)
+                val id = item.getLong("session_id")
+                require(id > 0L && id in sessions) { "Unknown archive session" }
+                require(!containsKey(id) && item.get("session_id").toString() == id.toString()) {
+                    "Duplicate archive session"
+                }
+                val archivedAt = item.getLong("archived_at")
+                val restoredAt = item.getLong("restored_at")
+                require(archivedAt >= 0L && restoredAt >= 0L) { "Invalid archive timestamp" }
+                put(id, SessionArchiveState(archivedAt, restoredAt))
+            }
+        }
     }
 
     private fun normalizeExportedCategoryLedgers(tables: JSONObject) {
@@ -402,7 +445,13 @@ class BackupArchiveManager(private val context: Context) {
                 }
                 require(root.optString("sourceId").isNotBlank()) { "Missing backup source" }
                 val tables = root.getJSONObject("tables")
-                val requiredTables = if (root.getInt("version") >= 4) ROW_TABLES else ROW_TABLES - "asset_balance_events"
+                val version = root.getInt("version")
+                val requiredTables = when {
+                    version >= 7 -> ROW_TABLES
+                    version >= 6 -> ROW_TABLES - setOf("ledger_asset_override")
+                    version >= 4 -> ROW_TABLES - POLICY_TABLES
+                    else -> ROW_TABLES - POLICY_TABLES - "asset_balance_events"
+                }
                 requiredTables.forEach { require(tables.optJSONArray(it) != null) { "Missing table: " + it } }
                 require(tables.getJSONArray("ledgers").length() > 0) { "Backup has no ledger" }
                 val photos = root.getJSONArray("photos")
@@ -581,6 +630,7 @@ class BackupArchiveManager(private val context: Context) {
         val tables = root.getJSONObject("tables")
         val aliases = readAliases(root)
         val recurringProgress = readRecurringProgress(root, tables)
+        val sessionArchive = readSessionArchive(root, tables)
         val preferences = root.getJSONObject("preferences")
         validatePreferences(preferences)
         val ids = mutableMapOf<String, MutableMap<Long, Long>>()
@@ -654,8 +704,12 @@ class BackupArchiveManager(private val context: Context) {
                     map[oldId] = localId
                     return existing.isEmpty()
                 }
+                val addedLedgerIds = mutableSetOf<Long>()
                 rows(tables, "ledgers").forEach { row ->
-                    if (insert("ledgers", row) { it.put("shared_asset_ids", "") }) ledgers++
+                    if (insert("ledgers", row) { it.put("shared_asset_ids", "") }) {
+                        ledgers++
+                        addedLedgerIds += requiredId(mapped("ledgers", row.getLong("id")))
+                    }
                 }
                 val localMasterId by lazy { helper.getMasterLedgerId() }
                 val addedCategories = mutableSetOf<Long>()
@@ -679,8 +733,11 @@ class BackupArchiveManager(private val context: Context) {
                     )
                 }
                 val assetAmounts = rows(tables, "assets").map { row ->
+                    require(mapped("ledgers", row.optLong("ledger_id", 0L)) != null) {
+                        "Missing source ledger for global asset scope"
+                    }
                     val added = insert("assets", row) {
-                            it.put("ledger_id", requiredId(mapped("ledgers", row.getLong("ledger_id"))))
+                            it.put("ledger_id", localMasterId)
                         }
                     val localId = requiredId(mapped("assets", row.getLong("id")))
                     if (added) assets++
@@ -688,6 +745,51 @@ class BackupArchiveManager(private val context: Context) {
                         localId, added)
                 }
                 val addedAssetIds = assetAmounts.filter { it.added }.mapTo(HashSet()) { it.localId }
+                // Older backups encoded asset-group isolation. Only new-format backups carry
+                // deliberate post-global-default restrictions; old policies and group scopes
+                // must restore as the dynamic all-ledgers default instead of re-restricting.
+                if (root.getInt("version") >= GLOBAL_AVAILABILITY_DEFAULT_VERSION) {
+                    rows(tables, "ledger_asset_policy").forEach { row ->
+                        val ledgerId = mapped("ledgers", row.optLong("ledger_id")) ?: return@forEach
+                        if (ledgerId !in addedLedgerIds) return@forEach
+                        db.execSQL(
+                            "INSERT OR REPLACE INTO ledger_asset_policy(ledger_id, mode) VALUES (?, ?)",
+                            arrayOf(ledgerId, row.optInt("mode", 1))
+                        )
+                    }
+                    rows(tables, "ledger_asset_allow").forEach { row ->
+                        val ledgerId = mapped("ledgers", row.optLong("ledger_id")) ?: return@forEach
+                        val assetId = mapped("assets", row.optLong("asset_id")) ?: return@forEach
+                        if (ledgerId in addedLedgerIds) db.execSQL(
+                            "INSERT OR IGNORE INTO ledger_asset_allow(ledger_id, asset_id) VALUES (?, ?)",
+                            arrayOf(ledgerId, assetId)
+                        )
+                    }
+                    rows(tables, "asset_ledger_policy").forEach { row ->
+                        val assetId = mapped("assets", row.optLong("asset_id")) ?: return@forEach
+                        if (assetId !in addedAssetIds) return@forEach
+                        db.execSQL(
+                            "INSERT OR REPLACE INTO asset_ledger_policy(asset_id, mode) VALUES (?, ?)",
+                            arrayOf(assetId, row.optInt("mode", 1))
+                        )
+                    }
+                    rows(tables, "asset_ledger_allow").forEach { row ->
+                        val assetId = mapped("assets", row.optLong("asset_id")) ?: return@forEach
+                        val ledgerId = mapped("ledgers", row.optLong("ledger_id")) ?: return@forEach
+                        if (assetId in addedAssetIds) db.execSQL(
+                            "INSERT OR IGNORE INTO asset_ledger_allow(asset_id, ledger_id) VALUES (?, ?)",
+                            arrayOf(assetId, ledgerId)
+                        )
+                    }
+                    rows(tables, "ledger_asset_override").forEach { row ->
+                        val ledgerId = mapped("ledgers", row.optLong("ledger_id")) ?: return@forEach
+                        val assetId = mapped("assets", row.optLong("asset_id")) ?: return@forEach
+                        if (ledgerId in addedLedgerIds || assetId in addedAssetIds) db.execSQL(
+                            "INSERT OR IGNORE INTO ledger_asset_override(ledger_id, asset_id, allowed) VALUES (?, ?, ?)",
+                            arrayOf(ledgerId, assetId, row.optInt("allowed", 0).coerceIn(0, 1))
+                        )
+                    }
+                }
                 val newBalanceEffects = mutableMapOf<Long, BigInteger>()
                 rows(tables, "asset_balance_events").forEach { row ->
                     val assetId = requiredId(mapped("assets", row.getLong("asset_id")))
@@ -772,11 +874,26 @@ class BackupArchiveManager(private val context: Context) {
                 }
                 rows(tables, "ai_chat_sessions").forEach { row ->
                     require(root.getInt("version") < 5 || row.has("ledger_id")) { "Missing session ledger scope" }
+                    val oldId = row.getLong("id")
                     if (insert("ai_chat_sessions", row) { content ->
                             if (row.has("ledger_id") && !row.isNull("ledger_id")) {
                                 content.put("ledger_id", requiredId(mapped("ledgers", row.getLong("ledger_id"))))
                             } else content.putNull("ledger_id")
-                        }) sessions++
+                        }) {
+                        sessions++
+                        sessionArchive[oldId]?.let { state ->
+                            val localId = requiredId(mapped("ai_chat_sessions", oldId))
+                            db.update(
+                                "ai_chat_sessions",
+                                ContentValues().apply {
+                                    put("archived_at", state.archivedAt)
+                                    put("restored_at", state.restoredAt)
+                                },
+                                "id = ?",
+                                arrayOf(localId.toString())
+                            )
+                        }
+                    }
                 }
                 rows(tables, "ai_chat_messages").forEach { rawRow ->
                     val row = com.example.cardtally.database.AiChatRepository
@@ -786,21 +903,22 @@ class BackupArchiveManager(private val context: Context) {
                         }) messages++
                 }
                 rows(tables, "ledger_shared_ledgers").forEach { row ->
-                    val ledger = requiredId(mapped("ledgers", row.getLong("shared_ledger_id")))
-                    val sourceLedger = requiredId(mapped("ledgers", row.getLong("shared_source_ledger_id")))
+                    val ledger = requiredId(mapped("ledgers", row.optLong("shared_ledger_id", row.optLong("ledger_id"))))
+                    val sourceLedger = requiredId(mapped("ledgers", row.optLong("shared_source_ledger_id", row.optLong("source_ledger_id"))))
                     db.execSQL(
                         "INSERT OR IGNORE INTO ledger_shared_ledgers(shared_ledger_id, shared_source_ledger_id) VALUES (?, ?)",
                         arrayOf(ledger, sourceLedger)
                     )
                 }
                 rows(tables, "ledger_shared_assets").forEach { row ->
-                    val ledger = requiredId(mapped("ledgers", row.getLong("shared_ledger_id")))
-                    val asset = requiredId(mapped("assets", row.getLong("shared_asset_id")))
+                    val ledger = requiredId(mapped("ledgers", row.optLong("shared_ledger_id", row.optLong("ledger_id"))))
+                    val asset = requiredId(mapped("assets", row.optLong("shared_asset_id", row.optLong("asset_id"))))
                     db.execSQL(
                         "INSERT OR IGNORE INTO ledger_shared_assets(shared_ledger_id, shared_asset_id) VALUES (?, ?)",
                         arrayOf(ledger, asset)
                     )
                 }
+                disableUnavailableRecurringTasks(db)
                 if (!dryRun) {
                     db.execSQL(
                         "INSERT OR REPLACE INTO backup_pending_settings(id, payload) VALUES (1, ?)",
@@ -816,6 +934,25 @@ class BackupArchiveManager(private val context: Context) {
         return MergeResult(ledgers, categories, assets, records, recurring, sessions, messages,
             skipped = skipped, different = different, balanceConflicts = balanceConflicts,
             balanceEvents = balanceEvents, approval = previewApproval)
+    }
+
+    private fun disableUnavailableRecurringTasks(db: SQLiteDatabase) {
+        val availability = AssetAvailabilityRepository({ db }, { db })
+        val incompatible = db.rawQuery(
+            "SELECT id, ledger_id, asset_id FROM recurring_records " +
+                "WHERE enabled = 1 AND type != 2 AND asset_id IS NOT NULL",
+            null
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    if (!availability.isAvailable(db, cursor.getLong(1), cursor.getLong(2))) add(id)
+                }
+            }
+        }
+        incompatible.forEach { id ->
+            db.execSQL("UPDATE recurring_records SET enabled = 0 WHERE id = ?", arrayOf(id))
+        }
     }
 
     private fun rowDiffers(
@@ -959,25 +1096,8 @@ class BackupArchiveManager(private val context: Context) {
         if (dependentTables.any { table ->
                 db.rawQuery("SELECT 1 FROM $table LIMIT 1", null).use { it.moveToFirst() }
             }) return false
-        val expected = mapOf(
-            "0||购物" to "ic_category_shopping", "0||餐饮" to "ic_category_food",
-            "0||居住" to "ic_category_housing", "0||交通" to "ic_category_transport",
-            "0|购物|服饰" to "tabler_shirt", "0|购物|家电" to "tabler_devices",
-            "0|购物|数码" to "tabler_device_laptop", "0|餐饮|早午晚餐" to "tabler_tools_kitchen",
-            "0|居住|房租" to "tabler_home", "0|居住|酒店" to "tabler_hotel_service",
-            "0|交通|短途" to "tabler_car", "0|交通|飞机高铁" to "tabler_plane",
-            "1||工作" to "tabler_briefcase", "1||理财" to "tabler_building_bank",
-            "1|工作|工资" to "ic_category_salary", "1|工作|报销" to "tabler_receipt",
-            "1|理财|股票" to "tabler_chart_line", "1|理财|基金" to "tabler_chart_donut",
-            "1|理财|黄金" to "tabler_pig_money"
-        )
         val actual = mutableMapOf<String, String>()
         val actualOrders = mutableMapOf<String, Int>()
-        val nonzeroSortOrders = mapOf(
-            "0||餐饮" to 1, "0||居住" to 2, "0||交通" to 3,
-            "1||理财" to 1, "1|工作|报销" to 1,
-            "1|理财|基金" to 1, "1|理财|黄金" to 2
-        )
         val matches = db.rawQuery(
             "SELECT c.type, COALESCE(p.name, ''), c.name, c.icon, c.ledger_id, c.color, c.sort_order " +
                 "FROM categories c LEFT JOIN categories p ON p.id = c.parent_id", null
@@ -994,12 +1114,17 @@ class BackupArchiveManager(private val context: Context) {
             val currentEntries = DefaultCategoryCatalog.entries
             val currentIcons = currentEntries.associate { it.pathKey to it.icon }
             val currentOrders = currentEntries.associate { it.pathKey to it.sortOrder }
-            val legacyOrders = expected.keys.associateWith { nonzeroSortOrders[it] ?: 0 }
+            val legacy19 = com.example.cardtally.database.LegacyCategoryCatalog19.entries
+            val matchesLegacy19 = actual == legacy19.associate { it.pathKey to it.icon } &&
+                actualOrders == legacy19.associate { it.pathKey to it.sortOrder }
+            val priorDefault = com.example.cardtally.database.CategoryCatalogV2.entries
+            val matchesPriorDefault = actual == priorDefault.associate { it.pathKey to it.icon } &&
+                actualOrders == priorDefault.associate { it.pathKey to it.sortOrder }
             val referenced = com.example.cardtally.database.ReferencedCategoryCatalog.entries
             val matchesReferenced = actual == referenced.associate { it.pathKey to it.icon } &&
                 actualOrders == referenced.associate { it.pathKey to it.sortOrder }
-            count == actual.size && ((actual == currentIcons && actualOrders == currentOrders) || matchesReferenced ||
-                (actual == expected && actualOrders == legacyOrders))
+            count == actual.size && ((actual == currentIcons && actualOrders == currentOrders) || matchesPriorDefault ||
+                matchesReferenced || matchesLegacy19)
         }
         if (!matches) return false
         db.delete("categories", null, null)
@@ -1101,7 +1226,8 @@ class BackupArchiveManager(private val context: Context) {
         names.filterNot { it in EXCLUDED_PREFS }.forEach { name ->
                 val values = JSONObject()
                 context.getSharedPreferences(name, Context.MODE_PRIVATE)
-                    .all.forEach { (key, value) ->
+                    .all.forEach preference@ { (key, value) ->
+                        if (isNonRestorablePreferenceKey(name, key)) return@preference
                         val type = when (value) {
                             is Boolean -> "boolean"
                             is Int -> "int"
@@ -1127,6 +1253,9 @@ class BackupArchiveManager(private val context: Context) {
             }
             val values = all.getJSONObject(name)
             values.keys().forEach { key ->
+                require(!isNonRestorablePreferenceKey(name, key)) {
+                    "Authorization state is not restorable"
+                }
                 val item = values.getJSONObject(key)
                 val type = item.getString("type")
                 require(type in PREF_TYPES) { "Invalid preference type" }
@@ -1158,7 +1287,14 @@ class BackupArchiveManager(private val context: Context) {
             val editor = prefs.edit()
             val values = all.getJSONObject(name)
             values.keys().forEach preference@ { key ->
-                if (!overwriteExisting && prefs.contains(key)) return@preference
+                if (isNonRestorablePreferenceKey(name, key)) return@preference
+                val restoredKey = if (name == "default_record_asset_prefs" && key.startsWith("ledger_")) {
+                    val sourceLedgerId = key.removePrefix("ledger_").substringBefore("_default_").toLongOrNull()
+                        ?: return@preference
+                    val localLedgerId = ids["ledgers"]?.get(sourceLedgerId) ?: return@preference
+                    "ledger_${localLedgerId}_default_${key.substringAfter("_default_")}"
+                } else key
+                if (!overwriteExisting && prefs.contains(restoredKey)) return@preference
                 val item = values.getJSONObject(key)
                 val value = item.get("value")
                 val type = item.getString("type")
@@ -1172,20 +1308,20 @@ class BackupArchiveManager(private val context: Context) {
                     ids[targetTable]?.get(value.toLong()) ?: 0L
                 } else null
                 when (type) {
-                    "boolean" -> editor.putBoolean(key, value as Boolean)
-                    "int" -> editor.putInt(key, (remapped ?: (value as Number).toLong()).toInt())
-                    "long" -> editor.putLong(key, remapped ?: (value as Number).toLong())
-                    "float" -> editor.putFloat(key, (value as Number).toFloat())
+                    "boolean" -> editor.putBoolean(restoredKey, value as Boolean)
+                    "int" -> editor.putInt(restoredKey, (remapped ?: (value as Number).toLong()).toInt())
+                    "long" -> editor.putLong(restoredKey, remapped ?: (value as Number).toLong())
+                    "float" -> editor.putFloat(restoredKey, (value as Number).toFloat())
                     "string" -> {
                         val restored = if (name == "record_category_order_prefs") {
                             value.toString().split(',').mapNotNull { it.toLongOrNull() }
                                 .mapNotNull { ids["categories"]?.get(it) }.joinToString(",")
                         } else value.toString()
-                        editor.putString(key, restored)
+                        editor.putString(restoredKey, restored)
                     }
                     "string_set" -> {
                         val array = value as JSONArray
-                        editor.putStringSet(key, (0 until array.length()).map { array.getString(it) }.toSet())
+                        editor.putStringSet(restoredKey, (0 until array.length()).map { array.getString(it) }.toSet())
                     }
                 }
             }
@@ -1232,6 +1368,7 @@ class BackupArchiveManager(private val context: Context) {
             ids,
             overwriteExisting = pending.getBoolean("overwriteExisting")
         )
+        AiAssistantSettingsHelper.clearTextDirectoryConsent(context)
         DatabaseHelper(context).use { helper ->
             helper.writableDatabase.delete("backup_pending_settings", "id = 1", null)
         }
@@ -1261,7 +1398,8 @@ class BackupArchiveManager(private val context: Context) {
     companion object {
         private val ENCRYPTED_MAGIC = byteArrayOf('C'.code.toByte(), 'T'.code.toByte(), 'B'.code.toByte(), '3'.code.toByte())
         private const val FORMAT = "cardtally-backup"
-        private const val VERSION = 5
+        private const val VERSION = 8
+        private const val GLOBAL_AVAILABILITY_DEFAULT_VERSION = 8
         private const val MAX_MANIFEST_BYTES = 128 * 1024 * 1024
         private const val MAX_PHOTO_BYTES = 50L * 1024 * 1024
         private const val MAX_TOTAL_PHOTO_BYTES = 1024L * 1024 * 1024
@@ -1279,7 +1417,13 @@ class BackupArchiveManager(private val context: Context) {
         private val PREF_TYPES = setOf("boolean", "int", "long", "float", "string", "string_set")
         private val ROW_TABLES = listOf(
             "ledgers", "ledger_shared_assets", "ledger_shared_ledgers", "categories", "assets",
-            "records", "recurring_records", "ai_chat_sessions", "ai_chat_messages", "asset_balance_events"
+            "records", "recurring_records", "ai_chat_sessions", "ai_chat_messages", "asset_balance_events",
+            "ledger_asset_policy", "ledger_asset_allow", "asset_ledger_policy", "asset_ledger_allow",
+            "ledger_asset_override"
+        )
+        private val POLICY_TABLES = setOf(
+            "ledger_asset_policy", "ledger_asset_allow", "asset_ledger_policy", "asset_ledger_allow",
+            "ledger_asset_override"
         )
         private val ID_TABLES = listOf(
             "ledgers", "categories", "assets", "records", "recurring_records",

@@ -9,7 +9,8 @@ internal class CategoryDefaultsSeeder(private val columns: Columns) {
     companion object {
         // Local migration state, deliberately excluded from financial backup tables.
         const val COMPLETION_TABLE = "category_defaults_state"
-        private const val CATALOG_VERSION = 2
+        private const val LEGACY_CATALOG_VERSION = 2
+        private const val CURRENT_CATALOG_VERSION = 3
     }
 
     data class Columns(
@@ -24,33 +25,55 @@ internal class CategoryDefaultsSeeder(private val columns: Columns) {
     )
 
     fun seed(db: SQLiteDatabase, ledgerId: Long) {
-        val parentIds = mutableMapOf<Pair<Int, String>, Long>()
-        for (entry in DefaultCategoryCatalog.entries) {
-            val parentId = entry.parent?.let { parentIds.getValue(entry.type to it) }
-            val id = db.insertOrThrow(columns.table, null, ContentValues().apply {
-                put(columns.name, entry.name)
-                put(columns.type, entry.type)
-                put(columns.icon, entry.icon)
-                put(columns.sortOrder, entry.sortOrder)
-                put(columns.ledgerId, ledgerId)
-                if (parentId != null) put(columns.parentId, parentId)
-            })
-            if (entry.parent == null) parentIds[entry.type to entry.name] = id
+        val ownsTransaction = !db.inTransaction()
+        if (ownsTransaction) db.beginTransaction()
+        try {
+            if (hasCategories(db)) {
+                if (ownsTransaction) db.setTransactionSuccessful()
+                return
+            }
+            db.execSQL("CREATE TABLE IF NOT EXISTS $COMPLETION_TABLE (" +
+                "id INTEGER PRIMARY KEY CHECK (id = 1), catalog_version INTEGER NOT NULL)")
+            val parentIds = mutableMapOf<Pair<Int, String>, Long>()
+            for (entry in DefaultCategoryCatalog.entries) {
+                val parentId = entry.parent?.let { parentIds.getValue(entry.type to it) }
+                val id = db.insertOrThrow(columns.table, null, ContentValues().apply {
+                    put(columns.name, entry.name)
+                    put(columns.type, entry.type)
+                    put(columns.icon, entry.icon)
+                    put(columns.sortOrder, entry.sortOrder)
+                    put(columns.ledgerId, ledgerId)
+                    if (parentId != null) put(columns.parentId, parentId)
+                })
+                if (entry.parent == null) parentIds[entry.type to entry.name] = id
+            }
+            db.execSQL("INSERT OR REPLACE INTO $COMPLETION_TABLE (id, catalog_version) VALUES (1, ?)",
+                arrayOf(CURRENT_CATALOG_VERSION))
+            if (ownsTransaction) db.setTransactionSuccessful()
+        } finally {
+            if (ownsTransaction) db.endTransaction()
         }
     }
 
-    /** Covers existing v43 databases too, without restoring later user deletions on each open. */
+    /** Completes legacy v2 once; a genuinely empty database is seeded directly with v3. */
     fun completeOnce(db: SQLiteDatabase, ledgerId: Long) {
-        if (completedVersion(db) >= CATALOG_VERSION) return
+        if (completedVersion(db) >= LEGACY_CATALOG_VERSION) return
         db.beginTransaction()
         try {
-            // Another helper may have completed the catalog while this connection waited.
-            if (completedVersion(db) < CATALOG_VERSION) {
+            // A new/empty database starts directly with v3; existing databases retain the
+            // established v2 upgrade path and wait for the user's explicit organization action.
+            if (completedVersion(db) < LEGACY_CATALOG_VERSION) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS $COMPLETION_TABLE (" +
                     "id INTEGER PRIMARY KEY CHECK (id = 1), catalog_version INTEGER NOT NULL)")
-                MergedCategoryMigration.apply(db) { appendMissing(db, ledgerId) }
-                db.execSQL("INSERT OR REPLACE INTO $COMPLETION_TABLE (id, catalog_version) VALUES (1, ?)",
-                    arrayOf(CATALOG_VERSION))
+                if (!hasCategories(db)) {
+                    seed(db, ledgerId)
+                    db.execSQL("INSERT OR REPLACE INTO $COMPLETION_TABLE (id, catalog_version) VALUES (1, ?)",
+                        arrayOf(CURRENT_CATALOG_VERSION))
+                } else {
+                    MergedCategoryMigration.apply(db) { appendMissing(db, ledgerId, CategoryCatalogV2.entries) }
+                    db.execSQL("INSERT OR REPLACE INTO $COMPLETION_TABLE (id, catalog_version) VALUES (1, ?)",
+                        arrayOf(LEGACY_CATALOG_VERSION))
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -68,7 +91,11 @@ internal class CategoryDefaultsSeeder(private val columns: Columns) {
     }
 
     /** Caller owns the transaction, whether this is an upgrade or catalog completion. */
-    fun appendMissing(db: SQLiteDatabase, ledgerId: Long) {
+    fun appendMissing(
+        db: SQLiteDatabase,
+        ledgerId: Long,
+        catalog: List<DefaultCategoryCatalog.Entry>
+    ) {
         val existing = mutableListOf<Category>()
         db.query(columns.table, arrayOf(columns.id, columns.name, columns.type, columns.parentId, columns.sortOrder),
             null, null, null, null, null).use { cursor ->
@@ -77,7 +104,7 @@ internal class CategoryDefaultsSeeder(private val columns: Columns) {
                     parentId = if (cursor.isNull(3)) null else cursor.getLong(3), sortOrder = cursor.getInt(4))
             }
         }
-        CategoryDefaultsAppender.append(existing) { entry, parentId, order ->
+        CategoryDefaultsAppender.append(existing, catalog) { entry, parentId, order ->
             db.insertOrThrow(columns.table, null, ContentValues().apply {
                 put(columns.name, entry.name)
                 put(columns.type, entry.type)
@@ -88,4 +115,7 @@ internal class CategoryDefaultsSeeder(private val columns: Columns) {
             })
         }
     }
+
+    private fun hasCategories(db: SQLiteDatabase): Boolean =
+        db.rawQuery("SELECT 1 FROM ${columns.table} LIMIT 1", null).use { it.moveToFirst() }
 }

@@ -38,10 +38,6 @@ import java.util.concurrent.Executors
 class SettingsFragment : Fragment() {
     private lateinit var cardStartupDestination: View
     private lateinit var textStartupDestination: TextView
-    private lateinit var cardAiApiKey: View
-    private lateinit var switchAiAssistant: Switch
-    private lateinit var switchAiNewSession: Switch
-    private lateinit var cardShowAsset: View
     private lateinit var switchShowAsset: Switch
     private lateinit var switchScrollTopFab: Switch
     private lateinit var cardCategory: View
@@ -51,9 +47,6 @@ class SettingsFragment : Fragment() {
     private lateinit var cardLanguage: View
     private lateinit var cardIncomeExpenseColor: View
     private lateinit var textIncomeExpenseColor: TextView
-    private lateinit var textAiApiKeyStatus: TextView
-    private lateinit var textAiPromptStatus: TextView
-    private lateinit var textAiContextSummary: TextView
     private lateinit var textCurrentLanguage: TextView
     private lateinit var cardRecordPhotoLimit: View
     private lateinit var textRecordPhotoLimit: TextView
@@ -309,10 +302,6 @@ class SettingsFragment : Fragment() {
 
         cardStartupDestination = view.findViewById(R.id.card_startup_destination)
         textStartupDestination = view.findViewById(R.id.text_startup_destination)
-        cardAiApiKey = view.findViewById(R.id.card_ai_api_key)
-        switchAiAssistant = view.findViewById(R.id.switch_ai_assistant)
-        switchAiNewSession = view.findViewById(R.id.switch_ai_new_session)
-        cardShowAsset = view.findViewById(R.id.card_show_asset)
         switchShowAsset = view.findViewById(R.id.switch_show_asset)
         switchScrollTopFab = view.findViewById(R.id.switch_scroll_top_fab)
         cardCategory = view.findViewById(R.id.card_category)
@@ -322,9 +311,6 @@ class SettingsFragment : Fragment() {
         cardLanguage = view.findViewById(R.id.card_language)
         cardIncomeExpenseColor = view.findViewById(R.id.card_income_expense_color)
         textIncomeExpenseColor = view.findViewById(R.id.text_income_expense_color)
-        textAiApiKeyStatus = view.findViewById(R.id.text_ai_api_key_status)
-        textAiPromptStatus = view.findViewById(R.id.text_ai_prompt_status)
-        textAiContextSummary = view.findViewById(R.id.text_ai_context_summary)
         textCurrentLanguage = view.findViewById(R.id.text_current_language)
         cardRecordPhotoLimit = view.findViewById(R.id.card_record_photo_limit)
         textRecordPhotoLimit = view.findViewById(R.id.text_record_photo_limit)
@@ -338,17 +324,11 @@ class SettingsFragment : Fragment() {
         databaseHelper = DatabaseHelper(requireContext())
 
         StartupDestinationPreferences.normalize(requireContext())
-        switchAiAssistant.isChecked = AiAssistantSettingsHelper.getAiAssistantEnabled(requireContext())
-        switchAiNewSession.isChecked = AiAssistantSettingsHelper.getNewSessionOnEntry(requireContext())
         switchShowAsset.isChecked = AssetDisplayHelper.getShowAsset(requireContext())
         switchScrollTopFab.isChecked = ScrollTopFabHelper.isEnabled(requireContext())
 
         updateThemeText()
         updateCurrentLanguageText()
-        updateAiApiKeyStatus()
-        updateAiPromptStatus()
-        updateAiContextSummary()
-        switchAiNewSession.isChecked = AiAssistantSettingsHelper.getNewSessionOnEntry(requireContext())
         updateRecordPhotoLimitText()
         updateIncomeExpenseColorText()
         updateWeekStartText()
@@ -363,27 +343,9 @@ class SettingsFragment : Fragment() {
                 .commit()
         }
 
-        switchAiAssistant.setOnClickListener {
-            AiAssistantSettingsHelper.saveAiAssistantEnabled(requireContext(), switchAiAssistant.isChecked)
-            StartupDestinationPreferences.normalize(requireContext())
-            updateStartupDestinationText()
-            updateBottomNavigation()
-        }
-
-        switchAiNewSession.setOnClickListener {
-            AiAssistantSettingsHelper.saveNewSessionOnEntry(requireContext(), switchAiNewSession.isChecked)
-        }
-
-        view.findViewById<View>(R.id.card_ai_prompt).setOnClickListener {
+        view.findViewById<View>(R.id.card_ai_assistant).setOnClickListener {
             parentFragmentManager.beginTransaction()
-                .replace(R.id.fragment_container, AiAssistantPromptFragment())
-                .addToBackStack(null)
-                .commit()
-        }
-
-        view.findViewById<View>(R.id.card_ai_context).setOnClickListener {
-            parentFragmentManager.beginTransaction()
-                .replace(R.id.fragment_container, AiContextSettingsFragment())
+                .replace(R.id.fragment_container, AiAssistantSettingsFragment())
                 .addToBackStack(null)
                 .commit()
         }
@@ -446,13 +408,6 @@ class SettingsFragment : Fragment() {
         cardRecurringRecords.setOnClickListener {
             parentFragmentManager.beginTransaction()
                 .replace(R.id.fragment_container, RecurringRecordsFragment())
-                .addToBackStack(null)
-                .commit()
-        }
-
-        cardAiApiKey.setOnClickListener {
-            parentFragmentManager.beginTransaction()
-                .replace(R.id.fragment_container, AiAssistantSettingsFragment())
                 .addToBackStack(null)
                 .commit()
         }
@@ -533,17 +488,12 @@ class SettingsFragment : Fragment() {
 
         updateThemeText()
         updateCurrentLanguageText()
-        updateAiApiKeyStatus()
-        updateAiPromptStatus()
-        updateAiContextSummary()
-        switchAiNewSession.isChecked = AiAssistantSettingsHelper.getNewSessionOnEntry(requireContext())
         updateRecordPhotoLimitText()
         updateIncomeExpenseColorText()
         updateWeekStartText()
         updateRecordEntryModeText()
         updateStartupDestinationText()
         updateDefaultRecordAssetText()
-        switchAiAssistant.isChecked = AiAssistantSettingsHelper.getAiAssistantEnabled(requireContext())
         switchShowAsset.isChecked = AssetDisplayHelper.getShowAsset(requireContext())
         switchScrollTopFab.isChecked = ScrollTopFabHelper.isEnabled(requireContext())
     }
@@ -573,34 +523,6 @@ class SettingsFragment : Fragment() {
         view?.findViewById<TextView>(R.id.text_week_start)?.setText(
             if (com.example.cardtally.util.WeekStartPreferences.get(requireContext()) == java.util.Calendar.SUNDAY)
                 R.string.week_start_sunday else R.string.week_start_monday)
-    }
-
-    private fun updateAiPromptStatus() {
-        if (!::textAiPromptStatus.isInitialized || !isAdded) return
-        textAiPromptStatus.setText(
-            if (AiAssistantSettingsHelper.hasCustomAssistantPrompt(requireContext()))
-                R.string.settings_ai_prompt_status_custom
-            else R.string.settings_ai_prompt_status_default
-        )
-    }
-
-    private fun updateAiContextSummary() {
-        if (!::textAiContextSummary.isInitialized || !isAdded) return
-        val settings = AiAssistantSettingsHelper.getContextSettings(requireContext())
-        textAiContextSummary.text = getString(
-            R.string.settings_ai_context_summary,
-            settings.windowTokens,
-            settings.triggerPercent
-        )
-    }
-
-    private fun updateAiApiKeyStatus() {
-        if (!::textAiApiKeyStatus.isInitialized || !isAdded) return
-        textAiApiKeyStatus.text = if (AiAssistantSettingsHelper.isMiniMaxConfigComplete(requireContext())) {
-            getString(R.string.settings_ai_api_key_status_saved)
-        } else {
-            getString(R.string.settings_ai_api_key_status_not_set)
-        }
     }
 
     private fun updateRecordEntryModeText() {
@@ -639,7 +561,7 @@ class SettingsFragment : Fragment() {
     }
 
     private fun defaultAssetName(assetId: Long?): String =
-        assetId?.let { id -> databaseHelper.getAllAssets().firstOrNull { it.id == id }?.name }
+        assetId?.let { id -> databaseHelper.getLedgerAvailableAssets().firstOrNull { it.id == id }?.name }
             ?: getString(R.string.settings_default_asset_not_set)
 
     private fun showDefaultRecordAssetPicker(forIncome: Boolean) {

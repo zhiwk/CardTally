@@ -18,13 +18,14 @@ internal class AssetHistoryRepository(
 ) {
     fun page(
         assetId: Long?, assetName: String?, after: DatabaseHelper.AssetHistoryCursor?,
-        limit: Int = DatabaseHelper.MAX_RECORD_QUERY_LIMIT
+        limit: Int = DatabaseHelper.MAX_RECORD_QUERY_LIMIT,
+        ledgerId: Long? = null
     ): DatabaseHelper.AssetHistoryPage {
         require(limit in 1..DatabaseHelper.MAX_RECORD_QUERY_LIMIT)
         val db = readableDatabase()
         db.beginTransactionNonExclusive()
         return try {
-            val page = queryPage(db, assetId, assetName, after, limit)
+            val page = queryPage(db, assetId, assetName, after, limit, ledgerId)
             db.setTransactionSuccessful()
             page
         } finally {
@@ -38,7 +39,8 @@ internal class AssetHistoryRepository(
         assetName: String?,
         maxPages: Int,
         after: DatabaseHelper.AssetHistoryCursor? = null,
-        limit: Int = DatabaseHelper.MAX_RECORD_QUERY_LIMIT
+        limit: Int = DatabaseHelper.MAX_RECORD_QUERY_LIMIT,
+        ledgerId: Long? = null
     ): DatabaseHelper.AssetHistoryBatch {
         require(maxPages >= 1)
         require(limit in 1..DatabaseHelper.MAX_RECORD_QUERY_LIMIT)
@@ -49,7 +51,7 @@ internal class AssetHistoryRepository(
             var cursor = after
             var pagesLoaded = 0
             while (pagesLoaded < maxPages) {
-                val page = queryPage(db, assetId, assetName, cursor, limit)
+                val page = queryPage(db, assetId, assetName, cursor, limit, ledgerId)
                 pagesLoaded++
                 entries.addAll(page.entries)
                 cursor = page.nextCursor
@@ -67,22 +69,28 @@ internal class AssetHistoryRepository(
         assetId: Long?,
         assetName: String?,
         after: DatabaseHelper.AssetHistoryCursor?,
-        limit: Int
+        limit: Int,
+        ledgerId: Long?
     ): DatabaseHelper.AssetHistoryPage {
         val args = mutableListOf<String>()
         val recordScope = if (assetId != null) {
             args.addAll(listOf(assetId.toString(), assetId.toString()))
-            "(asset_id = ? OR destination_asset_id = ?)"
+            val scope = "(asset_id = ? OR destination_asset_id = ?)"
+            if (ledgerId == null) scope else {
+                args += ledgerId.toString()
+                "$scope AND ledger_id = ?"
+            }
         } else {
             args.addAll(listOf(currentLedgerId().toString(), assetName.orEmpty()))
             "ledger_id = ? AND asset_source = ?"
         }
         args += (assetId ?: 0L).toString()
+        val balanceEventScope = if (ledgerId == null) "asset_id = ?" else "asset_id = ? AND 0"
         // Events have their own date and newest-first timestamp/ID. Bills retain their existing order.
         val union = "SELECT date, 0 AS kind, sort_order AS order_key, id AS tie_key, id AS entry_id " +
             "FROM records WHERE $recordScope UNION ALL " +
             "SELECT date, 1 AS kind, -created_at AS order_key, -id AS tie_key, id AS entry_id " +
-            "FROM $TABLE WHERE asset_id = ?"
+            "FROM $TABLE WHERE $balanceEventScope"
         val continuation = if (after == null) "" else {
             args.addAll(listOf(after.date, after.date, after.kind.toString(), after.kind.toString(),
                 after.orderKey.toString(), after.orderKey.toString(), after.tieKey.toString()))

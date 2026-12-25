@@ -14,7 +14,7 @@
 | [完整备份、恢复与兼容](task/backup.md) | `BackupArchiveManager` | complete-backup-boundary / 范围、合并规则及扩展 |
 | [分类目录、编辑与合并](task/categories.md) | `DefaultCategoryCatalog` | business_rules §2、8；merged-category-catalog、manual-category-merge |
 | [云备份、自动调度与二维码](task/cloud.md) | `CloudBackupFragment` | cloud-backup / WebDAV 配置二维码；完整备份模块 |
-| [业务规则、数据库与账本](task/data.md) | `database/DatabaseHelper` | business_rules §1、5、7、9；ledger-asset-groups |
+| [业务规则、数据库与账本](task/data.md) | `database/DatabaseHelper` | business_rules §1、5、7、9；global-assets-ledger-availability |
 | [文案与国际化](task/localization.md) | `LanguageHelper` | DESIGN / Bilingual and enlarged-text rules |
 | [底部菜单、排序与预览](task/navigation.md) | `MainActivity` | DESIGN / Navigation shell、Bottom navigation style preference |
 | [关于、更新、诊断与统计](task/operations.md) | `AboutFragment` | about-github-updates、launch-analytics；release.yml |

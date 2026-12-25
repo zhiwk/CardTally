@@ -188,7 +188,6 @@ class MainActivityThemeApplicationTest {
                     R.id.card_startup_destination to R.id.text_startup_destination,
                     R.id.card_default_expense_asset to R.id.text_default_expense_asset,
                     R.id.card_default_income_asset to R.id.text_default_income_asset,
-                    R.id.card_ai_api_key to R.id.text_ai_api_key_status,
                     R.id.card_record_photo_limit to R.id.text_record_photo_limit
                 )
                 valueRows.forEach { (rowId, valueId) ->
@@ -198,6 +197,30 @@ class MainActivityThemeApplicationTest {
                     assertEquals(1, value.maxLines)
                     assertEquals(android.text.TextUtils.TruncateAt.END, value.ellipsize)
                     assertEquals(true, value.maxWidth <= row.width / 2)
+                }
+                val expectedGroups = listOf(
+                    R.id.group_ledger_categories to listOf(
+                        R.id.card_category, R.id.card_ledger_management, R.id.card_show_asset
+                    ),
+                    R.id.group_record_preferences to listOf(
+                        R.id.card_record_entry_mode, R.id.card_default_expense_asset,
+                        R.id.card_default_income_asset, R.id.card_recurring_records,
+                        R.id.card_record_photo_limit, R.id.card_week_start
+                    ),
+                    R.id.group_display_startup to listOf(
+                        R.id.card_theme, R.id.card_income_expense_color, R.id.card_language,
+                        R.id.card_bottom_navigation, R.id.card_startup_destination
+                    ),
+                    R.id.group_ai_settings to listOf(R.id.card_ai_assistant),
+                    R.id.group_backup to listOf(
+                        R.id.card_export_data, R.id.card_import_data, R.id.card_cloud_backup
+                    ),
+                    R.id.group_app_behavior to listOf(R.id.card_scroll_top_fab, R.id.card_launch_analytics),
+                    R.id.group_about to listOf(R.id.card_about)
+                )
+                expectedGroups.forEach { (groupId, rowIds) ->
+                    val group = settingsRoot.findViewById<android.widget.LinearLayout>(groupId)
+                    assertEquals(rowIds, (0 until group.childCount).map { group.getChildAt(it).id })
                 }
                 val photoRow = settingsRoot.findViewById<android.widget.LinearLayout>(R.id.card_record_photo_limit)
                 assertEquals("Title and real description must remain together", 2,

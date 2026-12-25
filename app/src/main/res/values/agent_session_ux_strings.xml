@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_session_ux_actions">会话操作</string>
+    <string name="agent_session_ux_no_sessions">暂无会话。新建会话后会显示在这里。</string>
+    <string name="agent_session_ux_no_archived">暂无已归档会话。</string>
+    <string name="agent_session_ux_row_description_with_time">%1$s。%2$s。更新时间：%3$s。%4$s</string>
+    <string name="agent_session_ux_row_description_without_time">%1$s。%2$s。%3$s</string>
+    <string name="agent_session_ux_current">当前会话</string>
+    <string name="agent_session_ux_not_current">会话</string>
+</resources>

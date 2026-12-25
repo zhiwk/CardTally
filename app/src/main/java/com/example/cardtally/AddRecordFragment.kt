@@ -811,7 +811,7 @@ open class AddRecordFragment : Fragment() {
 
 
     private fun loadAssets() {
-        currentAssets = databaseHelper.getAllAssets().toMutableList()
+        currentAssets = databaseHelper.getLedgerAvailableAssets().toMutableList()
         // Only resolve existing edit selections against archived assets; the picker remains active-only.
         archivedEditAssets = if (isEditing()) databaseHelper.getArchivedAssets().associateBy { it.id } else emptyMap()
         activateAssetSelectionForCurrentType()
@@ -881,16 +881,17 @@ open class AddRecordFragment : Fragment() {
 
     private fun resolveDefaultAssetId(forIncome: Boolean): Long? {
         if (isEditing()) return null
+        val ledgerId = databaseHelper.getCurrentLedger()?.id ?: return null
         val assetId = if (forIncome) {
-            DefaultRecordAssetPreferences.getIncomeAssetId(requireContext())
+            DefaultRecordAssetPreferences.getIncomeAssetId(requireContext(), ledgerId)
         } else {
-            DefaultRecordAssetPreferences.getExpenseAssetId(requireContext())
+            DefaultRecordAssetPreferences.getExpenseAssetId(requireContext(), ledgerId)
         }
         if (assetId != null && assetForId(assetId) == null) {
             if (forIncome) {
-                DefaultRecordAssetPreferences.saveIncomeAssetId(requireContext(), null)
+                DefaultRecordAssetPreferences.saveIncomeAssetId(requireContext(), null, ledgerId)
             } else {
-                DefaultRecordAssetPreferences.saveExpenseAssetId(requireContext(), null)
+                DefaultRecordAssetPreferences.saveExpenseAssetId(requireContext(), null, ledgerId)
             }
             return null
         }
@@ -1054,7 +1055,8 @@ open class AddRecordFragment : Fragment() {
             excludedAssetId = if (selectDestination) selectedAsset?.id else selectedDestinationAsset?.id,
             selectedAssetId = selectedId,
             ledgerId = databaseHelper.getCurrentLedger()?.id,
-            allowNoAsset = currentType != 2
+            allowNoAsset = currentType != 2,
+            globalAssetScope = currentType == 2
         ).show(parentFragmentManager, RecordAssetPickerBottomSheetFragment.TAG)
     }
 

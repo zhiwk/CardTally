@@ -4,6 +4,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Gravity
 import android.text.TextUtils
+import android.graphics.Typeface
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
@@ -24,9 +25,6 @@ internal object SettingsRowLayout {
         R.id.card_startup_destination to R.id.text_startup_destination,
         R.id.card_default_expense_asset to R.id.text_default_expense_asset,
         R.id.card_default_income_asset to R.id.text_default_income_asset,
-        R.id.card_ai_api_key to R.id.text_ai_api_key_status,
-        R.id.card_ai_prompt to R.id.text_ai_prompt_status,
-        R.id.card_ai_context to R.id.text_ai_context_summary,
         R.id.card_record_photo_limit to R.id.text_record_photo_limit
     )
 
@@ -76,16 +74,39 @@ internal object SettingsRowLayout {
     }
 
     fun bind(root: View) {
-        val rows = listOf(R.id.card_theme, R.id.card_bottom_navigation, R.id.card_language,
-            R.id.card_income_expense_color, R.id.card_week_start, R.id.card_record_entry_mode, R.id.card_startup_destination,
-            R.id.card_default_expense_asset,
-            R.id.card_default_income_asset, R.id.card_ai_api_key, R.id.card_ai_prompt,
-            R.id.card_ai_context, R.id.card_category,
-            R.id.card_ledger_management, R.id.card_recurring_records, R.id.card_export_data,
-            R.id.card_import_data, R.id.card_record_photo_limit, R.id.card_show_asset)
+        val groups = listOf(
+            R.id.group_ledger_categories to listOf(
+                R.id.card_category, R.id.card_ledger_management, R.id.card_show_asset
+            ),
+            R.id.group_record_preferences to listOf(
+                R.id.card_record_entry_mode, R.id.card_default_expense_asset,
+                R.id.card_default_income_asset, R.id.card_recurring_records,
+                R.id.card_record_photo_limit, R.id.card_week_start
+            ),
+            R.id.group_display_startup to listOf(
+                R.id.card_theme, R.id.card_income_expense_color, R.id.card_language,
+                R.id.card_bottom_navigation, R.id.card_startup_destination
+            ),
+            R.id.group_ai_settings to listOf(R.id.card_ai_assistant),
+            R.id.group_backup to listOf(
+                R.id.card_export_data, R.id.card_import_data, R.id.card_cloud_backup
+            ),
+            R.id.group_app_behavior to listOf(R.id.card_scroll_top_fab, R.id.card_launch_analytics),
+            R.id.group_about to listOf(R.id.card_about)
+        )
+        groups.forEach { (groupId, orderedIds) ->
+            val group = root.findViewById<LinearLayout>(groupId)
+            orderedIds.forEachIndexed { index, id ->
+                val row = root.findViewById<View>(id)
+                if (row.parent !== group || group.indexOfChild(row) != index) {
+                    (row.parent as? ViewGroup)?.removeView(row)
+                    group.addView(row, index)
+                }
+            }
+        }
+        val rows = groups.flatMap { it.second }.filterNot { it == R.id.card_show_asset }
         rows.forEach { id -> styleRow(root.findViewById(id)) }
-        listOf(R.id.switch_ai_assistant, R.id.switch_ai_new_session,
-            R.id.switch_scroll_top_fab, R.id.switch_launch_analytics).forEach { id ->
+        listOf(R.id.switch_show_asset, R.id.switch_scroll_top_fab, R.id.switch_launch_analytics).forEach { id ->
             styleRow(root.findViewById<View>(id).parent as LinearLayout)
         }
     }
@@ -116,6 +137,9 @@ internal object SettingsRowLayout {
         for (index in 0 until column.childCount) {
             (column.getChildAt(index) as? TextView)?.apply {
                 textSize = if (index == 0) 16f else 14f
+                setTypeface(typeface, Typeface.NORMAL)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 setSingleLine(false)
                 maxLines = Int.MAX_VALUE
                 ellipsize = null
@@ -144,7 +168,8 @@ internal object SettingsRowLayout {
                 val trailingWidth = (index + 1 until row.childCount).sumOf { childIndex ->
                     val child = row.getChildAt(childIndex)
                     val params = child.layoutParams as? ViewGroup.MarginLayoutParams
-                    if (child.visibility == View.GONE) 0 else child.measuredWidth + (params?.marginStart ?: 0) + (params?.marginEnd ?: 0)
+                    if (child.visibility == View.GONE) 0 else child.measuredWidth +
+                        (params?.marginStart ?: 0) + (params?.marginEnd ?: 0)
                 }
                 val width = valueWidthLimit(row.width - row.paddingStart - row.paddingEnd - trailingWidth - dp(12))
                 if (row.width > 0 && value.maxWidth != width) value.maxWidth = width

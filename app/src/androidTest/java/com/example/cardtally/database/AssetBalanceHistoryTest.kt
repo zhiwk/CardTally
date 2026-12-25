@@ -100,10 +100,11 @@ class AssetBalanceHistoryTest {
             scoped.addRecord(Record(date = today, amount = 10.0, category = "餐饮", assetId = id))
             scoped.addRecord(Record(date = today, type = 2, amount = 30.0,
                 assetId = second, destinationAssetId = id))
-            // Non-owners cannot adjust a shared asset through the metadata write path.
-            assertEquals(0, scoped.updateAsset(scoped.getAllAssets().single { it.id == id }.copy(amount = 900.0)))
+            // Global asset management permits another ledger to adjust the same asset ID.
+            assertTrue(scoped.canManageAsset(id))
+            assertTrue(scoped.adjustAssetBalance(id, 600.0))
         }
-        assertEquals(1, helper.updateAsset(helper.getAllAssets().single { it.id == id }.copy(amount = 600.0)))
+        assertEquals(600.0, helper.getAllAssets().single { it.id == id }.amount, 0.0)
         val complete = helper.getAssetHistoryPage(id, "Wallet").entries
         assertEquals(6, complete.size)
         val paged = mutableListOf<AssetHistoryEntry>()

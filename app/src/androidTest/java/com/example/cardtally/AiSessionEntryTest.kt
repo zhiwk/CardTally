@@ -1,13 +1,20 @@
 package com.example.cardtally
 
 import android.app.AlertDialog
+import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.cardtally.ai.AiChatArchivePolicy
+import com.example.cardtally.ai.AiChatAutoArchiveSettings
 import com.example.cardtally.ai.AiContextSettings
+import com.example.cardtally.ai.AiRecordAuditStore
+import com.example.cardtally.model.Asset
+import com.example.cardtally.model.Record
 import com.example.cardtally.ai.OkHttpRecordToolTransport
 import com.example.cardtally.ai.RecordToolCallHandle
 import com.example.cardtally.ai.RecordToolClient
@@ -27,9 +34,12 @@ import com.example.cardtally.util.BottomNavigationPreferences
 import com.example.cardtally.util.StartupDestination
 import com.example.cardtally.util.StartupDestinationPreferences
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.materialswitch.MaterialSwitch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -40,6 +50,7 @@ import org.junit.runner.RunWith
 class AiSessionEntryTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
+    private var originalDirectorySharingPreference = true
 
     private var chatSendCount = 0
     private val noNetworkSender = object : AiChatSender {
@@ -71,6 +82,8 @@ class AiSessionEntryTest {
     @Before
     fun setUp() {
         IsolatedTestGuard.requireIsolatedBuild()
+        originalDirectorySharingPreference =
+            AiAssistantSettingsHelper.getTextDirectorySharingPreference(context)
         context.deleteDatabase("CardTally.db")
         AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
             apiKey = "test-key-no-network",
@@ -81,7 +94,11 @@ class AiSessionEntryTest {
         AiAssistantSettingsHelper.saveNewSessionOnEntry(context, true)
         AiAssistantSettingsHelper.saveActiveSessionId(context, 0L)
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, false)
         AiAssistantSettingsHelper.saveContextSettings(context, AiContextSettings())
+        AiAssistantSettingsHelper.saveAutoArchiveSettings(
+            context, AiChatAutoArchiveSettings(enabled = false, days = AiChatArchivePolicy.DEFAULT_DAYS)
+        )
         AiAssistantSettingsHelper.resetAssistantPrompt(context)
         chatSendCount = 0
         recordSendCount = 0
@@ -97,7 +114,13 @@ class AiSessionEntryTest {
         AgentFragment.recordTransportFactory = { OkHttpRecordToolTransport() }
         AiAssistantSettingsHelper.saveNewSessionOnEntry(context, true)
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(
+            context, originalDirectorySharingPreference
+        )
         AiAssistantSettingsHelper.saveContextSettings(context, AiContextSettings())
+        AiAssistantSettingsHelper.saveAutoArchiveSettings(
+            context, AiChatAutoArchiveSettings(enabled = true, days = AiChatArchivePolicy.DEFAULT_DAYS)
+        )
         AiAssistantSettingsHelper.saveAiAssistantEnabled(context, false)
         AiAssistantSettingsHelper.saveApiKey(context, "")
         AiAssistantSettingsHelper.resetAssistantPrompt(context)
@@ -150,6 +173,8 @@ class AiSessionEntryTest {
     private class ManualSender : AiChatSender {
         var callback: ((MiniMaxChatResult) -> Unit)? = null
             private set
+        var cancelCount = 0
+            private set
 
         override fun sendChat(
             config: MiniMaxConfig,
@@ -157,8 +182,49 @@ class AiSessionEntryTest {
             callback: (MiniMaxChatResult) -> Unit
         ): MiniMaxRequestHandle {
             this.callback = callback
-            return MiniMaxRequestHandle {}
+            return MiniMaxRequestHandle { cancelCount++ }
         }
+    }
+
+    private fun findClickableWithText(root: View, text: String): View? {
+        if (root is TextView && root.text.toString() == text && root.isClickable) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findClickableWithText(root.getChildAt(index), text)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun clickText(root: View, text: String) {
+        val target = requireNotNull(findClickableWithText(root, text)) { "Missing clickable text: $text" }
+        target.performClick()
+    }
+
+    private fun findEditText(root: View): EditText? {
+        if (root is EditText) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findEditText(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun clickSessionAction(scenario: ActivityScenario<MainActivity>, sessionId: Long, action: Int) {
+        scenario.onActivity { activity ->
+            val agent = activity.supportFragmentManager
+                .findFragmentById(R.id.fragment_container) as AgentFragment
+            agent.showSessionActionsForTest(sessionId)
+        }
+        instrumentation.waitForIdleSync()
+        scenario.onActivity { activity ->
+            val agent = activity.supportFragmentManager
+                .findFragmentById(R.id.fragment_container) as AgentFragment
+            val sheet = requireNotNull(agent.sessionActionSheetForTest())
+            clickText(requireNotNull(sheet.window).decorView, activity.getString(action))
+        }
+        instrumentation.waitForIdleSync()
     }
 
     private fun sessions(): List<Long> = DatabaseHelper(context).use { helper ->
@@ -645,6 +711,345 @@ class AiSessionEntryTest {
             assertEquals(0, chatSendCount)
             assertEquals(1, recordSendCount)
             assertEquals(AiContextSettings(), AiAssistantSettingsHelper.getContextSettings(context))
+        }
+    }
+
+    @Test
+    fun aiSettingsAutoArchiveDefaultsValidatePersistAndDisable() {
+        context.getSharedPreferences("ai_assistant_settings_prefs", Context.MODE_PRIVATE).edit()
+            .remove("auto_archive_enabled")
+            .remove("auto_archive_days")
+            .commit()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                activity.findViewById<BottomNavigationView>(R.id.bottom_navigation).selectedItemId = R.id.nav_settings
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                activity.supportFragmentManager.findFragmentById(R.id.fragment_container)!!
+                    .requireView().findViewById<View>(R.id.card_ai_assistant).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                assertTrue(fragment is AiAssistantSettingsFragment)
+                val root = requireNotNull(fragment?.view)
+                assertNotNull(root.findViewById<View>(R.id.switch_ai_assistant))
+                assertNotNull(root.findViewById<View>(R.id.switch_ai_new_session))
+                assertNotNull(root.findViewById<View>(R.id.card_ai_prompt))
+                assertNotNull(root.findViewById<View>(R.id.card_ai_context))
+                val switch = root.findViewById<MaterialSwitch>(R.id.switch_ai_auto_archive)
+                val days = root.findViewById<EditText>(R.id.edit_ai_auto_archive_days)
+                val save = root.findViewById<View>(R.id.button_save_ai_auto_archive)
+                val hint = root.findViewById<TextView>(R.id.text_ai_auto_archive_hint)
+                assertTrue(switch.isChecked)
+                assertEquals("30", days.text.toString())
+                assertEquals(context.getString(R.string.ai_auto_archive_hint), hint.text.toString())
+                assertTrue(hint.text.toString().contains("30"))
+
+                days.setText("45")
+                save.performClick()
+                assertEquals(AiChatAutoArchiveSettings(enabled = true, days = 45),
+                    AiAssistantSettingsHelper.getAutoArchiveSettings(context))
+
+                days.setText("0")
+                save.performClick()
+                assertNotNull(days.error)
+                assertEquals(45, AiAssistantSettingsHelper.getAutoArchiveSettings(context).days)
+
+                switch.performClick()
+                assertEquals(AiChatAutoArchiveSettings(enabled = false, days = 45),
+                    AiAssistantSettingsHelper.getAutoArchiveSettings(context))
+                assertFalse(days.isEnabled)
+                assertFalse(save.isEnabled)
+
+                switch.performClick()
+                assertEquals(AiChatAutoArchiveSettings(enabled = true, days = 45),
+                    AiAssistantSettingsHelper.getAutoArchiveSettings(context))
+                assertTrue(days.isEnabled)
+            }
+            scenario.recreate()
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val root = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)!!
+                    .requireView()
+                assertTrue(root.findViewById<MaterialSwitch>(R.id.switch_ai_auto_archive).isChecked)
+                assertEquals("45",
+                    root.findViewById<EditText>(R.id.edit_ai_auto_archive_days).text.toString())
+            }
+        }
+    }
+
+    @Test
+    fun archivedSessionsAreExcludedFromNormalHistoryAndEntryEmptyReuse() {
+        val active = seedUsedSession()
+        val archivedEmpty = DatabaseHelper(context).use { helper ->
+            val id = helper.addAiChatSession("已归档空会话", createdAt = 5_000L)
+            assertTrue(helper.archiveAiChatSession(id, 6_000L))
+            id
+        }
+        AiAssistantSettingsHelper.saveActiveSessionId(context, archivedEmpty)
+        assertTrue(AiAssistantSettingsHelper.getNewSessionOnEntry(context))
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            clickAiEntry(scenario)
+            val created = AiAssistantSettingsHelper.getActiveSessionId(context)
+            assertNotEquals("archived empty session must not be reused on entry", archivedEmpty, created)
+            DatabaseHelper(context).use { helper ->
+                assertEquals(listOf(active, created), helper.getAiChatSessions().map { it.id })
+                assertEquals(listOf(archivedEmpty),
+                    helper.getAiChatSessions(archived = true).map { it.id })
+            }
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val view = agent.requireView()
+                view.findViewById<View>(R.id.button_agent_history).performClick()
+                val activeRecycler = view.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                assertTrue(activeRecycler.adapter!!.itemCount > 0)
+                val activeRow = requireNotNull(activeRecycler.getChildAt(0))
+                assertEquals(
+                    activity.getString(R.string.agent_session_ux_actions),
+                    activeRow.findViewById<TextView>(R.id.button_agent_session_actions).contentDescription
+                )
+                view.findViewById<View>(R.id.button_agent_archived_sessions).performClick()
+                assertTrue(agent.showingArchivedSessionsForTest())
+                assertEquals(context.getString(R.string.agent_archived_sessions_title),
+                    view.findViewById<TextView>(R.id.text_agent_sessions_title).text.toString())
+                assertEquals(1, view.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions).adapter!!.itemCount)
+            }
+        }
+    }
+
+    @Test
+    fun manualSessionActionsRenameArchiveUndoUnarchiveAndConfirmedDelete() {
+        val active = seedUsedSession()
+        val archivedId = DatabaseHelper(context).use { helper ->
+            val id = helper.addAiChatSession("已归档会话", createdAt = 1_000L)
+            helper.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.USER, content = "归档内容", createdAt = 1_200L
+            ))
+            assertTrue(helper.archiveAiChatSession(id, 2_000L))
+            id
+        }
+        val deleteTarget = DatabaseHelper(context).use { helper ->
+            val id = helper.addAiChatSession("待删除会话", createdAt = 1_000L)
+            helper.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.USER, content = "待删内容", createdAt = 1_300L
+            ))
+            id
+        }
+        DatabaseHelper(context).use { helper ->
+            val ledgerId = requireNotNull(helper.getCurrentLedger()).id
+            helper.addAsset(Asset(name = "保留钱包", amount = 50.0))
+            helper.addRecord(Record(date = "2026-12-01", amount = 5.0, category = "餐饮", type = 0))
+            AiRecordAuditStore(helper.writableDatabase).propose(
+                "ui-delete-audit", deleteTarget, ledgerId, "provider", "model",
+                "create_record", null, "fp"
+            )
+        }
+        val originalUpdatedAt = DatabaseHelper(context).use {
+            requireNotNull(it.getAiChatSessionById(active)).updatedAt
+        }
+        AiAssistantSettingsHelper.saveNewSessionOnEntry(context, false)
+        AiAssistantSettingsHelper.saveActiveSessionId(context, active)
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            clickAiEntry(scenario)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertEquals(active, agent.currentSessionIdForTest())
+            }
+
+            // Long-press style sheet keeps rename and renames without touching message time.
+            clickSessionAction(scenario, active, R.string.agent_session_action_rename)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val dialog = requireNotNull(agent.sessionNameDialogForTest())
+                val input = requireNotNull(findEditText(requireNotNull(dialog.window).decorView))
+                input.setText("改名后的会话")
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            DatabaseHelper(context).use { helper ->
+                val renamed = requireNotNull(helper.getAiChatSessionById(active))
+                assertEquals("改名后的会话", renamed.title)
+                assertEquals(originalUpdatedAt, renamed.updatedAt)
+            }
+
+            // Archiving the current session switches safely; the short undo restores with grace.
+            clickSessionAction(scenario, active, R.string.agent_session_action_archive)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertNotEquals(active, agent.currentSessionIdForTest())
+                assertNotNull(agent.sessionUndoSnackbarForTest())
+            }
+            DatabaseHelper(context).use { helper ->
+                val archived = requireNotNull(helper.getAiChatSessionById(active))
+                assertTrue(archived.isArchived)
+                assertEquals(originalUpdatedAt, archived.updatedAt)
+                assertEquals(listOf("之前的问题", "之前的回答"),
+                    helper.getAiChatMessages(active).map { it.content })
+            }
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val snackbar = requireNotNull(agent.sessionUndoSnackbarForTest())
+                clickText(snackbar.view, activity.getString(R.string.agent_session_archive_undo))
+            }
+            instrumentation.waitForIdleSync()
+            DatabaseHelper(context).use { helper ->
+                val restored = requireNotNull(helper.getAiChatSessionById(active))
+                assertFalse(restored.isArchived)
+                assertTrue(restored.restoredAt > 0L)
+                assertEquals(originalUpdatedAt, restored.updatedAt)
+            }
+
+            // Archived entry lists archived sessions; actions there include rename/unarchive/delete.
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val view = agent.requireView()
+                val drawer = view.findViewById<View>(R.id.layout_agent_session_drawer)
+                if (drawer.visibility != View.VISIBLE) {
+                    view.findViewById<View>(R.id.button_agent_history).performClick()
+                }
+                view.findViewById<View>(R.id.button_agent_archived_sessions).performClick()
+                assertTrue(agent.showingArchivedSessionsForTest())
+                val recycler = view.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                assertEquals(1, recycler.adapter!!.itemCount)
+            }
+            clickSessionAction(scenario, archivedId, R.string.agent_session_action_rename)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val dialog = requireNotNull(agent.sessionNameDialogForTest())
+                val input = requireNotNull(findEditText(requireNotNull(dialog.window).decorView))
+                input.setText("归档改名")
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            DatabaseHelper(context).use { helper ->
+                val renamed = requireNotNull(helper.getAiChatSessionById(archivedId))
+                assertEquals("归档改名", renamed.title)
+                assertTrue(renamed.isArchived)
+                assertEquals(listOf("归档内容"), helper.getAiChatMessages(archivedId).map { it.content })
+            }
+            clickSessionAction(scenario, archivedId, R.string.agent_session_action_unarchive)
+            DatabaseHelper(context).use { helper ->
+                val restored = requireNotNull(helper.getAiChatSessionById(archivedId))
+                assertFalse(restored.isArchived)
+                assertTrue(restored.restoredAt > 0L)
+                assertEquals("归档改名", restored.title)
+            }
+
+            // Delete requires the native confirmation and keeps records/assets/audit untouched.
+            clickSessionAction(scenario, deleteTarget, R.string.agent_session_action_delete)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val dialog = requireNotNull(agent.sessionDeleteDialogForTest())
+                val message = dialog.findViewById<TextView>(android.R.id.message)?.text?.toString().orEmpty()
+                assertEquals(context.getString(R.string.agent_session_delete_message, "待删除会话"), message)
+                DatabaseHelper(context).use { helper ->
+                    assertNotNull("session must exist before confirmation", helper.getAiChatSessionById(deleteTarget))
+                }
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            DatabaseHelper(context).use { helper ->
+                assertNotNull(helper.getAiChatSessionById(deleteTarget))
+            }
+            clickSessionAction(scenario, deleteTarget, R.string.agent_session_action_delete)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                requireNotNull(agent.sessionDeleteDialogForTest())
+                    .getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            DatabaseHelper(context).use { helper ->
+                assertNull(helper.getAiChatSessionById(deleteTarget))
+                assertTrue(helper.getAiChatMessages(deleteTarget).isEmpty())
+                assertEquals(1, helper.getAllRecords().size)
+                assertEquals(1, helper.getAllAssets().size)
+                assertEquals("proposed", AiRecordAuditStore(helper.writableDatabase).state("ui-delete-audit"))
+            }
+        }
+    }
+
+    @Test
+    fun deletingCurrentSessionClearsDraftAndCancelsInFlightWithStaleCallbackIgnored() {
+        val sender = ManualSender()
+        AgentFragment.senderFactory = { sender }
+        val original = seedUsedSession()
+        AiAssistantSettingsHelper.saveNewSessionOnEntry(context, false)
+        AiAssistantSettingsHelper.saveActiveSessionId(context, original)
+        var deletedInFlight = 0L
+        var staleCallback: ((MiniMaxChatResult) -> Unit)? = null
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            clickAiEntry(scenario)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertEquals(original, agent.currentSessionIdForTest())
+                agent.setComposerTextForTest("未发送草稿")
+            }
+            clickSessionAction(scenario, original, R.string.agent_session_action_delete)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                requireNotNull(agent.sessionDeleteDialogForTest())
+                    .getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertNotEquals(original, agent.currentSessionIdForTest())
+                assertEquals("", agent.requireView().findViewById<EditText>(R.id.edit_agent_message).text.toString())
+                DatabaseHelper(context).use { helper ->
+                    assertNull(helper.getAiChatSessionById(original))
+                }
+                agent.setComposerTextForTest("进行中的问题")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertTrue(agent.isSending)
+                deletedInFlight = agent.currentSessionIdForTest()
+                staleCallback = requireNotNull(sender.callback)
+                agent.deleteSessionForTest(deletedInFlight)
+                assertFalse(agent.isSending)
+                assertNotEquals(deletedInFlight, agent.currentSessionIdForTest())
+                assertEquals(1, sender.cancelCount)
+            }
+            instrumentation.runOnMainSync {
+                staleCallback?.invoke(MiniMaxChatResult.StreamingDone("延迟回答"))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val current = agent.currentSessionIdForTest()
+                DatabaseHelper(context).use { helper ->
+                    assertNull(helper.getAiChatSessionById(deletedInFlight))
+                    assertTrue(helper.getAiChatMessages(current).isEmpty())
+                }
+            }
         }
     }
 }

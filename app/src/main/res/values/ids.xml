@@ -36,4 +36,5 @@
     <item name="ai_preview_edit_asset_row" type="id" />
     <item name="ai_preview_edit_destination_row" type="id" />
     <item name="ai_preview_edit_fee_row" type="id" />
+    <item name="action_agent_session_actions" type="id" />
 </resources>

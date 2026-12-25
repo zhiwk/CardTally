@@ -9,6 +9,7 @@ import com.example.cardtally.util.Money
 internal class AssetReadRepository(
     private val readableDatabase: () -> SQLiteDatabase,
     private val activeAssetScope: () -> String,
+    private val availableAssetsScope: (Long) -> String,
     private val columns: Columns
 ) {
     data class Columns(
@@ -21,6 +22,7 @@ internal class AssetReadRepository(
         val categoryLabel: String,
         val categoryIcon: String,
         val archived: String,
+        val archivedAt: String,
         val pinned: String,
         val includeInTotal: String,
         val sortOrder: String
@@ -30,18 +32,18 @@ internal class AssetReadRepository(
         val selection = if (ledgerId == null) {
             "${activeAssetScope()} AND ${columns.archived} = 0"
         } else {
-            "${columns.ledgerId} = ? AND ${columns.archived} = 0"
+            "${activeAssetScope()} AND ${availableAssetsScope(ledgerId)} AND ${columns.archived} = 0"
         }
         val order = "${columns.sortOrder}, ${columns.id}"
         return query(
             "SELECT * FROM ${columns.table} WHERE $selection ORDER BY $order",
-            ledgerId?.let { arrayOf(it.toString()) }
+            null
         )
     }
 
     fun getArchived(): List<Asset> = query(
         "SELECT * FROM ${columns.table} WHERE ${activeAssetScope()} AND ${columns.archived} = 1 " +
-            "ORDER BY ${columns.name}",
+            "ORDER BY ${columns.archivedAt} DESC, ${columns.id} DESC",
         null
     )
 
@@ -61,7 +63,8 @@ internal class AssetReadRepository(
         isArchived = getInt(column(columns.archived)) == 1,
         isPinned = getInt(column(columns.pinned)) == 1,
         includeInTotal = getInt(column(columns.includeInTotal)) == 1,
-        sortOrder = getInt(column(columns.sortOrder))
+        sortOrder = getInt(column(columns.sortOrder)),
+        archivedAt = getLong(column(columns.archivedAt))
     )
 
     private fun Cursor.column(name: String) = getColumnIndexOrThrow(name)

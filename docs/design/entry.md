@@ -45,17 +45,13 @@ Cancel pending openings when changing content, dismissing or stopping the host; 
 
 Keep the two-card form and fixed bottom action.
 The identity card has a persistent 14sp Ledger name label linked to an underlined 16sp text field with an example hint, plus a separate 48dp-minimum icon picker with an explicit Change icon caption.
-The asset card uses user-facing Share existing assets / Use independent assets wording, with the default shared option first, whole-row targets and trailing radio indicators.
-Its shared-group child is indented without a vertical accent or repeated dividers and is hidden in independent mode.
-Supporting text is 14sp; clarify that shared assets have shared balances but ledger records remain separate.
-Summarize up to two member names, using a ledger count for larger groups; the picker and accessibility description retain complete membership.
-
-The existing-group choice survives switching to independent assets and back, including recreation.
-Creation requires a nonblank trimmed name and a valid group when sharing; disabled save actions are visibly dimmed.
+Asset groups are not a user-facing concept; a new ledger starts with the dynamic “all accounts” default, while existing account-side explicit scope remains authoritative.
+Ledger-level available account scope is edited in ledger management and applies to ordinary income/expense only.
+Creation requires a nonblank trimmed name; disabled save actions are visibly dimmed.
 Prevent duplicate submission, leave the draft editable after failure, and explicitly confirm discarding changed drafts on toolbar or system back.
 New-ledger forms disclose the existing automatic switch after creation; editing hides both asset relationship controls and this note.
 Pickers and discard dialogs are dismissed with the view lifecycle.
-Do not change asset ownership, copy balances or add a second save-confirmation step.
+Do not copy balances or add a second save-confirmation step.
 
 ### Ledger / asset management actions
 
@@ -64,15 +60,13 @@ Do not add a separate deletion-protection explanation below it.
 Unavailable merge actions are also visibly dimmed, including their arrow; their eligibility explanation remains.
 These local action-sheet treatments do not change shared category-sheet styling or deletion rules.
 
-The asset-pool management page uses a text Batch manage / Cancel entry, checkboxes for multi-selection, a selected-count header and a fixed neutral bottom action bar.
+The ledger management page uses a text Batch manage / Cancel entry, checkboxes for multi-selection, a selected-count header and a fixed neutral bottom action bar.
 Ordinary row taps open a ledger-named action sheet, never switch the current ledger; a trailing arrow signals this interaction.
-Offer Merge into another ledger and Delete ledger, with disabled actions and visible reasons for the main ledger or an empty eligible-target list.
-Direct merge selects a same-pool target and then confirms the explicit source → retained ledger direction.
+Offer Set available accounts, Merge into another ledger and Delete ledger, with disabled actions and visible reasons for the main ledger or an empty eligible-target list.
+Direct merge selects a retained target and confirms the explicit source → retained ledger direction; different former asset groups are not a gate.
 Keep ledger switching confined to the separate ledger selector.
-Keep the existing same-pool batch selection scope; dim unavailable pools after the first selection.
-Ledger names use 16sp, descriptions and pool summaries 14sp, and the current ledger has a quiet status badge.
-Pool summaries may occupy a separate line to preserve complete amounts.
-Delete is disabled for the main ledger; batch merge requires at least two same-pool ledgers, with no two-ledger maximum.
+Ledger names use 16sp, descriptions 14sp, and the current ledger has a quiet status badge.
+Delete is disabled for the main ledger; batch merge requires at least two ledgers, with no two-ledger maximum.
 Select one retained target from the selection and merge all remaining sources in a single atomic transaction; when the main ledger is selected, it is the only retained-target option.
 Confirmation lists every source and the combined record count.
 Explain these restrictions in the selection header.
@@ -80,7 +74,23 @@ Deleting a non-current ledger must not switch the current ledger.
 
 Keep-target selection, merge confirmation and deletion confirmation use the existing opaque 24dp-top-corner bottom-sheet surface with scrollable content, fixed actions and a 75% visible-window cap.
 Merge confirmation explicitly shows source → retained ledger, record count, unchanged assets/balances and no one-tap undo.
-Delete lists ledger names and record counts, explains whole-pool asset removal versus shared-pool retention, and states the existing non-reversal of balances.
-No database behavior is changed by these surfaces.
+Delete lists ledger names and record counts, states that global assets/current balances and other ledgers’ records remain, and calls out the deleted ledger’s records and cross-ledger references for review.
 Confirm/cancel actions sit side by side, stacking for narrow windows or enlarged text.
+
+### Global asset overview
+
+The toolbar keeps Archive and Add as clear trailing icon actions. Put the ledger filter in the overview card; All ledgers is the default.
+Net assets, positive assets and liabilities all use the same selected ledger scope and the same distinct included asset IDs. Net = total assets − total liabilities.
+Changing the filter changes only the displayed scope, never an asset balance. Amount visibility is shared by the overview, list and archive.
+Search filters the account list by name only; keep an explicit note that the overview remains on the selected ledger scope.
+Keep Pinned, Funds, Credit, Recharge, Investment, Receivable and Payable groups. Hide empty groups, show count and included subtotal, expand by default, and persist each group’s collapsed state.
+Pinned accounts appear once, outside the normal category groups. Rows lead with account icon/name, keep type secondary and align the amount at the trailing edge; retain the excluded-from-total badge.
+The asset menu provides edit, balance adjustment, pin, applicable ledgers and archive. Active accounts do not expose permanent delete. Picker mode has no account-management actions.
+
+### Archived assets and asset history
+
+Archived accounts are a compact flat list with name search, no category subtotals or global summary, and a visible “excluded from current totals” note. Order by actual archive time descending; legacy unknown timestamps use a stable ID fallback and are never fabricated.
+Rows show icon, name, type and privacy-controlled balance. Tap opens a read-only detail; row-end More offers restore and protected permanent delete with confirmation.
+Asset detail shows current balance, type, applicable-ledger entry and whether the account participates in totals. History defaults to All ledgers and can filter by any historical ledger reference, including one no longer in the current availability scope.
+Ledger filtering changes only paged bill rows, not account-only balance events or the account balance. Each bill row retains its original ledger provenance.
 Dismissing a sheet never writes data.

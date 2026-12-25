@@ -48,6 +48,7 @@ class AssetAdapter(
         fun onEdit(asset: Asset)
         fun onDelete(asset: Asset)
         fun onArchive(asset: Asset)
+        fun onMore(asset: Asset) = Unit
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AssetViewHolder {
@@ -128,6 +129,12 @@ class AssetAdapter(
         )
 
         holder.cardContent.setOnClickListener { listener.onClick(asset) }
+        holder.cardContent.setOnLongClickListener {
+            if (pickerMode) false else {
+                listener.onMore(asset)
+                true
+            }
+        }
         if (archivedMode) holder.cardContent.isFocusable = true
         holder.swipeHelper = if (showArchivedActions) {
             SwipeToEditDeleteHelper(

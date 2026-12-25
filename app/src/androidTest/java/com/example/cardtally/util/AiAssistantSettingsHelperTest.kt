@@ -4,12 +4,20 @@ import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.ai.AiAssistantPrompt
+import com.example.cardtally.ai.AiChatArchivePolicy
+import com.example.cardtally.ai.AiChatAutoArchiveSettings
 import com.example.cardtally.ai.AiContextPolicy
 import com.example.cardtally.ai.AiContextSettings
+import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.network.AiThinkingEffort
 import com.example.cardtally.network.MiniMaxConfig
+import com.example.cardtally.testing.IsolatedTestGuard
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +29,7 @@ class AiAssistantSettingsHelperTest {
 
     @Before
     fun setUp() {
+        IsolatedTestGuard.requireIsolatedBuild()
         context = InstrumentationRegistry.getInstrumentation().targetContext
         context.getSharedPreferences("ai_assistant_settings_prefs", Context.MODE_PRIVATE)
             .edit()
@@ -35,12 +44,75 @@ class AiAssistantSettingsHelperTest {
         assertEquals("", AiAssistantSettingsHelper.getRequestUrl(context))
         assertFalse(AiAssistantSettingsHelper.isMiniMaxConfigComplete(context))
         assertEquals(true, AiAssistantSettingsHelper.getNewSessionOnEntry(context))
+        assertEquals(
+            AiChatAutoArchiveSettings(enabled = true, days = AiChatArchivePolicy.DEFAULT_DAYS),
+            AiAssistantSettingsHelper.getAutoArchiveSettings(context)
+        )
         assertEquals(AiAssistantPrompt.DEFAULT_PROMPT, AiAssistantSettingsHelper.getEffectiveAssistantPrompt(context))
         assertFalse(AiAssistantSettingsHelper.hasCustomAssistantPrompt(context))
         val defaults = AiAssistantSettingsHelper.getContextSettings(context)
         assertEquals(AiContextPolicy.DEFAULT_WINDOW_TOKENS, defaults.windowTokens)
         assertEquals(AiContextPolicy.DEFAULT_TRIGGER_PERCENT, defaults.triggerPercent)
         assertEquals(16_384L, AiContextPolicy.targetTokens(defaults))
+    }
+
+    @Test
+    fun directoryPreferenceDefaultsOnButServiceLedgerConsentIsSeparateAndNotRestorable() {
+        val originalLedgerId = LedgerSession.getCurrentId(context)
+        assertTrue(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
+        val config = MiniMaxConfig(
+            apiKey = "test-only",
+            model = "test-model",
+            requestUrl = "https://example.invalid/v1/chat/completions"
+        )
+        assertEquals("https://example.invalid", AiAssistantSettingsHelper.serviceDestinationLabel(config))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        assertNull(AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L))
+        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, true)
+        assertEquals(true, AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L))
+
+        val changedService = config.copy(model = "other-test-model")
+        assertNull(
+            "a service change requires a new affirmative disclosure",
+            AiAssistantSettingsHelper.textDirectoryConsentDecision(context, changedService, 7L)
+        )
+        assertEquals(
+            "boolean",
+            expectedPreferenceType("ai_assistant_settings_prefs", "text_directory_sharing")
+        )
+        assertNull(expectedPreferenceType("ai_assistant_settings_prefs", "text_directory_consent_state"))
+
+        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, false)
+        assertFalse(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
+        assertEquals(false, AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L))
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
+        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, true)
+        LedgerSession.setCurrentId(context, 8L)
+        assertNull(
+            "changing the current ledger invalidates the disclosure",
+            AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L)
+        )
+        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, true)
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
+        assertFalse(
+            "revoking bill tools also invalidates directory consent",
+            AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L) == true
+        )
+        LedgerSession.setCurrentId(context, originalLedgerId ?: 1L)
+    }
+
+    @Test
+    fun directoryConsentIsInvalidatedWhenLedgerAccountScopeChanges() {
+        val config = MiniMaxConfig(
+            apiKey = "test-only",
+            model = "test-model",
+            requestUrl = "https://example.invalid/v1/chat/completions"
+        )
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 9L, true, "accounts-a")
+
+        assertEquals(true, AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 9L, "accounts-a"))
+        assertNull(AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 9L, "accounts-b"))
     }
 
     @Test
@@ -78,6 +150,64 @@ class AiAssistantSettingsHelperTest {
         assertEquals(true, AiAssistantSettingsHelper.saveContextSettings(context, lowThreshold))
         assertEquals(lowThreshold, AiAssistantSettingsHelper.getContextSettings(context))
         assertFalse(prefs.contains("compression_target_tokens"))
+    }
+
+    @Test
+    fun autoArchiveSettings_validateDaysPersistAndKeepDaysWhenDisabled() {
+        val custom = AiChatAutoArchiveSettings(enabled = true, days = 45)
+        assertEquals(true, AiAssistantSettingsHelper.saveAutoArchiveSettings(context, custom))
+        assertEquals(custom, AiAssistantSettingsHelper.getAutoArchiveSettings(context))
+
+        assertEquals(false, AiAssistantSettingsHelper.saveAutoArchiveSettings(
+            context, custom.copy(days = 0)
+        ))
+        assertEquals(false, AiAssistantSettingsHelper.saveAutoArchiveSettings(
+            context, custom.copy(days = AiChatArchivePolicy.MAX_DAYS + 1)
+        ))
+        assertEquals(custom, AiAssistantSettingsHelper.getAutoArchiveSettings(context))
+
+        val disabled = custom.copy(enabled = false)
+        assertEquals(true, AiAssistantSettingsHelper.saveAutoArchiveSettings(context, disabled))
+        assertEquals(disabled, AiAssistantSettingsHelper.getAutoArchiveSettings(context))
+
+        val prefs = context.getSharedPreferences("ai_assistant_settings_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putInt("auto_archive_days", 0).commit()
+        assertEquals(AiChatArchivePolicy.DEFAULT_DAYS,
+            AiAssistantSettingsHelper.getAutoArchiveSettings(context).days)
+    }
+
+    @Test
+    fun autoArchiveRunnerRespectsDisabledAndEnabledSettings() {
+        val now = 1_000L * AiChatArchivePolicy.DAY_MILLIS
+        context.deleteDatabase("CardTally.db")
+        AiChatArchiveGuard.resetForTest()
+        try {
+            val sessionId = DatabaseHelper(context).use { helper ->
+                val id = helper.addAiChatSession("待归档", createdAt = 1_000L)
+                helper.addAiChatMessage(AiChatMessage(
+                    sessionId = id, role = AiChatRole.USER, content = "旧消息",
+                    createdAt = now - 31L * AiChatArchivePolicy.DAY_MILLIS
+                ))
+                id
+            }
+            AiAssistantSettingsHelper.saveAutoArchiveSettings(
+                context, AiChatAutoArchiveSettings(enabled = false, days = 30)
+            )
+            assertEquals(0, AiChatArchiveRunner.runIfEnabled(context, now))
+            DatabaseHelper(context).use { helper ->
+                assertFalse(helper.getAiChatSessionById(sessionId)!!.isArchived)
+            }
+            AiAssistantSettingsHelper.saveAutoArchiveSettings(
+                context, AiChatAutoArchiveSettings(enabled = true, days = 30)
+            )
+            assertEquals(1, AiChatArchiveRunner.runIfEnabled(context, now))
+            DatabaseHelper(context).use { helper ->
+                assertTrue(helper.getAiChatSessionById(sessionId)!!.isArchived)
+            }
+        } finally {
+            AiChatArchiveGuard.resetForTest()
+            context.deleteDatabase("CardTally.db")
+        }
     }
 
     @Test

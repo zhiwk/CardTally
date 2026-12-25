@@ -12,5 +12,7 @@ data class Asset(
     var isArchived: Boolean = false,
     var isPinned: Boolean = false,
     var includeInTotal: Boolean = true,
-    var sortOrder: Int = 0
+    var sortOrder: Int = 0,
+    /** Epoch milliseconds of the latest archive action; 0 denotes legacy/unknown chronology. */
+    var archivedAt: Long = 0L
 )

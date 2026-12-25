@@ -27,7 +27,7 @@ class RecurringRecordsFragment : Fragment() {
             database.setRecurringEnabled(item.id, enabled)
             RecurringRecordScheduler.schedule(requireContext())
             loadItems()
-        }, ledgerNameFor = { ledgerNames[it].orEmpty() })
+        }, ledgerNameFor = { ledgerNames[it].orEmpty() }, accountUnavailableFor = ::hasUnavailableAccount)
         view.findViewById<RecyclerView>(R.id.recycler_recurring_records).apply {
             layoutManager = LinearLayoutManager(requireContext())
             adapter = this@RecurringRecordsFragment.adapter
@@ -65,5 +65,14 @@ class RecurringRecordsFragment : Fragment() {
             .replace(R.id.fragment_container, RecurringRecordEditFragment.newInstance(id))
             .addToBackStack(null)
             .commit()
+    }
+
+    private fun hasUnavailableAccount(item: com.example.cardtally.model.RecurringRecord): Boolean {
+        if (item.type == 2) {
+            val activeIds = database.getAllAssets().mapTo(hashSetOf()) { it.id }
+            return item.assetId !in activeIds || item.destinationAssetId !in activeIds
+        }
+        val availableIds = database.getLedgerAvailableAssets(item.ledgerId).mapTo(hashSetOf()) { it.id }
+        return item.assetId != null && item.assetId !in availableIds
     }
 }

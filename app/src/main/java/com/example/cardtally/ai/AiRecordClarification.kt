@@ -111,7 +111,11 @@ internal object RecordClarificationProtocol {
     }
 
     /** Strict one-record vision contract: no surrounding prose, local IDs, fees or extra keys. */
-    fun parseVisionSuggestion(content: String): Draft? {
+    fun parseVisionSuggestion(
+        content: String,
+        resolveCategoryChoice: ((String, Int) -> Long?)? = null,
+        resolveAccountChoice: ((String, Int, String?) -> Long?)? = null
+    ): Draft? {
         val extraction = extractExplicit(content)
         if (!extraction.hadMarker || extraction.unclosed || extraction.bodies.size != 1 ||
             extraction.keptLines.any { it.isNotBlank() }
@@ -123,18 +127,26 @@ internal object RecordClarificationProtocol {
         }
         val allowedKeys = setOf(
             "version", "action", "type", "date", "category_hint", "description", "amount",
-            "amount_hint", "amount_approximate", "payment_hint"
+            "amount_hint", "amount_approximate", "payment_hint",
+            "category_choice", "account_choice", "account_evidence"
         )
         if (obj.keys().asSequence().any { it !in allowedKeys }) return null
         val type = jsonInt(obj, "type")?.takeIf { it == 0 || it == 1 } ?: return null
         for (key in setOf(
-            "date", "category_hint", "description", "amount", "amount_hint", "payment_hint"
+            "date", "category_hint", "description", "amount", "amount_hint", "payment_hint",
+            "category_choice", "account_choice", "account_evidence"
         )) {
             if (obj.has(key) && !obj.isNull(key) && obj.opt(key) !is String) return null
         }
         val description = obj.opt("description") as? String
         val categoryHint = obj.opt("category_hint") as? String
         val paymentHint = obj.opt("payment_hint") as? String
+        val categoryChoice = (obj.opt("category_choice") as? String)
+            ?.takeIf { it.isNotBlank() && it.length <= 64 }
+        val accountChoice = (obj.opt("account_choice") as? String)
+            ?.takeIf { it.isNotBlank() && it.length <= 64 }
+        val accountEvidence = (obj.opt("account_evidence") as? String)
+            ?.takeIf { it.isNotBlank() && it.length <= 160 }
         if (description != null && description.length > 160) return null
         if (categoryHint != null && categoryHint.length > 64) return null
         if (paymentHint != null && paymentHint.length > 24) return null
@@ -143,7 +155,10 @@ internal object RecordClarificationProtocol {
         if (draft.type != type) return null
         val rawDate = (obj.opt("date") as? String)?.trim().orEmpty()
         if (rawDate.isNotEmpty() && draft.date == null) return null
-        return draft
+        return draft.copy(
+            categoryId = categoryChoice?.let { resolveCategoryChoice?.invoke(it, type) },
+            assetId = accountChoice?.let { resolveAccountChoice?.invoke(it, type, accountEvidence) }
+        )
     }
 
     /** Removes only the unique explicit clarification fence without parsing JSON. */
@@ -199,8 +214,88 @@ internal object RecordClarificationProtocol {
         return createVerbs.containsMatchIn(text) || moneyPattern.containsMatchIn(text)
     }
 
+    private val amountOnlySupplement = Regex(
+        """^\s*(?:(?:大概|大约|差不多|约莫|估计|约|about|around|roughly)\s*)*(?:[¥￥]\s*)?\d{1,12}(?:\.\d{1,2})?\s*(?:块(?:钱)?|元|圆|毛|角|人民币|yuan|rmb|cny)?\s*(?:左右|吧|啊|哦|呀|就行|就可以)?[。.!！]*\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val typeOnlySupplement = Regex(
+        """^\s*(?:类型|是|为)?\s*(?:支出|收入|转账|转帐|花销|消费)\s*(?:类型)?[。.!！]?\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val nonSupplementCreateVerbs = Regex(
+        """买|购买|吃|喝|打车|坐车|停车|加油|缴费|交费|付了|付款|支付了|花了|消费|收入|收到|工资|奖金|报销|退款|还了|还款|借出|借入|预订|订了|点了|租了|用了|记一笔|记一下|帮我记|记录一下|新增|添加|午餐|早餐|晚餐|午饭|早饭|晚饭|咖啡|\bbought\b|\bbuy\b|\bpaid\b|\bpay\b|\bspent\b|\bspend\b|\breceived\b|\bearned\b|\bincome\b|\bexpense\b|\bsalary\b|\bbonus\b|\blunch\b|\bdinner\b|\bbreakfast\b|\bcoffee\b|\btaxi\b|\brecharge\b|\brefund\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun hasApproximateWording(content: String): Boolean =
         approximateWording.containsMatchIn(content)
+
+    fun hasAmountWording(content: String): Boolean {
+        val text = content.trim()
+        return moneyPattern.containsMatchIn(text) || approximateWording.containsMatchIn(text) ||
+            pureAmount.matches(text) || amountOnlySupplement.matches(text)
+    }
+
+    private fun hasTransferDirectionCue(text: String): Boolean {
+        if (listOf("转出", "转入", "转到", "转向", "转至", "转账", "转帐").any {
+                text.contains(it)
+            }
+        ) return true
+        val from = listOf("从", "由", "把", "将")
+            .map { text.indexOf(it) }
+            .filter { it >= 0 }
+            .minOrNull() ?: return false
+        val after = text.substring(from + 1)
+        return after.contains("转")
+    }
+
+    private fun looksLikeFullTransferRequest(text: String): Boolean {
+        if (listOf("从", "由", "把", "将").none { text.contains(it) }) return false
+        val connectors = listOf(
+            "转出到", "转出至", "转入到", "转入至", "转到", "转向", "转至", "转入",
+            "往", "向", "到", "至"
+        )
+        return connectors.any { connector ->
+            val index = text.lastIndexOf(connector)
+            if (index < 0) return@any false
+            val tail = text.substring(index + connector.length)
+            val ranges = moneyPattern.findAll(tail).map { it.range }.toList()
+            val builder = StringBuilder()
+            var cursor = 0
+            ranges.forEach { range ->
+                builder.append(tail, cursor, range.first)
+                cursor = range.last + 1
+            }
+            builder.append(tail, cursor)
+            var rest = builder.toString().trim()
+                .trim('，', ',', '。', '；', ';', '！', '!', '？', '?', ' ', '\t')
+            listOf("转账", "转帐", "转入", "转出", "转").forEach {
+                if (rest.endsWith(it)) rest = rest.removeSuffix(it).trim()
+            }
+            rest.isNotEmpty()
+        }
+    }
+
+    fun isSafeClarificationFollowUp(content: String): Boolean {
+        val text = content.trim()
+        if (!isClearClarificationSupplement(text)) return false
+        if (amountOnlySupplement.matches(text) || typeOnlySupplement.matches(text) ||
+            pureAmount.matches(text)
+        ) return true
+        if (nonSupplementCreateVerbs.containsMatchIn(text)) return false
+        val hasMoney = moneyPattern.containsMatchIn(text) || pureAmount.matches(text)
+        if ((hasMoney || text.contains("转账") || text.contains("转帐")) &&
+            looksLikeFullTransferRequest(text)
+        ) return false
+        if (hasMoney) {
+            return accountSupplement.containsMatchIn(text) ||
+                typeSupplement.containsMatchIn(text) ||
+                hasTransferDirectionCue(text) ||
+                categorySupplement.containsMatchIn(text) ||
+                dateSupplement.matches(text)
+        }
+        return true
+    }
 
     /** Local channel mention that must never be mapped to a guessed local account. */
     fun paymentChannelHint(content: String): String? =
@@ -223,6 +318,7 @@ internal object RecordClarificationProtocol {
         if (paymentChannelHint(text) != null) return true
         if (accountSupplement.containsMatchIn(text)) return true
         if (typeSupplement.containsMatchIn(text)) return true
+        if (hasTransferDirectionCue(text)) return true
         if (categorySupplement.containsMatchIn(text)) return true
         return dateSupplement.matches(text)
     }
@@ -446,24 +542,67 @@ internal object AiRecordClarificationFactory {
         db: DatabaseHelper,
         ledgerId: Long,
         sessionId: Long,
-        draft: RecordClarificationProtocol.Draft,
+        inputDraft: RecordClarificationProtocol.Draft,
         allowedCategoryIds: Set<Long> = emptySet(),
         allowedAssetIds: Set<Long> = emptySet(),
         paymentChannelHint: String? = null,
         forceApproximateAmount: Boolean = false,
         rawUserText: String = "",
         nowMillis: Long = System.currentTimeMillis(),
-        visionCandidate: Boolean = false
+        visionCandidate: Boolean = false,
+        priorCard: AiClarificationCard? = null,
+        priorUserText: String? = null,
+        explicitDirectoryAssetIds: Set<Long> = emptySet()
     ): AiClarificationCard {
-        val type = draft.type?.takeIf { it in 0..2 }
+        val prior = priorCard?.takeIf {
+            it.ledgerId == ledgerId && it.sessionId == sessionId &&
+                !it.isExpiredAt(nowMillis)
+        }
+        val effectiveType = (prior?.type ?: inputDraft.type)?.takeIf { it in 0..2 }
+        val currentHasAmount = RecordClarificationProtocol.hasAmountWording(rawUserText)
+        val draft = if (prior == null) {
+            inputDraft
+        } else {
+            inputDraft.copy(
+                type = effectiveType,
+                date = prior.date ?: inputDraft.date,
+                categoryId = prior.categoryId ?: inputDraft.categoryId,
+                categoryHint = prior.categoryHint ?: inputDraft.categoryHint,
+                description = prior.description ?: inputDraft.description,
+                amount = when {
+                    currentHasAmount ->
+                        inputDraft.amount ?: if (inputDraft.amountHint == null) prior.amount else null
+                    prior.amount != null -> prior.amount
+                    prior.amountHint != null -> null
+                    else -> inputDraft.amount
+                },
+                amountHint = when {
+                    currentHasAmount ->
+                        inputDraft.amountHint ?: if (inputDraft.amount == null) prior.amountHint else null
+                    prior.amount != null -> prior.amountHint
+                    prior.amountHint != null -> prior.amountHint
+                    else -> inputDraft.amountHint
+                },
+                fee = if (effectiveType == 2) prior.fee else inputDraft.fee,
+                paymentHint = prior.paymentHint ?: inputDraft.paymentHint,
+                question = prior.question ?: inputDraft.question
+            )
+        }
+        val type = effectiveType
+        val priorCategory = prior?.categoryId?.takeIf { it == draft.categoryId }
+        val carriedCategory = priorCategory != null
         var categoryId: Long? = null
         var categoryPath: String? = null
         var categoryIcon: String? = null
-        var categorySuggested = false
-        var categorySuggestionIds = emptyList<Long>()
-        var categorySuggestionPaths = emptyList<String>()
+        var categorySuggested = carriedCategory && prior?.categorySuggested == true
+        var categorySuggestionIds = if (carriedCategory) {
+            prior?.categorySuggestionIds.orEmpty()
+        } else emptyList()
+        var categorySuggestionPaths = if (carriedCategory) {
+            prior?.categorySuggestionPaths.orEmpty()
+        } else emptyList()
         if (type != null && type != 2 && draft.categoryId != null &&
-            draft.categoryId in allowedCategoryIds
+            (draft.categoryId in allowedCategoryIds || priorCategory != null)
         ) {
             val category = db.getLeafCategoriesByType(type).firstOrNull { it.id == draft.categoryId }
             if (category != null) {
@@ -503,19 +642,58 @@ internal object AiRecordClarificationFactory {
                 }
             }
         }
-        // Validate against the same active-asset scope used by the local picker/pool.
-        val assets = (db.getAllAssets() + db.getAllAssets(ledgerId)).associateBy { it.id }
+        // Only current-ledger assets enter the AI directory; a prior historical reference may
+        // remain available locally for preservation while editing that existing record.
+        val effectiveAssets = db.getLedgerAvailableAssets(ledgerId)
+        val preservedIds = setOfNotNull(prior?.assetId, prior?.destinationAssetId)
+        val preservedAssets = db.getAllAssets().filter { it.id in preservedIds }
+        val assets = (effectiveAssets + preservedAssets).associateBy { it.id }
+        val localAccounts = effectiveAssets.map {
+            AiRecordLocalTransferAccounts.Account(it.id, it.name)
+        }
         val paymentHint = paymentChannelHint ?: draft.paymentHint
-        // A payment channel hint is never mapped to a guessed local account; the user chooses locally.
-        val asset = if (paymentHint == null) {
-            draft.assetId?.takeIf { it in allowedAssetIds }?.let(assets::get)
-        } else null
-        val destination = if (type == 2 && paymentHint == null) {
-            draft.destinationAssetId
-                ?.takeIf { it in allowedAssetIds && it != asset?.id }
-                ?.let(assets::get)
-        } else null
-        val assetResolved = asset != null
+        val priorTransfer = prior?.takeIf { it.type == 2 }
+        val priorExpenseAsset = prior?.takeIf { it.type != 2 }
+        val asset: com.example.cardtally.model.Asset?
+        var destination: com.example.cardtally.model.Asset? = null
+        var assetResolved: Boolean
+        if (type == 2) {
+            val transferAssets = effectiveAssets.associateBy { it.id }
+            val draftSourceId = draft.assetId
+                ?.takeIf { it in allowedAssetIds && it in transferAssets }
+            val draftDestinationId = draft.destinationAssetId
+                ?.takeIf { it in allowedAssetIds && it in transferAssets && it != draftSourceId }
+            val existingSource = priorTransfer?.assetId?.takeIf { it in transferAssets }
+            val existingDestination = priorTransfer?.destinationAssetId
+                ?.takeIf { it in transferAssets && it != existingSource }
+            // Explicit transfer names take priority over model proposals; hand-picked old-card
+            // values remain authoritative, and follow-ups never use model guess fallback.
+            val matched = AiRecordLocalTransferAccounts.resolve(
+                currentText = rawUserText,
+                priorText = if (prior != null) priorUserText.orEmpty() else null,
+                accounts = localAccounts,
+                existingSourceId = existingSource,
+                existingDestinationId = existingDestination,
+                draftSourceId = draftSourceId,
+                draftDestinationId = draftDestinationId
+            )
+            asset = matched.sourceId?.let(transferAssets::get)
+            destination = matched.destinationId?.takeIf { it != asset?.id }?.let(transferAssets::get)
+            assetResolved = asset != null
+        } else {
+            val priorNoAsset = priorExpenseAsset?.assetId == null &&
+                priorExpenseAsset?.assetResolved == true
+            asset = when {
+                priorExpenseAsset?.assetId != null ->
+                    priorExpenseAsset?.assetId?.takeIf { it in assets }?.let(assets::get)
+                priorNoAsset -> null
+                paymentHint == null || visionCandidate ||
+                    (draft.assetId != null && draft.assetId in explicitDirectoryAssetIds) ->
+                    draft.assetId?.takeIf { it in allowedAssetIds }?.let(assets::get)
+                else -> null
+            }
+            assetResolved = asset != null || priorNoAsset
+        }
         val amount = if (forceApproximateAmount) null else draft.amount
         val amountHint = if (forceApproximateAmount) {
             draft.amountHint ?: draft.amount
@@ -544,7 +722,7 @@ internal object AiRecordClarificationFactory {
             destinationAssetName = destination?.name,
             fee = if (type == 2) draft.fee ?: "0.00" else "0.00",
             paymentHint = paymentHint,
-            question = draft.question,
+            question = if (type == 2) null else draft.question,
             isVisionCandidate = visionCandidate
         )
     }

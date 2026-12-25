@@ -60,6 +60,7 @@ class AssetFragment : Fragment() {
     private lateinit var fabAdd: FloatingActionButton
     private var fabScroll: FabScrollView? = null
     private lateinit var btnArchive: ImageButton
+    private lateinit var textLedgerFilter: TextView
     private lateinit var btnToggleAssetVisibility: ImageView
     private lateinit var databaseHelper: DatabaseHelper
     private lateinit var contentView: View
@@ -83,8 +84,11 @@ class AssetFragment : Fragment() {
         pickerMode = arguments?.getBoolean(ARG_PICKER_MODE, false) == true
         excludedAssetId = arguments?.getLong(ARG_EXCLUDED_ASSET_ID)?.takeIf { it > 0L }
         selectedAssetId = arguments?.getLong(ARG_SELECTED_ASSET_ID)?.takeIf { it > 0L }
-        pickerLedgerId = arguments?.getLong(ARG_PICKER_LEDGER_ID)?.takeIf { it > 0L }
-        amountsVisible = savedInstanceState?.getBoolean(KEY_AMOUNTS_VISIBLE, true) ?: true
+        pickerLedgerId = savedInstanceState?.getLong(KEY_ASSET_FILTER_LEDGER_ID)?.takeIf { it > 0L }
+            ?: arguments?.getLong(ARG_PICKER_LEDGER_ID)?.takeIf { it > 0L }
+        amountsVisible = savedInstanceState?.getBoolean(KEY_AMOUNTS_VISIBLE)
+            ?: requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
+                .getBoolean(KEY_AMOUNTS_VISIBLE, true)
 
         recyclerAssets = view.findViewById(R.id.recycler_assets)
         recyclerPinnedAssets = view.findViewById(R.id.recycler_pinned_assets)
@@ -113,10 +117,15 @@ class AssetFragment : Fragment() {
         textPayableTotal = view.findViewById(R.id.text_payable_total)
         fabAdd = view.findViewById(R.id.fab_add)
         btnArchive = view.findViewById(R.id.btn_archive)
+        textLedgerFilter = view.findViewById(R.id.text_asset_ledger_filter)
+        textLedgerFilter.visibility = if (pickerMode) View.GONE else View.VISIBLE
+        textLedgerFilter.setOnClickListener { showLedgerFilter() }
         btnToggleAssetVisibility = view.findViewById(R.id.btn_toggle_asset_visibility)
         updateVisibilityToggle()
         btnToggleAssetVisibility.setOnClickListener {
             amountsVisible = !amountsVisible
+            requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
+                .edit().putBoolean(KEY_AMOUNTS_VISIBLE, amountsVisible).apply()
             updateVisibilityToggle()
             loadAssets()
         }
@@ -169,12 +178,16 @@ class AssetFragment : Fragment() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(KEY_AMOUNTS_VISIBLE, amountsVisible)
+        outState.putLong(KEY_ASSET_FILTER_LEDGER_ID, pickerLedgerId ?: 0L)
         super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
         super.onResume()
         fabScroll?.resumeFab()
+        amountsVisible = requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
+            .getBoolean(KEY_AMOUNTS_VISIBLE, true)
+        updateVisibilityToggle()
         loadAssets()
     }
 
@@ -190,33 +203,33 @@ class AssetFragment : Fragment() {
     }
 
     private fun loadAssets() {
-        val assets = databaseHelper.getAllAssets(pickerLedgerId).filter { it.id != excludedAssetId }
+        val assets = databaseHelper.getAllAssets(pickerLedgerId)
+            .filter { it.id != excludedAssetId }
+        updateLedgerFilterLabel()
         val pinnedAssets = assets.filter { it.isPinned }
         val regularAssets = assets.filterNot { it.isPinned }
         val creditAssets = regularAssets.filter(::isCreditAsset)
-        val fundAssets = regularAssets.filterNot(::isCreditAsset)
-        val rechargeAssets = regularAssets.filter { it.categoryLabel in rechargeLabels }
-        val investmentAssets = regularAssets.filter { it.categoryLabel in investmentLabels }
-        val receivableAssets = regularAssets.filter { it.categoryLabel in receivableLabels }
-        val payableAssets = regularAssets.filter { it.categoryLabel in payableLabels }
-        val coreFundAssets = fundAssets.filterNot {
+        val nonCreditAssets = regularAssets.filterNot(::isCreditAsset)
+        val rechargeAssets = nonCreditAssets.filter { it.categoryLabel in rechargeLabels }
+        val investmentAssets = nonCreditAssets.filter { it.categoryLabel in investmentLabels }
+        val receivableAssets = nonCreditAssets.filter { it.categoryLabel in receivableLabels }
+        val payableAssets = nonCreditAssets.filter { it.categoryLabel in payableLabels }
+        val coreFundAssets = nonCreditAssets.filterNot {
             it.categoryLabel in rechargeLabels || it.categoryLabel in investmentLabels ||
                 it.categoryLabel in receivableLabels || it.categoryLabel in payableLabels
         }
-        val totalMinor = databaseHelper.getTotalAssetsMinor()
         val includedAssets = assets.filter { it.includeInTotal }
         val totalAssetsMinor = includedAssets.filter { it.amount >= 0 }.sumOf(::amountMinor)
         val totalLiabilitiesMinor = includedAssets.filter { it.amount < 0 }.sumOf { -amountMinor(it) }
-        val regularFundsTotalMinor = coreFundAssets.sumOf(::amountMinor)
-        val regularCreditTotalMinor = creditAssets.filter { it.includeInTotal }.sumOf(::amountMinor)
+        val totalMinor = totalAssetsMinor - totalLiabilitiesMinor
 
         textTotalAmount.text = moneyText(totalMinor)
         textTotalAssets.text = moneyText(totalAssetsMinor)
         textTotalLiabilities.text = moneyText(totalLiabilitiesMinor)
         textTotalAssets.setTextColor(IncomeExpenseColorScheme.incomePrimary(requireContext()))
         textTotalLiabilities.setTextColor(IncomeExpenseColorScheme.expensePrimary(requireContext()))
-        textFundsTotal.text = totalText(regularFundsTotalMinor)
-        textCreditTotal.text = totalText(regularCreditTotalMinor)
+        textFundsTotal.text = sectionSummary(coreFundAssets)
+        textCreditTotal.text = sectionSummary(creditAssets)
         textRechargeTotal.text = sectionTotal(rechargeAssets)
         textInvestmentTotal.text = sectionTotal(investmentAssets)
         textReceivableTotal.text = sectionTotal(receivableAssets)
@@ -282,6 +295,29 @@ class AssetFragment : Fragment() {
             creditAdapter?.updateAssets(creditAssets)
             if (recyclerCreditAssets.adapter == null) recyclerCreditAssets.adapter = creditAdapter
         }
+        bindCollapsibleSections()
+    }
+
+    private fun updateLedgerFilterLabel() {
+        if (!::textLedgerFilter.isInitialized || pickerMode) return
+        val selected = pickerLedgerId?.let { id -> databaseHelper.getLedgers().firstOrNull { it.id == id } }
+        textLedgerFilter.text = selected?.name ?: getString(R.string.asset_filter_all_ledgers)
+    }
+
+    private fun showLedgerFilter() {
+        if (pickerMode) return
+        val ledgers = databaseHelper.getLedgers()
+        val labels = listOf(getString(R.string.asset_filter_all_ledgers)) + ledgers.map { it.name }
+        val selected = pickerLedgerId?.let { id -> ledgers.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(1) } ?: 0
+        androidx.appcompat.app.AlertDialog.Builder(requireContext())
+            .setTitle(R.string.asset_filter_title)
+            .setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, index ->
+                pickerLedgerId = ledgers.getOrNull(index - 1)?.id
+                dialog.dismiss()
+                loadAssets()
+            }
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .show()
     }
 
     private fun isCreditAsset(asset: Asset): Boolean {
@@ -294,16 +330,51 @@ class AssetFragment : Fragment() {
     private val payableLabels = setOf("借入", "其他应付")
 
     private fun sectionTotal(assets: List<Asset>): String {
-        return totalText(assets.sumOf(::amountMinor))
+        return sectionSummary(assets)
+    }
+
+    private fun sectionSummary(assets: List<Asset>): String = getString(
+        R.string.asset_page_section_summary,
+        assets.size,
+        if (amountsVisible) "¥${Money.formatYuan(assets.sumOf(::amountMinor))}" else "***"
+    )
+
+    private fun bindCollapsibleSections() {
+        listOf(
+            R.id.card_pinned_assets,
+            R.id.layout_funds_section,
+            R.id.layout_credit_section,
+            R.id.layout_recharge_section,
+            R.id.layout_investment_section,
+            R.id.layout_receivable_section,
+            R.id.layout_payable_section
+        ).forEach { sectionId ->
+            val section = contentView.findViewById<View>(sectionId) as? android.view.ViewGroup
+                ?: return@forEach
+            val header = section.getChildAt(0) ?: return@forEach
+            val body = section.getChildAt(1) ?: return@forEach
+            val key = "collapsed_$sectionId"
+            val preferences = requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
+            val collapsed = preferences.getBoolean(key, false)
+            body.visibility = if (collapsed) View.GONE else View.VISIBLE
+            header.isClickable = true
+            header.isFocusable = true
+            header.setOnClickListener {
+                val nextCollapsed = body.visibility == View.VISIBLE
+                body.visibility = if (nextCollapsed) View.GONE else View.VISIBLE
+                preferences.edit().putBoolean(key, nextCollapsed).apply()
+                header.contentDescription = getString(
+                    if (nextCollapsed) R.string.asset_page_expand_section
+                    else R.string.asset_page_collapse_section
+                )
+            }
+        }
     }
 
     private fun amountMinor(asset: Asset): Long = Money.toMinor(asset.amount) ?: 0L
 
     private fun moneyText(amountMinor: Long): String =
         if (amountsVisible) "¥${Money.formatYuan(amountMinor)}" else "***"
-
-    private fun totalText(amountMinor: Long): String =
-        if (amountsVisible) "共计:¥${Money.formatYuan(amountMinor)}" else "共计:***"
 
     private fun setAdapterAmountsVisibility() {
         adapter?.setAmountsVisible(amountsVisible)
@@ -326,7 +397,9 @@ class AssetFragment : Fragment() {
     }
 
     companion object {
+        private const val ASSET_PREFERENCES = "asset_page_preferences"
         private const val KEY_AMOUNTS_VISIBLE = "asset_amounts_visible"
+        private const val KEY_ASSET_FILTER_LEDGER_ID = "asset_filter_ledger_id"
         private const val ARG_PICKER_MODE = "asset_picker_mode"
         private const val ARG_EXCLUDED_ASSET_ID = "excluded_asset_id"
         private const val ARG_SELECTED_ASSET_ID = "selected_asset_id"
@@ -427,9 +500,49 @@ class AssetFragment : Fragment() {
                 Toast.makeText(requireContext(), "已归档", Toast.LENGTH_SHORT).show()
                 loadAssets()
             }
+
+            override fun onMore(asset: Asset) {
+                showAssetActions(asset)
+            }
         }, pickerMode = pickerMode, selectedAssetId = selectedAssetId).also {
             it.setAmountsVisible(amountsVisible)
         }
+    }
+
+    private fun showAssetActions(asset: Asset) {
+        val popup = android.widget.PopupMenu(requireContext(), contentView.findViewById(R.id.asset_page_content))
+        popup.menu.add(0, 1, 0, getString(R.string.menu_asset_edit))
+        popup.menu.add(0, 2, 1, getString(if (asset.isPinned) R.string.menu_asset_unpin else R.string.menu_asset_pin))
+        popup.menu.add(0, 4, 3, getString(R.string.menu_asset_balance_adjust))
+        popup.menu.add(0, 5, 4, getString(R.string.menu_asset_archive))
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    parentFragmentManager.beginTransaction()
+                        .replace(R.id.fragment_container, AddAssetFragment.newEditInstance(asset.id))
+                        .addToBackStack(null).commit()
+                    true
+                }
+                2 -> {
+                    databaseHelper.setAssetPinned(asset.id, !asset.isPinned)
+                    loadAssets()
+                    true
+                }
+                4 -> {
+                    AssetBalanceAdjustmentDialog.show(requireContext(), databaseHelper, asset.id, asset.amount) {
+                        loadAssets()
+                    }
+                    true
+                }
+                5 -> {
+                    databaseHelper.archiveAsset(asset.id)
+                    loadAssets()
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
     }
 
     private fun configurePickerMode(view: View) {

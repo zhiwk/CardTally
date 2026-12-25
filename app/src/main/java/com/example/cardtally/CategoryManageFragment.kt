@@ -1,6 +1,8 @@
 package com.example.cardtally
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -22,22 +24,33 @@ import com.example.cardtally.util.CategorySheetUi as Ui
 import com.example.cardtally.util.ThemeColorHelper
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.tabs.TabLayout
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class CategoryManageFragment : Fragment() {
     companion object { const val CATEGORY_SAVED_RESULT = "category_saved" }
     private lateinit var databaseHelper: DatabaseHelper
     private lateinit var recyclerCategories: RecyclerView
     private lateinit var textEmpty: TextView
+    private lateinit var legacyMergeButton: View
     private var adapter: CategoryAdapter? = null
     private var currentType = 0
     private val sheets = mutableSetOf<BottomSheetDialog>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var legacyExecutor: ExecutorService? = null
+    private var legacyRequestGeneration = 0
+    private var legacyMergeBusy = false
+    private var legacyMergeExecuting = false
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val root = inflater.inflate(R.layout.fragment_category_manage, container, false)
         databaseHelper = DatabaseHelper(requireContext())
+        legacyExecutor = Executors.newSingleThreadExecutor()
         currentType = savedInstanceState?.getInt("type") ?: currentType
         recyclerCategories = root.findViewById(R.id.recycler_categories)
         textEmpty = root.findViewById(R.id.text_empty)
+        legacyMergeButton = root.findViewById(R.id.btn_legacy_merge)
+        legacyMergeButton.setOnClickListener { requestLegacyMergePreview() }
         root.findViewById<View>(R.id.btn_back).setOnClickListener { parentFragmentManager.popBackStack() }
         root.findViewById<View>(R.id.btn_add).setOnClickListener { editor(null, null) }
         parentFragmentManager.setFragmentResultListener(CATEGORY_SAVED_RESULT, viewLifecycleOwner) { _, _ -> loadCategories() }
@@ -86,6 +99,11 @@ class CategoryManageFragment : Fragment() {
     override fun onResume() { super.onResume(); if (::databaseHelper.isInitialized) loadCategories() }
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putInt("type", currentType) }
     override fun onDestroyView() {
+        legacyRequestGeneration++
+        legacyExecutor?.shutdownNow()
+        legacyExecutor = null
+        legacyMergeBusy = false
+        legacyMergeExecuting = false
         sheets.toList().forEach { it.dismiss() }; sheets.clear()
         recyclerCategories.adapter = null
         if (::databaseHelper.isInitialized) databaseHelper.close()
@@ -102,6 +120,108 @@ class CategoryManageFragment : Fragment() {
             override fun onChildOrderChanged(children: List<Category>) = databaseHelper.updateCategorySortOrders(children.map { it.id })
         }) else adapter?.updateCategories(rows)
         if (recyclerCategories.adapter !== adapter) recyclerCategories.adapter = adapter
+        refreshLegacyMergeAvailability()
+    }
+
+    /** The button is driven by exact source-path candidates, not by a database/version flag. */
+    private fun refreshLegacyMergeAvailability() {
+        if (!::legacyMergeButton.isInitialized || legacyMergeBusy) return
+        val generation = ++legacyRequestGeneration
+        legacyMergeButton.isEnabled = false
+        val appContext = requireContext().applicationContext
+        legacyExecutor?.execute {
+            val result = runCatching {
+                DatabaseHelper(appContext).use { it.previewLegacyCategoryMerge() }
+            }
+            mainHandler.post {
+                if (generation != legacyRequestGeneration || view == null || !isAdded) return@post
+                legacyMergeButton.visibility =
+                    if (result.getOrNull()?.items?.isNotEmpty() == true) View.VISIBLE else View.GONE
+                legacyMergeButton.isEnabled = true
+            }
+        }
+    }
+
+    private fun requestLegacyMergePreview() {
+        if (legacyMergeBusy) return
+        legacyMergeBusy = true
+        legacyMergeButton.isEnabled = false
+        val generation = ++legacyRequestGeneration
+        val appContext = requireContext().applicationContext
+        legacyExecutor?.execute {
+            val result = runCatching {
+                DatabaseHelper(appContext).use { it.previewLegacyCategoryMerge() }
+            }
+            mainHandler.post {
+                if (generation != legacyRequestGeneration || view == null || !isAdded) return@post
+                val preview = result.getOrNull()
+                if (preview == null) {
+                    legacyMergeBusy = false
+                    legacyMergeButton.isEnabled = true
+                    Toast.makeText(requireContext(), R.string.category_legacy_merge_failed, Toast.LENGTH_LONG).show()
+                } else if (preview.items.isEmpty()) {
+                    legacyMergeBusy = false
+                    legacyMergeButton.visibility = View.GONE
+                    Toast.makeText(requireContext(), R.string.category_legacy_merge_none, Toast.LENGTH_LONG).show()
+                } else showLegacyMergeConfirmation(preview)
+            }
+        }
+    }
+
+    private fun showLegacyMergeConfirmation(preview: com.example.cardtally.database.LegacyCategoryMergePreview) {
+        val dialog = BottomSheetDialog(requireContext())
+        val content = Ui.content(requireContext(), getString(R.string.category_legacy_merge_title)) { dialog.dismiss() }
+        content.body.addView(Ui.text(requireContext(), getString(
+            R.string.category_legacy_merge_summary,
+            preview.items.size, preview.records, preview.recurring, preview.undo, preview.skippedConflicts
+        )))
+        val details = preview.items.joinToString("\n") { item ->
+            getString(
+                R.string.category_legacy_merge_item,
+                item.source.parentName, item.source.leafName, item.target.parentName, item.target.leafName
+            )
+        }
+        val detailText = Ui.text(requireContext(), details, 14f).apply { visibility = View.GONE }
+        content.body.addView(Ui.button(requireContext(), getString(R.string.category_legacy_merge_details)) {
+            detailText.visibility = if (detailText.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        })
+        content.body.addView(detailText)
+        val confirm = Ui.button(requireContext(), getString(R.string.category_legacy_merge_confirm), primary = true) {}
+        content.footer.addView(confirm)
+        content.footer.addView(Ui.button(requireContext(), getString(R.string.dialog_cancel)) { dialog.dismiss() })
+        show(dialog, content)
+        dialog.setOnDismissListener {
+            sheets -= dialog
+            if (!legacyMergeExecuting) {
+                legacyMergeBusy = false
+                if (view != null) refreshLegacyMergeAvailability()
+            }
+        }
+        confirm.setOnClickListener {
+            if (legacyMergeExecuting) return@setOnClickListener
+            legacyMergeExecuting = true
+            confirm.isEnabled = false
+            val appContext = requireContext().applicationContext
+            legacyExecutor?.execute {
+                val result = runCatching {
+                    DatabaseHelper(appContext).use { it.mergeLegacyCategories(preview) }
+                }
+                mainHandler.post {
+                    if (view == null || !isAdded) return@post
+                    legacyMergeExecuting = false
+                    legacyMergeBusy = false
+                    dialog.dismiss()
+                    if (result.isSuccess) {
+                        loadCategories()
+                        Toast.makeText(requireContext(), R.string.category_legacy_merge_success, Toast.LENGTH_SHORT).show()
+                    } else {
+                        legacyMergeButton.isEnabled = true
+                        Toast.makeText(requireContext(), R.string.category_legacy_merge_failed, Toast.LENGTH_LONG).show()
+                        refreshLegacyMergeAvailability()
+                    }
+                }
+            }
+        }
     }
     private fun editor(category: Category?, parentId: Long?) {
         if (parentFragmentManager.findFragmentByTag(CategoryEditorSheetFragment.TAG) == null)

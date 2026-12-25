@@ -10,7 +10,7 @@ import java.util.UUID
 internal class RecordWriteRepository(
     private val writableDatabase: () -> SQLiteDatabase,
     private val currentLedgerId: () -> Long,
-    private val validateRecord: (SQLiteDatabase, Record) -> Unit,
+    private val validateRecord: (SQLiteDatabase, Record, Set<Long>) -> Unit,
     private val findRecord: (SQLiteDatabase, Long) -> Record?,
     private val recordFromCursor: (android.database.Cursor) -> Record,
     private val recordValues: (Record) -> ContentValues,
@@ -39,7 +39,7 @@ internal class RecordWriteRepository(
         val db = writableDatabase()
         db.beginTransaction()
         return try {
-            validateRecord(db, record)
+            validateRecord(db, record, emptySet())
             val maxSortOrder = db.rawQuery(
                 "SELECT COALESCE(MAX(${columns.recordSortOrder}), 0) FROM ${columns.recordsTable} " +
                     "WHERE ${columns.recordLedgerId} = ? AND ${columns.recordDate} = ?",
@@ -64,8 +64,11 @@ internal class RecordWriteRepository(
         val db = writableDatabase()
         db.beginTransaction()
         return try {
-            validateRecord(db, record)
             val oldRecord = findRecord(db, record.id) ?: return 0
+            val preserved = if (record.type == oldRecord.type && record.type != 2 &&
+                record.assetId == oldRecord.assetId
+            ) listOfNotNull(oldRecord.assetId).toSet() else emptySet()
+            validateRecord(db, record, preserved)
             applyAssetEffect(db, oldRecord, true)
             val rowsAffected = db.update(
                 columns.recordsTable,

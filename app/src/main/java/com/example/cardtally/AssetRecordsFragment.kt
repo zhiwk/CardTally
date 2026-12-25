@@ -31,12 +31,18 @@ class AssetRecordsFragment : Fragment() {
     private lateinit var textTitle: TextView
     private lateinit var textAssetInfo: TextView
     private lateinit var textAssetBalance: TextView
+    private lateinit var textAssetTotalInclusion: TextView
+    private lateinit var textAssetAvailability: TextView
+    private lateinit var toggleDetailAmountVisibility: ImageButton
+    private lateinit var textHistoryLedgerFilter: TextView
+    private lateinit var buttonScanUnboundHistory: TextView
     private lateinit var textEmpty: TextView
     private lateinit var recyclerRecords: RecyclerView
     private lateinit var databaseHelper: DatabaseHelper
     private var adapter: AssetHistoryAdapter? = null
     private val loadedRecords = mutableListOf<AssetHistoryEntry>()
     private var nextCursor: DatabaseHelper.AssetHistoryCursor? = null
+    private var nextUnboundRecordCursor: DatabaseHelper.RecordListCursor? = null
     private var loadingPage = false
     private var loadedPageCount = 0
     private var pendingScrollAnchor: AssetHistoryScrollAnchor? = null
@@ -53,7 +59,8 @@ class AssetRecordsFragment : Fragment() {
     }
 
     internal fun loadNextPageForTest(): Boolean {
-        if (nextCursor == null) return false
+        if (showUnboundHistoryOnly && nextUnboundRecordCursor == null) return false
+        if (!showUnboundHistoryOnly && nextCursor == null) return false
         loadNextPage()
         return true
     }
@@ -63,6 +70,9 @@ class AssetRecordsFragment : Fragment() {
     private var assetType: Int = 0
     private var assetCategoryLabel: String = ""
     private var assetId: Long = 0L
+    private var selectedHistoryLedgerId: Long? = null
+    private var showUnboundHistoryOnly = false
+    private var historyLedgerNames: Map<Long, String> = emptyMap()
 
     companion object {
         fun newInstance(assetName: String, assetAmount: Double, assetType: Int, assetId: Long = 0L, assetCategoryLabel: String = ""): AssetRecordsFragment {
@@ -99,6 +109,11 @@ class AssetRecordsFragment : Fragment() {
         textTitle = view.findViewById(R.id.text_title)
         textAssetInfo = view.findViewById(R.id.text_asset_info)
         textAssetBalance = view.findViewById(R.id.text_asset_balance)
+        textAssetTotalInclusion = view.findViewById(R.id.text_asset_total_inclusion)
+        textAssetAvailability = view.findViewById(R.id.text_asset_availability)
+        toggleDetailAmountVisibility = view.findViewById(R.id.btn_toggle_detail_amount_visibility)
+        textHistoryLedgerFilter = view.findViewById(R.id.text_asset_history_ledger_filter)
+        buttonScanUnboundHistory = view.findViewById(R.id.btn_asset_history_scan_next)
         textEmpty = view.findViewById(R.id.text_empty)
         recyclerRecords = view.findViewById(R.id.recycler_records)
 
@@ -122,6 +137,14 @@ class AssetRecordsFragment : Fragment() {
         view.findViewById<View>(R.id.action_record).setOnClickListener {
             openRecord()
         }
+        toggleDetailAmountVisibility.setOnClickListener {
+            val prefs = requireContext().getSharedPreferences("asset_page_preferences", 0)
+            val visible = !prefs.getBoolean("asset_amounts_visible", true)
+            prefs.edit().putBoolean("asset_amounts_visible", visible).apply()
+            renderAssetSummary()
+        }
+        textHistoryLedgerFilter.setOnClickListener { showHistoryLedgerFilter() }
+        buttonScanUnboundHistory.setOnClickListener { loadNextUnboundHistoryPage() }
         view.findViewById<View>(R.id.btn_unarchive_asset).apply {
             TooltipCompat.setTooltipText(this, contentDescription)
             setOnClickListener {
@@ -133,7 +156,7 @@ class AssetRecordsFragment : Fragment() {
         view.findViewById<View>(R.id.btn_delete_archived_asset).apply {
             TooltipCompat.setTooltipText(this, contentDescription)
             setOnClickListener {
-                archivedDeleteDialog = ArchivedAssetActions.confirmDelete(
+                archivedDeleteDialog = AssetDeletionImpactDialog.show(
                     requireContext(), databaseHelper, assetId, assetName
                 ) { parentFragmentManager.popBackStack() }
             }
@@ -183,6 +206,41 @@ class AssetRecordsFragment : Fragment() {
             .commit()
     }
 
+    private fun showHistoryLedgerFilter() {
+        if (assetId <= 0L) return
+        val ledgers = databaseHelper.getAssetHistoryLedgers(assetId)
+        val labels = listOf(getString(R.string.asset_history_filter_all)) +
+            ledgers.map { it.name } + getString(R.string.asset_history_filter_unknown)
+        val selectedIndex = when {
+            showUnboundHistoryOnly -> labels.lastIndex
+            selectedHistoryLedgerId != null ->
+                ledgers.indexOfFirst { it.id == selectedHistoryLedgerId }.takeIf { it >= 0 }?.plus(1) ?: 0
+            else -> 0
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.asset_history_filter_title)
+            .setSingleChoiceItems(labels.toTypedArray(), selectedIndex) { dialog, index ->
+                selectedHistoryLedgerId = ledgers.getOrNull(index - 1)?.id
+                showUnboundHistoryOnly = index == labels.lastIndex
+                updateHistoryLedgerFilterLabel()
+                dialog.dismiss()
+                loadRecords(restoreState = false)
+            }
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .show()
+    }
+
+    private fun updateHistoryLedgerFilterLabel() {
+        val label = when {
+            showUnboundHistoryOnly -> getString(R.string.asset_history_filter_unknown)
+            selectedHistoryLedgerId == null -> getString(R.string.asset_history_filter_all)
+            else -> historyLedgerNames[selectedHistoryLedgerId] ?: getString(R.string.asset_history_filter_unknown)
+        }
+        textHistoryLedgerFilter.text = label
+        textHistoryLedgerFilter.contentDescription =
+            "${getString(R.string.asset_history_filter_title)}: $label"
+    }
+
     private fun refreshAssetSummary(root: View): Boolean {
         val asset = databaseHelper.getAllAssets().firstOrNull { it.id == assetId }
             ?: databaseHelper.getArchivedAssets().firstOrNull { it.id == assetId }
@@ -209,7 +267,24 @@ class AssetRecordsFragment : Fragment() {
     }
 
     private fun renderAssetSummary() {
-        textAssetBalance.text = "¥${Money.formatYuan(assetAmount)}"
+        val amountsVisible = requireContext().getSharedPreferences("asset_page_preferences", 0)
+            .getBoolean("asset_amounts_visible", true)
+        textAssetBalance.text = if (amountsVisible) "¥${Money.formatYuan(assetAmount)}" else "***"
+        toggleDetailAmountVisibility.setImageResource(
+            if (amountsVisible) R.drawable.tabler_eye else R.drawable.tabler_eye_off
+        )
+        toggleDetailAmountVisibility.contentDescription = getString(
+            if (amountsVisible) R.string.asset_page_hide_amounts else R.string.asset_page_show_amounts
+        )
+        val asset = (databaseHelper.getAllAssets() + databaseHelper.getArchivedAssets())
+            .firstOrNull { it.id == assetId }
+        textAssetTotalInclusion.text = getString(
+            if (asset?.includeInTotal != false) R.string.asset_page_included_in_total
+            else R.string.asset_page_excluded_from_total
+        )
+        textAssetAvailability.text = asset?.let {
+            AssetAvailabilityDialog.assetScopeSummary(requireContext(), databaseHelper, it.id)
+        }.orEmpty()
         val fallbackTypeText = when (assetType) {
             0 -> getString(R.string.asset_type_cash)
             1 -> getString(R.string.asset_type_bank)
@@ -229,7 +304,20 @@ class AssetRecordsFragment : Fragment() {
         popup.menu.findItem(R.id.action_pin_asset).title = getString(
             if (isPinned) R.string.menu_asset_unpin else R.string.menu_asset_pin
         )
+        val adjustBalanceItemId = android.view.Menu.FIRST + 40
+        popup.menu.add(0, adjustBalanceItemId, 1, getString(R.string.menu_asset_balance_adjust))
         popup.setOnMenuItemClickListener { item ->
+            if (item.itemId == adjustBalanceItemId) {
+                AssetBalanceAdjustmentDialog.show(
+                    requireContext(), databaseHelper, assetId, assetAmount
+                ) { updatedBalance ->
+                    assetAmount = updatedBalance
+                    captureScrollAnchor()
+                    renderAssetSummary()
+                    loadRecords()
+                }
+                return@setOnMenuItemClickListener true
+            }
             when (item.itemId) {
                 R.id.action_pin_asset -> {
                     databaseHelper.setAssetPinned(assetId, !isPinned)
@@ -270,23 +358,9 @@ class AssetRecordsFragment : Fragment() {
 
     private fun showDeleteAssetDialog() {
         if (assetId == 0L) return
-        AlertDialog.Builder(requireContext())
-            .setTitle(R.string.asset_dialog_delete_title)
-            .setMessage(getString(R.string.asset_dialog_delete_message, assetName))
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .setPositiveButton(R.string.asset_dialog_delete_confirm) { _, _ ->
-                try {
-                    if (databaseHelper.deleteAsset(assetId)) {
-                        Toast.makeText(requireContext(), R.string.toast_asset_deleted, Toast.LENGTH_SHORT).show()
-                        parentFragmentManager.popBackStack()
-                    } else {
-                        Toast.makeText(requireContext(), R.string.toast_asset_delete_failed, Toast.LENGTH_SHORT).show()
-                    }
-                } catch (error: DatabaseHelper.AssetOperationException) {
-                    Toast.makeText(requireContext(), R.string.error_asset_in_use_by_records, Toast.LENGTH_LONG).show()
-                }
-            }
-            .show()
+        AssetDeletionImpactDialog.show(requireContext(), databaseHelper, assetId, assetName) {
+            parentFragmentManager.popBackStack()
+        }
     }
 
     override fun onResume() {
@@ -297,6 +371,15 @@ class AssetRecordsFragment : Fragment() {
             parentFragmentManager.popBackStack()
             return
         }
+        historyLedgerNames = if (assetId > 0L) {
+            databaseHelper.getAssetHistoryLedgers(assetId).associate { it.id to it.name }
+        } else emptyMap()
+        val selectedLedgerId = selectedHistoryLedgerId
+        if (selectedLedgerId != null && selectedLedgerId !in historyLedgerNames) {
+            selectedHistoryLedgerId = null
+            showUnboundHistoryOnly = true
+        }
+        updateHistoryLedgerFilterLabel()
         loadRecords()
     }
 
@@ -317,12 +400,22 @@ class AssetRecordsFragment : Fragment() {
         val anchor = if (restoreState) pendingScrollAnchor else null
         loadedRecords.clear()
         nextCursor = null
+        nextUnboundRecordCursor = null
+        loadedPageCount = 0
         loadingPage = false
+        if (showUnboundHistoryOnly && assetId > 0L) {
+            loadUnboundHistoryPages(if (restoreState) pagesToLoad else 1)
+            renderLoadedRecords()
+            if (restoreState) restoreScrollPosition(anchor) else recyclerRecords.scrollToPosition(0)
+            if (restoreState) pendingScrollAnchor = null
+            return
+        }
         val batch = databaseHelper.getAssetHistoryPages(
             assetId.takeIf { it != 0L },
             assetName,
             pagesToLoad,
-            limit = historyPageLimit
+            limit = historyPageLimit,
+            ledgerId = selectedHistoryLedgerId
         )
         loadedPageCount = batch.pagesLoaded
         nextCursor = batch.nextCursor
@@ -333,11 +426,15 @@ class AssetRecordsFragment : Fragment() {
             loadedRecords.addAll(deduped)
         }
         renderLoadedRecords()
-        restoreScrollPosition(anchor)
+        if (restoreState) restoreScrollPosition(anchor) else recyclerRecords.scrollToPosition(0)
         if (restoreState) pendingScrollAnchor = null
     }
 
     private fun loadNextPage() {
+        if (showUnboundHistoryOnly && assetId > 0L) {
+            loadNextUnboundHistoryPage()
+            return
+        }
         val cursor = nextCursor ?: return
         if (loadingPage) return
         loadingPage = true
@@ -346,7 +443,8 @@ class AssetRecordsFragment : Fragment() {
                 assetId.takeIf { it != 0L },
                 assetName,
                 cursor,
-                limit = historyPageLimit
+                limit = historyPageLimit,
+                ledgerId = selectedHistoryLedgerId
             )
         } finally {
             loadingPage = false
@@ -355,6 +453,47 @@ class AssetRecordsFragment : Fragment() {
         nextCursor = page.nextCursor
         addEntries(page.entries)
         renderLoadedRecords()
+    }
+
+    private fun loadUnboundHistoryPages(requestedPages: Int) {
+        var remainingPages = requestedPages.coerceAtLeast(1)
+        var cursor: DatabaseHelper.RecordListCursor? = null
+        while (remainingPages > 0) {
+            val page = databaseHelper.getAssetRecordsPage(assetId, assetName, cursor)
+            loadedPageCount++
+            appendUnboundRecords(page.records)
+            cursor = page.nextCursor
+            remainingPages--
+            if (cursor == null) break
+        }
+        nextUnboundRecordCursor = cursor
+    }
+
+    private fun loadNextUnboundHistoryPage() {
+        if (loadingPage || nextUnboundRecordCursor == null) return
+        loadingPage = true
+        try {
+            loadUnboundHistoryPageOnce()
+        } finally {
+            loadingPage = false
+        }
+        renderLoadedRecords()
+    }
+
+    private fun loadUnboundHistoryPageOnce() {
+        val cursor = nextUnboundRecordCursor ?: return
+        val page = databaseHelper.getAssetRecordsPage(assetId, assetName, cursor)
+        appendUnboundRecords(page.records)
+        nextUnboundRecordCursor = page.nextCursor
+        loadedPageCount++
+    }
+
+    private fun appendUnboundRecords(records: List<Record>) {
+        val liveLedgerIds = historyLedgerNames.keys
+        addEntries(records.filter { record ->
+            val ledgerId = record.ledgerId
+            ledgerId == null || ledgerId !in liveLedgerIds
+        }.map { AssetHistoryEntry.Bill(it) })
     }
 
     private fun addEntries(entries: List<AssetHistoryEntry>) {
@@ -375,13 +514,22 @@ class AssetRecordsFragment : Fragment() {
     }
 
     private fun renderLoadedRecords() {
+        buttonScanUnboundHistory.visibility = if (
+            showUnboundHistoryOnly && nextUnboundRecordCursor != null
+        ) View.VISIBLE else View.GONE
         if (loadedRecords.isEmpty()) {
             textEmpty.visibility = View.VISIBLE
+            textEmpty.text = if (selectedHistoryLedgerId != null || showUnboundHistoryOnly) {
+                getString(R.string.asset_history_filter_empty)
+            } else {
+                getString(R.string.asset_records_empty)
+            }
             recyclerRecords.visibility = View.GONE
             adapter = null
             recyclerRecords.adapter = null
         } else {
             textEmpty.visibility = View.GONE
+            textEmpty.text = getString(R.string.asset_records_empty)
             recyclerRecords.visibility = View.VISIBLE
 
             val categories = databaseHelper.getAllCategories()

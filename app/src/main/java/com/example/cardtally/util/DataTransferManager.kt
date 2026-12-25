@@ -3,11 +3,13 @@ package com.example.cardtally.util
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.database.AssetAvailabilityRepository
 import com.example.cardtally.database.RecurringProgress
 import com.example.cardtally.model.AssetBalanceEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 /** JSON backup/merge support. Database amounts remain exact integer fen values. */
 class DataTransferManager(private val context: Context) : AutoCloseable {
@@ -26,7 +28,8 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
     fun exportJson(): String {
         val root = JSONObject()
             .put("format", "cardtally-json")
-            .put("version", 1)
+            .put("version", GLOBAL_AVAILABILITY_DEFAULT_VERSION)
+            .put("sourceId", sourceId())
             .put("exportedAt", System.currentTimeMillis())
         root.put("tables", exportTables())
         root.put("preferences", readPreferences())
@@ -67,6 +70,16 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
     internal fun importLegacy(root: JSONObject): ImportResult {
         validateLegacyPreferences(root)
         val tables = root.getJSONObject("tables")
+        val sourceId = root.optString("sourceId").takeIf { it.isNotBlank() } ?: legacySourceId(root)
+        val legacySourceLedgerIds = rows(tables, "ledgers").map { it.optLong("id", 0L) }.filter { it > 0L }.toSet()
+        if (root.optInt("version", 1) < 2 && legacySourceLedgerIds.isNotEmpty()) {
+            rows(tables, "ledger_shared_ledgers").forEach { row ->
+                require(
+                    row.optLong("ledger_id", 0L) in legacySourceLedgerIds &&
+                        row.optLong("source_ledger_id", 0L) in legacySourceLedgerIds
+                ) { "Missing legacy asset-group ledger mapping" }
+            }
+        }
         val db = databaseHelper.writableDatabase
         val ledgerMap = mutableMapOf<Long, Long>()
         val categoryMap = mutableMapOf<Long, Long>()
@@ -79,6 +92,8 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         var recordCount = 0
         var recurringCount = 0
         var sessionCount = 0
+        val newLedgerIds = mutableSetOf<Long>()
+        val newAssetIds = mutableSetOf<Long>()
 
         db.beginTransaction()
         try {
@@ -94,7 +109,10 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                     "ledgers", null, values(row, setOf("id"), columns(db, "ledgers"))
                 )
                 ledgerMap[oldId] = id
-                if (existing == 0L) ledgerCount++
+                if (existing == 0L) {
+                    ledgerCount++
+                    newLedgerIds += id
+                }
             }
 
             rows(tables, "categories").forEach { row ->
@@ -120,20 +138,44 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
             rows(tables, "assets").forEach { row ->
                 val oldId = row.optLong("id", 0L)
                 if (oldId <= 0L) return@forEach
-                val ledgerId = ledgerMap[row.optLong("ledger_id", 0L)] ?: databaseHelper.getMasterLedgerId()
+                val sourceOwnerId = row.optLong("ledger_id", 0L).takeIf { it > 0L }
+                if (root.optInt("version", 1) >= 2) {
+                    require(sourceOwnerId != null && ledgerMap[sourceOwnerId] != null) {
+                        "Missing global asset ledger mapping"
+                    }
+                } else if (legacySourceLedgerIds.isNotEmpty()) {
+                    val ownerId = sourceOwnerId ?: legacySourceLedgerIds.minOrNull()!!
+                    require(ownerId in legacySourceLedgerIds && ledgerMap[ownerId] != null) {
+                        "Missing legacy asset ledger mapping"
+                    }
+                }
+                val mapped = db.rawQuery(
+                    "SELECT local_row_id FROM backup_import_map WHERE source_id = ? AND table_name = 'assets' AND source_row_id = ?",
+                    arrayOf(sourceId, oldId.toString())
+                ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+                if (mapped > 0L && db.rawQuery(
+                        "SELECT 1 FROM assets WHERE id = ?",
+                        arrayOf(mapped.toString())
+                    ).use { it.moveToFirst() }
+                ) {
+                    assetMap[oldId] = mapped
+                    return@forEach
+                }
+                val ledgerId = databaseHelper.getMasterLedgerId()
                 val name = row.optString("name").ifBlank { "导入资产" }
                 val type = row.optInt("type", 0).coerceIn(0, 3)
-                val existing = db.rawQuery(
-                    "SELECT id FROM assets WHERE ledger_id = ? AND name = ? AND type = ? LIMIT 1",
-                    arrayOf(ledgerId.toString(), name, type.toString())
-                ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
                 val content = values(row, setOf("id", "ledger_id"), columns(db, "assets"))
                 content.put("ledger_id", ledgerId)
                 content.put("name", name)
                 content.put("type", type)
-                val id = existing.takeIf { it > 0 } ?: db.insertOrThrow("assets", null, content)
+                val id = db.insertOrThrow("assets", null, content)
                 assetMap[oldId] = id
-                if (existing == 0L) assetCount++
+                assetCount++
+                newAssetIds += id
+                db.execSQL(
+                    "INSERT OR REPLACE INTO backup_import_map(source_id, table_name, source_row_id, local_row_id) VALUES (?, 'assets', ?, ?)",
+                    arrayOf(sourceId, oldId.toString(), id)
+                )
             }
 
             // Legacy JSON keeps its existing content-based merge convention. Never apply these deltas twice.
@@ -217,6 +259,12 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 val asset = assetMap[row.optLong("asset_id", 0L)] ?: return@forEach
                 db.execSQL("INSERT OR IGNORE INTO ledger_shared_assets(shared_ledger_id, shared_asset_id) VALUES (?, ?)", arrayOf(ledger, asset))
             }
+            // Old JSON versions stored asset-group isolation. Only new-format backups restore
+            // deliberate availability policies; older backups default to all ledgers.
+            if (root.optInt("version", 1) >= GLOBAL_AVAILABILITY_DEFAULT_VERSION) {
+                importAssetAvailability(tables, db, ledgerMap, assetMap, newLedgerIds, newAssetIds)
+            }
+            disableUnavailableRecurringTasks(db)
 
             rows(tables, "ai_chat_sessions").forEach { row ->
                 val oldId = row.optLong("id", 0L)
@@ -245,11 +293,93 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         } finally {
             db.endTransaction()
         }
-        writePreferences(root.optJSONObject("preferences"))
+        writePreferences(root.optJSONObject("preferences"), ledgerMap, assetMap)
+        AiAssistantSettingsHelper.clearTextDirectoryConsent(context)
         return ImportResult(ledgerCount, categoryCount, assetCount, recordCount, recurringCount, sessionCount, skipped)
     }
 
     override fun close() = databaseHelper.close()
+
+    private fun importAssetAvailability(
+        tables: JSONObject,
+        db: android.database.sqlite.SQLiteDatabase,
+        ledgerMap: Map<Long, Long>,
+        assetMap: Map<Long, Long>,
+        newLedgerIds: Set<Long>,
+        newAssetIds: Set<Long>
+    ) {
+        val insertedLedgerPolicies = mutableSetOf<Long>()
+        rows(tables, "ledger_asset_policy").forEach { row ->
+            val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: return@forEach
+            if (ledger !in newLedgerIds) return@forEach
+            val inserted = db.insertWithOnConflict(
+                "ledger_asset_policy", null,
+                android.content.ContentValues().apply {
+                    put("ledger_id", ledger)
+                    put("mode", row.optInt("mode", 1))
+                },
+                android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE
+            ) != -1L
+            if (inserted) insertedLedgerPolicies += ledger
+        }
+        rows(tables, "ledger_asset_allow").forEach { row ->
+            val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: return@forEach
+            val asset = assetMap[row.optLong("asset_id", 0L)] ?: return@forEach
+            if (ledger in insertedLedgerPolicies) db.execSQL(
+                "INSERT OR IGNORE INTO ledger_asset_allow(ledger_id, asset_id) VALUES (?, ?)",
+                arrayOf(ledger, asset)
+            )
+        }
+        val insertedAssetPolicies = mutableSetOf<Long>()
+        rows(tables, "asset_ledger_policy").forEach { row ->
+            val asset = assetMap[row.optLong("asset_id", 0L)] ?: return@forEach
+            if (asset !in newAssetIds) return@forEach
+            val inserted = db.insertWithOnConflict(
+                "asset_ledger_policy", null,
+                android.content.ContentValues().apply {
+                    put("asset_id", asset)
+                    put("mode", row.optInt("mode", 1))
+                },
+                android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE
+            ) != -1L
+            if (inserted) insertedAssetPolicies += asset
+        }
+        rows(tables, "asset_ledger_allow").forEach { row ->
+            val asset = assetMap[row.optLong("asset_id", 0L)] ?: return@forEach
+            val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: return@forEach
+            if (asset in insertedAssetPolicies) db.execSQL(
+                "INSERT OR IGNORE INTO asset_ledger_allow(asset_id, ledger_id) VALUES (?, ?)",
+                arrayOf(asset, ledger)
+            )
+        }
+        rows(tables, "ledger_asset_override").forEach { row ->
+            val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: return@forEach
+            val asset = assetMap[row.optLong("asset_id", 0L)] ?: return@forEach
+            db.execSQL(
+                "INSERT OR IGNORE INTO ledger_asset_override(ledger_id, asset_id, allowed) VALUES (?, ?, ?)",
+                arrayOf(ledger, asset, row.optInt("allowed", 0).coerceIn(0, 1))
+            )
+        }
+    }
+
+    private fun disableUnavailableRecurringTasks(db: android.database.sqlite.SQLiteDatabase) {
+        val availability = AssetAvailabilityRepository({ db }, { db })
+        val incompatible = db.rawQuery(
+            "SELECT id, ledger_id, asset_id FROM recurring_records " +
+                "WHERE enabled = 1 AND type != 2 AND asset_id IS NOT NULL",
+            null
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    if (!availability.isAvailable(db, cursor.getLong(1), cursor.getLong(2))) add(id)
+                }
+            }
+        }
+        incompatible.forEach { id ->
+            db.execSQL("UPDATE recurring_records SET enabled = 0 WHERE id = ?", arrayOf(id))
+        }
+    }
 
     private fun readRows(db: android.database.sqlite.SQLiteDatabase, table: String): JSONArray {
         val result = JSONArray()
@@ -314,34 +444,74 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         return result
     }
 
-    private fun writePreferences(all: JSONObject?) {
+    private fun writePreferences(
+        all: JSONObject?,
+        ledgerMap: Map<Long, Long>,
+        assetMap: Map<Long, Long>
+    ) {
         all ?: return
         all.keys().forEach { name ->
             if (name in EXCLUDED_PREFERENCES) return@forEach
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             val editor = prefs.edit()
             val values = all.optJSONObject(name) ?: return@forEach
-            values.keys().forEach { key ->
+            values.keys().forEach preference@ { key ->
+                if (isNonRestorablePreferenceKey(name, key)) return@preference
                 val value = values.get(key)
+                val targetKey = if (name == "default_record_asset_prefs") {
+                    if (key.startsWith("ledger_")) {
+                        val sourceLedgerId = key.removePrefix("ledger_").substringBefore("_default_").toLongOrNull()
+                            ?: return@preference
+                        val localLedgerId = ledgerMap[sourceLedgerId] ?: return@preference
+                        "ledger_${localLedgerId}_default_${key.substringAfter("_default_")}"
+                    } else if (key.endsWith("_asset_id")) {
+                        val activeLedgerId = LedgerSession.getCurrentId(context) ?: databaseHelper.getMasterLedgerId()
+                        "ledger_${activeLedgerId}_$key"
+                    } else key
+                } else key
+                val restoredValue = if (name == "default_record_asset_prefs" &&
+                    key.endsWith("_asset_id") && value is Number && value.toLong() > 0L
+                ) assetMap[value.toLong()] ?: 0L else value
                 when (value) {
-                    is Boolean -> editor.putBoolean(key, value)
+                    is Boolean -> editor.putBoolean(targetKey, value)
                     is Number -> {
                         val type = expectedPreferenceType(name, key)
                         if (type == "int" || (type == null && prefs.all[key] is Int)) {
-                            editor.putInt(key, value.toInt())
+                            editor.putInt(targetKey, (restoredValue as Number).toInt())
                         } else {
-                            editor.putLong(key, value.toLong())
+                            editor.putLong(targetKey, (restoredValue as Number).toLong())
                         }
                     }
                     is JSONArray -> editor.putStringSet(
-                        key, (0 until value.length()).map { value.getString(it) }.toSet()
+                        targetKey, (0 until value.length()).map { value.getString(it) }.toSet()
                     )
-                    JSONObject.NULL -> editor.remove(key)
-                    else -> editor.putString(key, value.toString())
+                    JSONObject.NULL -> editor.remove(targetKey)
+                    else -> editor.putString(targetKey, value.toString())
                 }
             }
             editor.apply()
         }
+    }
+
+    private fun sourceId(): String {
+        val preferences = context.getSharedPreferences("backup_internal", Context.MODE_PRIVATE)
+        preferences.getString("source_id", null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val created = UUID.randomUUID().toString()
+        check(preferences.edit().putString("source_id", created).commit())
+        return created
+    }
+
+    private fun legacySourceId(root: JSONObject): String {
+        val tables = root.optJSONObject("tables") ?: JSONObject()
+        val identities = listOf("ledgers", "assets", "records", "recurring_records", "ai_chat_sessions")
+            .joinToString("|") { table ->
+                val ids = rows(tables, table).map { it.optLong("id", 0L) }.sorted()
+                "$table:${ids.joinToString(",")}"
+            }
+        val stableInput = "legacy-json:${root.optLong("exportedAt", 0L)}:$identities"
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(stableInput.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
     }
 
     companion object {
@@ -353,7 +523,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 require(it.peek() == android.util.JsonToken.END_DOCUMENT)
             }
             val root = JSONObject(json)
-            require(root.opt("format") == "cardtally-json" && root.opt("version") == 1)
+            require(root.opt("format") == "cardtally-json" && root.optInt("version", -1) in 1..GLOBAL_AVAILABILITY_DEFAULT_VERSION)
             val tables = root.getJSONObject("tables")
             require(TABLES.any { tables.has(it) })
             tables.keys().forEach { name ->
@@ -371,6 +541,9 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name)
                 val values = preferences.getJSONObject(name)
                 values.keys().forEach { key ->
+                    require(!isNonRestorablePreferenceKey(name, key)) {
+                        "Authorization state is not restorable"
+                    }
                     val value = values.get(key)
                     // Legacy null means remove. Untyped integer literals can represent either Int or Long.
                     require(value === JSONObject.NULL || when (expectedPreferenceType(name, key)) {
@@ -385,11 +558,14 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
             }
         }
 
+        private const val GLOBAL_AVAILABILITY_DEFAULT_VERSION = 4
         private val EXCLUDED_PREFERENCES = setOf("beta_reset_control", "backup_internal",
             com.example.cardtally.diagnostics.AppDiagnostics.PREFERENCE_FILE)
         private val TABLES = listOf(
             "ledgers", "ledger_shared_assets", "ledger_shared_ledgers", "categories", "assets",
-            "records", "record_deletion_undo", "recurring_records", "ai_chat_sessions", "ai_chat_messages", "asset_balance_events"
+            "records", "record_deletion_undo", "recurring_records", "ai_chat_sessions", "ai_chat_messages", "asset_balance_events",
+            "ledger_asset_policy", "ledger_asset_allow", "asset_ledger_policy", "asset_ledger_allow",
+            "ledger_asset_override"
         )
     }
 }

@@ -2,7 +2,6 @@ package com.example.cardtally.database
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteException
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.testing.IsolatedTestGuard
@@ -35,8 +34,8 @@ class CategoryDefaultsCompletionTest {
         val original = rawDatabase().use { rows(it, "categories") to rows(it, "records") }
         DatabaseHelper(context).use { helper ->
             val db = helper.writableDatabase
-            assertEquals(46, db.version)
-            assertCatalog(db)
+            assertEquals(47, db.version)
+            assertCatalog(db, CategoryCatalogV2.entries)
             assertEquals(1, scalar(db, "SELECT COUNT(*) FROM categories WHERE id = 502 AND name = '服饰'"))
             assertEquals(original.second.map { row -> row.filterIndexed { index, _ -> index != 4 } },
                 rows(db, "records").map { row -> row.filterIndexed { index, _ -> index != 4 } })
@@ -52,9 +51,30 @@ class CategoryDefaultsCompletionTest {
         repeat(2) {
             DatabaseHelper(context).use { helper ->
                 val db = helper.writableDatabase
-                assertCatalog(db)
-                assertEquals(144, scalar(db, "SELECT COUNT(*) FROM categories"))
+                assertCatalog(db, DefaultCategoryCatalog.entries)
+                assertEquals(86, scalar(db, "SELECT COUNT(*) FROM categories"))
+                assertEquals(3, scalar(db, "SELECT catalog_version FROM category_defaults_state WHERE id = 1"))
             }
+        }
+    }
+
+    @Test fun preV43SchemaUpgradeAppendsOnlyTheFrozenV2Catalog() {
+        DatabaseHelper(context).use { helper ->
+            val db = helper.writableDatabase
+            db.delete("categories", null, null)
+            db.beginTransaction()
+            try {
+                helper.appendV2CategoryCatalogForSchemaUpgrade(db)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            assertEquals(144, scalar(db, "SELECT COUNT(*) FROM categories"))
+            assertCatalog(db, CategoryCatalogV2.entries)
+            assertEquals(1, scalar(db, "SELECT COUNT(*) FROM categories WHERE parent_id IS NULL AND name = '休闲运动'"))
+            assertEquals(0, scalar(db, "SELECT COUNT(*) FROM categories WHERE parent_id IS NULL AND name = '休闲娱乐'"))
+            assertEquals(1, scalar(db, "SELECT COUNT(*) FROM categories WHERE name = '餐饮' AND parent_id IS NOT NULL"))
+            assertEquals(0, scalar(db, "SELECT COUNT(*) FROM categories WHERE name = '正餐'"))
         }
     }
 
@@ -66,7 +86,7 @@ class CategoryDefaultsCompletionTest {
         repeat(2) {
             DatabaseHelper(context).use { helper ->
                 val db = helper.writableDatabase
-                assertEquals(143, scalar(db, "SELECT COUNT(*) FROM categories"))
+                assertEquals(85, scalar(db, "SELECT COUNT(*) FROM categories"))
                 assertEquals(0, scalar(db, "SELECT COUNT(*) FROM categories WHERE name IN ('水果', '日用购物')"))
                 assertEquals(1, scalar(db, "SELECT COUNT(*) FROM categories WHERE name = '我的购物'"))
             }
@@ -80,18 +100,14 @@ class CategoryDefaultsCompletionTest {
                 "WHEN NEW.name = '水果' BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
             rows(db, "categories")
         }
-        try {
-            DatabaseHelper(context).use { it.writableDatabase }
-            fail("Expected the injected catalog insertion failure")
-        } catch (_: SQLiteException) {
-            // Opening must not leave a success marker or a partially appended catalog.
-        }
+        // A failed optional catalog completion must roll back without blocking database startup.
+        DatabaseHelper(context).use { it.writableDatabase }
         rawDatabase().use { db ->
             assertEquals(original, rows(db, "categories"))
             assertEquals(0, scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'category_defaults_state'"))
             db.execSQL("DROP TRIGGER fail_catalog")
         }
-        DatabaseHelper(context).use { assertCatalog(it.writableDatabase) }
+        DatabaseHelper(context).use { assertCatalog(it.writableDatabase, CategoryCatalogV2.entries) }
     }
 
     private fun legacyFixture() {
@@ -115,9 +131,9 @@ class CategoryDefaultsCompletionTest {
         }
     }
 
-    private fun assertCatalog(db: SQLiteDatabase) {
-        for (root in DefaultCategoryCatalog.entries.filter { it.parent == null }) {
-            val children = DefaultCategoryCatalog.entries.filter { it.type == root.type && it.parent == root.name }
+    private fun assertCatalog(db: SQLiteDatabase, catalog: List<DefaultCategoryCatalog.Entry>) {
+        for (root in catalog.filter { it.parent == null }) {
+            val children = catalog.filter { it.type == root.type && it.parent == root.name }
             val ids = db.rawQuery("SELECT id FROM categories WHERE type = ? AND name = ? AND parent_id IS NULL",
                 arrayOf(root.type.toString(), root.name)).use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }

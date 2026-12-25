@@ -92,7 +92,7 @@ internal object MergedCategoryMigration {
             db.rawQuery("SELECT id FROM categories WHERE type = ? AND parent_id IS NULL AND name = ? " +
                 "AND EXISTS (SELECT 1 FROM categories child WHERE child.parent_id = categories.id) ORDER BY sort_order, id",
                 arrayOf(type.toString(), name)).use { if (it.moveToFirst()) return it.getLong(0) }
-            val entry = DefaultCategoryCatalog.entries.first { it.type == type && it.parent == null && it.name == name }
+            val entry = CategoryCatalogV2.entries.first { it.type == type && it.parent == null && it.name == name }
             return db.insertOrThrow("categories", null, ContentValues().apply {
                 put("type", type); put("name", name); put("icon", entry.icon); put("ledger_id", 1)
                 put("sort_order", nextOrder(db, type, null))

@@ -42,9 +42,11 @@ class DatabaseHelper(
                 val category = getCategoryByIdInternal(db, categoryId) ?: error("Category missing")
                 require(recurring.type != 2 && category.type == recurring.type && !categoryHasChildren(db, categoryId))
             },
-            isAssetAvailable = { db, ledgerId, assetId ->
+            isAssetAvailable = { db, ledgerId, assetId, type ->
+                val scope = if (type == 2) "1=1" else assetAvailabilityRepository.sqlPredicate(ledgerId)
                 db.rawQuery(
-                    "SELECT 1 FROM $TABLE_ASSETS WHERE ${assetScope(ledgerId)} AND $COLUMN_ASSET_ID = ? AND $COLUMN_ASSET_IS_ARCHIVED = 0",
+                    "SELECT 1 FROM $TABLE_ASSETS WHERE $scope " +
+                        "AND $COLUMN_ASSET_ID = ? AND $COLUMN_ASSET_IS_ARCHIVED = 0",
                     arrayOf(assetId.toString())
                 ).use { it.moveToFirst() }
             },
@@ -119,7 +121,14 @@ class DatabaseHelper(
             categoryHasChildren = ::categoryHasChildren,
             isAvailableAsset = { db, assetId ->
                 db.rawQuery(
-                    "SELECT 1 FROM $TABLE_ASSETS WHERE ${assetScope(ledgerId())} AND $COLUMN_ASSET_ID = ? " +
+                    "SELECT 1 FROM $TABLE_ASSETS WHERE ${assetAvailabilityRepository.sqlPredicate(ledgerId())} " +
+                        "AND $COLUMN_ASSET_ID = ? AND $COLUMN_ASSET_IS_ARCHIVED = 0 LIMIT 1",
+                    arrayOf(assetId.toString())
+                ).use { it.moveToFirst() }
+            },
+            isActiveAsset = { db, assetId ->
+                db.rawQuery(
+                    "SELECT 1 FROM $TABLE_ASSETS WHERE $COLUMN_ASSET_ID = ? " +
                         "AND $COLUMN_ASSET_IS_ARCHIVED = 0 LIMIT 1",
                     arrayOf(assetId.toString())
                 ).use { it.moveToFirst() }
@@ -128,9 +137,9 @@ class DatabaseHelper(
         return RecordWriteRepository(
             writableDatabase = { writableDatabase },
             currentLedgerId = ledgerId,
-            validateRecord = { db, record ->
+            validateRecord = { db, record, preservedAssetIds ->
                 require(ledgerReadRepository.containsLedger(ledgerId())) { "Ledger unavailable" }
-                validator.validate(db, record)
+                validator.validate(db, record, preservedAssetIds)
             },
             findRecord = ::getRecordByIdInternal,
             recordFromCursor = ::createRecordFromCursor,
@@ -147,7 +156,14 @@ class DatabaseHelper(
         AssetReadRepository(
             readableDatabase = { readableDatabase },
             activeAssetScope = ::assetScope,
+            availableAssetsScope = { ledgerId -> assetAvailabilityRepository.sqlPredicate(ledgerId) },
             columns = ASSET_READ_COLUMNS
+        )
+    }
+    private val assetAvailabilityRepository by lazy {
+        AssetAvailabilityRepository(
+            readableDatabase = { readableDatabase },
+            writableDatabase = { writableDatabase }
         )
     }
     private val assetHistoryRepository by lazy {
@@ -156,10 +172,11 @@ class DatabaseHelper(
     private val assetWriteRepository by lazy {
         AssetWriteRepository(
             writableDatabase = { writableDatabase },
-            currentLedgerId = ::currentLedgerId,
+            globalAssetLedgerId = ::getMasterLedgerId,
             activeAssetScope = ::assetScope,
             isAssetNameReferenced = ::assetNameIsReferenced,
             isArchivedAssetReferenced = ::archivedAssetIsReferenced,
+            clearAvailabilityLinks = ::clearAssetAvailabilityLinks,
             throwError = { throw AssetOperationException(it) },
             columns = ASSET_WRITE_COLUMNS
         )
@@ -177,6 +194,13 @@ class DatabaseHelper(
             getLedgers = ::getLedgers,
             getMasterLedgerId = ::getMasterLedgerId,
             getSharedSourceLedgerId = ::getSharedSourceLedgerId,
+            isAssetAvailable = { db, ledgerId, assetId ->
+                db.rawQuery(
+                    "SELECT 1 FROM $TABLE_ASSETS WHERE ${assetAvailabilityRepository.sqlPredicate(ledgerId)} " +
+                        "AND $COLUMN_ASSET_ID = ? AND $COLUMN_ASSET_IS_ARCHIVED = 0",
+                    arrayOf(assetId.toString())
+                ).use { it.moveToFirst() }
+            },
             columns = LEDGER_WRITE_COLUMNS
         )
     }
@@ -278,6 +302,11 @@ class DatabaseHelper(
                 CREATE_TABLE_RECORDS,
                 CREATE_TABLE_CATEGORIES,
                 CREATE_TABLE_ASSETS,
+                AssetAvailabilityRepository.CREATE_TABLE_LEDGER_POLICY,
+                AssetAvailabilityRepository.CREATE_TABLE_LEDGER_ALLOW,
+                AssetAvailabilityRepository.CREATE_TABLE_ASSET_POLICY,
+                AssetAvailabilityRepository.CREATE_TABLE_ASSET_ALLOW,
+                AssetAvailabilityRepository.CREATE_TABLE_PAIR_OVERRIDE,
                 AssetHistoryRepository.CREATE_TABLE_SQL,
                 CREATE_TABLE_RECORD_DELETION_UNDO,
                 CREATE_TABLE_AI_CHAT_SESSIONS,
@@ -332,14 +361,65 @@ class DatabaseHelper(
         IN_USE_BY_RECORDS
     }
 
+    enum class AssetAvailabilityBlockReason {
+        LEDGER_SCOPE,
+        ASSET_SCOPE,
+        EXPLICIT_PAIR
+    }
+
+    enum class AssetDeletionBlockReason {
+        MISSING,
+        NOT_ARCHIVED,
+        REFERENCED_BY_BILLS,
+        REFERENCED_BY_UNDO,
+        REFERENCED_BY_RECURRING,
+        USED_AS_DEFAULT
+    }
+
+    data class AssetReferenceSummary(
+        val assetId: Long,
+        val billReferenceCount: Int,
+        val validUndoReferenceCount: Int,
+        val recurringReferenceCount: Int,
+        val defaultExpenseLedgerIds: Set<Long>,
+        val defaultIncomeLedgerIds: Set<Long>,
+        val availableLedgerIds: Set<Long>,
+        val historicalLedgerIds: Set<Long>,
+        val archived: Boolean,
+        val deletionBlockReason: AssetDeletionBlockReason?
+    ) {
+        val relatedLedgerIds: Set<Long>
+            get() = availableLedgerIds + historicalLedgerIds +
+                defaultExpenseLedgerIds + defaultIncomeLedgerIds
+        val relatedLedgerCount: Int get() = relatedLedgerIds.size
+        val canDelete: Boolean get() = deletionBlockReason == null
+    }
+
+    data class AssetAvailabilityChangePreview internal constructor(
+        val ledgerId: Long?,
+        val assetId: Long?,
+        val targetAll: Boolean,
+        val addedNames: List<String>,
+        val removedNames: List<String>,
+        val explicitOverrideNames: List<String>,
+        val explicitOverrideAllowedNames: List<String>,
+        val explicitOverrideDeniedNames: List<String>,
+        val hasChanges: Boolean,
+        internal val selectedIds: Set<Long>,
+        internal val expectedRevision: String
+    )
+
     class AssetOperationException(
         val error: AssetOperationError
     ) : IllegalArgumentException(error.name)
 
     companion object {
         private const val DATABASE_NAME = "CardTally.db"
-        /** v46 tracks completed occurrences separately from editable schedules. */
-        private const val DATABASE_VERSION = 46
+        /**
+         * v51 clears legacy availability restrictions so active assets default to all ledgers;
+         * v50 stores synchronized explicit pairs; v49 timestamps archives, v48 globalizes assets.
+         */
+        private const val DATABASE_VERSION = 51
         const val MAX_RECORD_QUERY_LIMIT = 200
         const val RECORD_UNDO_WINDOW_MS = 10_000L
 
@@ -569,7 +649,12 @@ class DatabaseHelper(
             assetPinned = COLUMN_ASSET_IS_PINNED,
             assetIncludeInTotal = COLUMN_ASSET_INCLUDE_IN_TOTAL,
             recordsTable = TABLE_RECORDS,
-            recordLedgerId = COLUMN_LEDGER_ID
+            recordLedgerId = COLUMN_LEDGER_ID,
+            recurringTable = TABLE_RECURRING_RECORDS,
+            recurringId = COLUMN_RECURRING_ID,
+            recurringLedgerId = COLUMN_LEDGER_ID,
+            recurringType = COLUMN_RECURRING_TYPE,
+            recurringAssetId = COLUMN_RECURRING_ASSET_ID
         )
 
         private const val TABLE_ASSETS = "assets"
@@ -580,6 +665,7 @@ class DatabaseHelper(
         private const val COLUMN_ASSET_CATEGORY_LABEL = "category_label"
         private const val COLUMN_ASSET_CATEGORY_ICON_NAME = "category_icon_name"
         private const val COLUMN_ASSET_IS_ARCHIVED = "is_archived"
+        private const val COLUMN_ASSET_ARCHIVED_AT = "archived_at"
         private const val COLUMN_ASSET_IS_PINNED = "is_pinned"
         private const val COLUMN_ASSET_INCLUDE_IN_TOTAL = "include_in_total"
         private const val COLUMN_ASSET_SORT_ORDER = "sort_order"
@@ -593,6 +679,7 @@ class DatabaseHelper(
             categoryLabel = COLUMN_ASSET_CATEGORY_LABEL,
             categoryIcon = COLUMN_ASSET_CATEGORY_ICON_NAME,
             archived = COLUMN_ASSET_IS_ARCHIVED,
+            archivedAt = COLUMN_ASSET_ARCHIVED_AT,
             pinned = COLUMN_ASSET_IS_PINNED,
             includeInTotal = COLUMN_ASSET_INCLUDE_IN_TOTAL,
             sortOrder = COLUMN_ASSET_SORT_ORDER
@@ -607,6 +694,7 @@ class DatabaseHelper(
             categoryLabel = COLUMN_ASSET_CATEGORY_LABEL,
             categoryIcon = COLUMN_ASSET_CATEGORY_ICON_NAME,
             archived = COLUMN_ASSET_IS_ARCHIVED,
+            archivedAt = COLUMN_ASSET_ARCHIVED_AT,
             pinned = COLUMN_ASSET_IS_PINNED,
             includeInTotal = COLUMN_ASSET_INCLUDE_IN_TOTAL,
             sortOrder = COLUMN_ASSET_SORT_ORDER
@@ -702,6 +790,7 @@ class DatabaseHelper(
             "$COLUMN_ASSET_CATEGORY_LABEL TEXT NOT NULL DEFAULT '', " +
             "$COLUMN_ASSET_CATEGORY_ICON_NAME TEXT NOT NULL DEFAULT '', " +
             "$COLUMN_ASSET_IS_ARCHIVED INTEGER DEFAULT 0, " +
+            "$COLUMN_ASSET_ARCHIVED_AT INTEGER NOT NULL DEFAULT 0, " +
             "$COLUMN_ASSET_IS_PINNED INTEGER DEFAULT 0, " +
             "$COLUMN_ASSET_INCLUDE_IN_TOTAL INTEGER DEFAULT 1, " +
             "$COLUMN_ASSET_SORT_ORDER INTEGER NOT NULL DEFAULT 0, " +
@@ -770,7 +859,8 @@ class DatabaseHelper(
             "$COLUMN_AI_CHAT_SESSION_ID INTEGER PRIMARY KEY AUTOINCREMENT, " +
             "$COLUMN_AI_CHAT_SESSION_TITLE TEXT NOT NULL, " +
             "$COLUMN_AI_CHAT_SESSION_CREATED_AT INTEGER NOT NULL, " +
-            "$COLUMN_AI_CHAT_SESSION_UPDATED_AT INTEGER NOT NULL, ledger_id INTEGER)"
+            "$COLUMN_AI_CHAT_SESSION_UPDATED_AT INTEGER NOT NULL, ledger_id INTEGER, " +
+            "archived_at INTEGER NOT NULL DEFAULT 0, restored_at INTEGER NOT NULL DEFAULT 0)"
 
         private const val CREATE_TABLE_AI_CHAT_MESSAGES =
             "CREATE TABLE $TABLE_AI_CHAT_MESSAGES (" +
@@ -919,10 +1009,28 @@ class DatabaseHelper(
         return root
     }
 
-    /** Assets owned by the active ledger's effective asset pool. */
+    /** Assets are global; account availability is checked separately against both policy sides. */
     private fun assetScope(): String = assetScope(currentLedgerId())
 
-    private fun assetScope(ledgerId: Long): String = "$COLUMN_LEDGER_ID = ${assetPoolRootId(ledgerId)}"
+    private fun assetScope(@Suppress("UNUSED_PARAMETER") ledgerId: Long): String = "1=1"
+
+    fun isAssetAvailable(ledgerId: Long, assetId: Long): Boolean {
+        if (!ledgerReadRepository.containsLedger(ledgerId)) return false
+        val assetExists = readableDatabase.rawQuery(
+            "SELECT 1 FROM $TABLE_ASSETS WHERE $COLUMN_ASSET_ID = ?",
+            arrayOf(assetId.toString())
+        ).use { it.moveToFirst() }
+        return assetExists && assetAvailabilityRepository.isAvailable(ledgerId, assetId)
+    }
+
+    fun getAssetAvailabilityBlockReasons(ledgerId: Long, assetId: Long): Set<AssetAvailabilityBlockReason> =
+        assetAvailabilityRepository.blockReasons(ledgerId, assetId).mapTo(mutableSetOf()) {
+            when (it) {
+                AssetAvailabilityRepository.BlockReason.LEDGER_SCOPE -> AssetAvailabilityBlockReason.LEDGER_SCOPE
+                AssetAvailabilityRepository.BlockReason.ASSET_SCOPE -> AssetAvailabilityBlockReason.ASSET_SCOPE
+                AssetAvailabilityRepository.BlockReason.EXPLICIT_PAIR -> AssetAvailabilityBlockReason.EXPLICIT_PAIR
+            }
+        }
 
     fun getLedgers(): List<com.example.cardtally.model.Ledger> = ledgerReadRepository.getLedgers()
 
@@ -972,13 +1080,23 @@ class DatabaseHelper(
 
     fun getSharedAssetIds(ledgerId: Long): Set<Long> = ledgerReadRepository.getSharedAssetIds(ledgerId)
 
-    fun canManageAsset(assetId: Long): Boolean = ledgerReadRepository.canManageAsset(assetId, currentLedgerId())
+    fun canManageAsset(assetId: Long): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM $TABLE_ASSETS WHERE $COLUMN_ASSET_ID = ?",
+            arrayOf(assetId.toString())
+        ).use { it.moveToFirst() }
 
     fun getLedgerRecordCount(ledgerId: Long): Int = ledgerReadRepository.getLedgerRecordCount(ledgerId)
 
     /** Deletes ledgers and their records while retaining a shared pool for surviving ledgers. */
     fun deleteLedgers(ledgerIds: Set<Long>): Boolean =
-        AppDiagnostics.operation(DiagnosticEvent.LEDGER_DELETE, { it }) { ledgerWriteRepository.deleteLedgers(ledgerIds) }
+        AppDiagnostics.operation(DiagnosticEvent.LEDGER_DELETE, { it }) {
+            ledgerWriteRepository.deleteLedgers(ledgerIds).also { deleted ->
+                if (deleted) ledgerIds.forEach {
+                    com.example.cardtally.util.DefaultRecordAssetPreferences.clearLedger(appContext, it)
+                }
+            }
+        }
 
     fun getCurrentLedger(): com.example.cardtally.model.Ledger? = getLedgers().firstOrNull { it.id == currentLedgerId() }
 
@@ -998,7 +1116,7 @@ class DatabaseHelper(
             db.execSQL(com.example.cardtally.ai.AiRecordAuditStore.CREATE_TABLE_SQL)
         }
         if (oldVersion < 43) {
-            categoryDefaultsSeeder.appendMissing(db, 1L)
+            appendV2CategoryCatalogForSchemaUpgrade(db)
         }
         if (oldVersion < 44) {
             db.execSQL(AssetHistoryRepository.CREATE_TABLE_SQL)
@@ -1010,18 +1128,140 @@ class DatabaseHelper(
         }
         // Old cursors do not prove that an occurrence was actually generated.
         if (oldVersion < 46) db.execSQL(RecurringProgress.CREATE_TABLE_SQL)
+        if (oldVersion < 47) {
+            ensureColumn(db, TABLE_AI_CHAT_SESSIONS, "archived_at",
+                "ALTER TABLE $TABLE_AI_CHAT_SESSIONS ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0")
+            ensureColumn(db, TABLE_AI_CHAT_SESSIONS, "restored_at",
+                "ALTER TABLE $TABLE_AI_CHAT_SESSIONS ADD COLUMN restored_at INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 48) {
+            migrateAssetsToGlobalScope(db)
+            val savedLedgerId = LedgerSession.getCurrentId(appContext)
+            val migrationLedgerId = if (tableExists(db, TABLE_LEDGERS)) {
+                savedLedgerId?.takeIf { id ->
+                    db.rawQuery("SELECT 1 FROM $TABLE_LEDGERS WHERE $COLUMN_ID = ?", arrayOf(id.toString()))
+                        .use { it.moveToFirst() }
+                } ?: db.rawQuery(
+                    "SELECT $COLUMN_ID FROM $TABLE_LEDGERS ORDER BY $COLUMN_ID LIMIT 1",
+                    null
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 1L }
+            } else {
+                1L
+            }
+            com.example.cardtally.util.DefaultRecordAssetPreferences
+                .migrateLegacyDefaultToLedger(appContext, migrationLedgerId)
+        }
+        if (oldVersion < 49) {
+            ensureColumn(
+                db,
+                TABLE_ASSETS,
+                COLUMN_ASSET_ARCHIVED_AT,
+                "ALTER TABLE $TABLE_ASSETS ADD COLUMN $COLUMN_ASSET_ARCHIVED_AT INTEGER NOT NULL DEFAULT 0"
+            )
+        }
+        if (oldVersion < 50) {
+            db.execSQL(AssetAvailabilityRepository.CREATE_TABLE_PAIR_OVERRIDE)
+        }
+        if (oldVersion < 51) {
+            // Global default: all active assets are available to every ledger. Upgrades from
+            // v47-v50 (including the old pool migration) drop both policy sides and overrides.
+            AssetAvailabilityRepository.clearAllPolicies(db)
+        }
     }
+
+    /**
+     * Preserve each old pool as the intersection of explicit ledger and asset allow-lists, then
+     * normalize the legacy owner column. No asset, record, balance or history row is copied.
+     */
+    private fun migrateAssetsToGlobalScope(db: SQLiteDatabase) {
+        db.execSQL(AssetAvailabilityRepository.CREATE_TABLE_LEDGER_POLICY)
+        db.execSQL(AssetAvailabilityRepository.CREATE_TABLE_LEDGER_ALLOW)
+        db.execSQL(AssetAvailabilityRepository.CREATE_TABLE_ASSET_POLICY)
+        db.execSQL(AssetAvailabilityRepository.CREATE_TABLE_ASSET_ALLOW)
+
+        val ledgers = if (tableExists(db, TABLE_LEDGERS)) {
+            db.rawQuery("SELECT $COLUMN_ID FROM $TABLE_LEDGERS ORDER BY $COLUMN_ID", null).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
+            }
+        } else emptyList()
+        val sharedSources = mutableMapOf<Long, Long>()
+        if (tableExists(db, TABLE_LEDGER_SHARED_LEDGERS)) {
+            db.rawQuery(
+                "SELECT $COLUMN_SHARED_LEDGER_ID, $COLUMN_SHARED_SOURCE_LEDGER_ID FROM $TABLE_LEDGER_SHARED_LEDGERS",
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) sharedSources[cursor.getLong(0)] = cursor.getLong(1)
+            }
+        }
+        fun rootOf(ledgerId: Long): Long {
+            var root = ledgerId
+            val visited = mutableSetOf<Long>()
+            while (visited.add(root)) root = sharedSources[root] ?: return root
+            return root
+        }
+        val assetsByRoot = mutableMapOf<Long, MutableSet<Long>>()
+        if (tableExists(db, TABLE_ASSETS)) {
+            db.rawQuery("SELECT $COLUMN_ASSET_ID, $COLUMN_LEDGER_ID FROM $TABLE_ASSETS", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    assetsByRoot.getOrPut(rootOf(cursor.getLong(1))) { linkedSetOf() }.add(cursor.getLong(0))
+                }
+            }
+        }
+        ledgers.forEach { ledgerId ->
+            val oldAssetIds = assetsByRoot[rootOf(ledgerId)].orEmpty()
+            db.execSQL(
+                "INSERT INTO ledger_asset_policy(ledger_id, mode) VALUES(?, 1)",
+                arrayOf(ledgerId)
+            )
+            oldAssetIds.forEach { assetId ->
+                db.execSQL(
+                    "INSERT OR IGNORE INTO ledger_asset_allow(ledger_id, asset_id) VALUES(?, ?)",
+                    arrayOf(ledgerId, assetId)
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO asset_ledger_policy(asset_id, mode) VALUES(?, 1)",
+                    arrayOf(assetId)
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO asset_ledger_allow(asset_id, ledger_id) VALUES(?, ?)",
+                    arrayOf(assetId, ledgerId)
+                )
+            }
+        }
+        val masterId = ledgers.firstOrNull() ?: return
+        if (tableExists(db, TABLE_ASSETS)) {
+            db.execSQL("UPDATE $TABLE_ASSETS SET $COLUMN_LEDGER_ID = ?", arrayOf(masterId))
+        }
+    }
+
+    private fun tableExists(db: SQLiteDatabase, table: String): Boolean =
+        db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            arrayOf(table)
+        ).use { it.moveToFirst() }
 
     override fun onOpen(db: SQLiteDatabase) {
         try {
             super.onOpen(db)
             if (!db.isReadOnly) {
-                categoryDefaultsSeeder.completeOnce(db, 1L)
-                // Replay durable aliases after commit, including after a process death before preference saving.
-                val aliases = db.rawQuery("SELECT old_id, new_id FROM ${MergedCategoryMigration.ALIASES}", null).use { cursor ->
-                    buildMap { while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getLong(1)) }
+                try {
+                    categoryDefaultsSeeder.completeOnce(db, 1L)
+                } catch (error: Exception) {
+                    // Directory completion is transactional and can safely retry on a later open.
+                    // Keep ordinary database startup available when only this optional repair fails.
+                    AppDiagnostics.event(DiagnosticEvent.DATABASE_OPEN, DiagnosticOutcome.FAILED, error = error)
                 }
-                com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, aliases)
+                // Replay durable aliases after commit, including after a process death before preference saving.
+                val aliasesExist = db.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    arrayOf(MergedCategoryMigration.ALIASES)
+                ).use { it.moveToFirst() }
+                if (aliasesExist) {
+                    val aliases = db.rawQuery("SELECT old_id, new_id FROM ${MergedCategoryMigration.ALIASES}", null).use { cursor ->
+                        buildMap { while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getLong(1)) }
+                    }
+                    com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, aliases)
+                }
             }
         } catch (error: Exception) {
             AppDiagnostics.event(DiagnosticEvent.DATABASE_OPEN, DiagnosticOutcome.FAILED, error = error)
@@ -1040,6 +1280,11 @@ class DatabaseHelper(
         db.execSQL("DROP TABLE IF EXISTS backup_import_map")
         db.execSQL("DROP TABLE IF EXISTS $TABLE_RECORD_DELETION_UNDO")
         db.execSQL("DROP TABLE IF EXISTS $TABLE_RECORDS")
+        db.execSQL("DROP TABLE IF EXISTS asset_ledger_allow")
+        db.execSQL("DROP TABLE IF EXISTS asset_ledger_policy")
+        db.execSQL("DROP TABLE IF EXISTS ledger_asset_override")
+        db.execSQL("DROP TABLE IF EXISTS ledger_asset_allow")
+        db.execSQL("DROP TABLE IF EXISTS ledger_asset_policy")
         db.execSQL("DROP TABLE IF EXISTS $TABLE_LEDGER_SHARED_ASSETS")
         db.execSQL("DROP TABLE IF EXISTS $TABLE_LEDGER_SHARED_LEDGERS")
         db.execSQL("DROP TABLE IF EXISTS $TABLE_ASSETS")
@@ -1364,6 +1609,27 @@ class DatabaseHelper(
         }
     }
 
+    fun previewLegacyCategoryMerge(): LegacyCategoryMergePreview =
+        categoryMergeRepository().previewLegacyCategoryMerge()
+
+    fun mergeLegacyCategories(expected: LegacyCategoryMergePreview) {
+        AppDiagnostics.operation(DiagnosticEvent.CATEGORY_MERGE, { true }) {
+            val aliases = categoryMergeRepository().mergeLegacyCategories(expected, ensureCurrentCatalog = { db ->
+                categoryDefaultsSeeder.appendMissing(db, 1L, DefaultCategoryCatalog.entries)
+            })
+            try {
+                com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, aliases)
+            } catch (error: Exception) {
+                // SQLite aliases are durable and will replay on the next open.
+                AppDiagnostics.event(DiagnosticEvent.DATABASE_OPEN, DiagnosticOutcome.FAILED, error = error)
+            }
+        }
+    }
+
+    internal fun appendV2CategoryCatalogForSchemaUpgrade(db: SQLiteDatabase) {
+        categoryDefaultsSeeder.appendMissing(db, 1L, CategoryCatalogV2.entries)
+    }
+
     fun updateCategorySortOrders(categoryIds: List<Long>) =
         categoryWriteRepository.updateSortOrders(categoryIds)
 
@@ -1608,7 +1874,11 @@ class DatabaseHelper(
     /** Atomically merges all source ledgers into the retained target. */
     fun mergeLedgersInto(sourceLedgerIds: Set<Long>, targetLedgerId: Long): Boolean =
         AppDiagnostics.operation(DiagnosticEvent.LEDGER_MERGE, { it }) {
-            ledgerWriteRepository.mergeLedgersInto(sourceLedgerIds, targetLedgerId)
+            ledgerWriteRepository.mergeLedgersInto(sourceLedgerIds, targetLedgerId).also { merged ->
+                if (merged) sourceLedgerIds.forEach {
+                    com.example.cardtally.util.DefaultRecordAssetPreferences.clearLedger(appContext, it)
+                }
+            }
         }
 
     /** Legacy name-keyed query retained for callers that still need its old contract; ranking uses IDs. */
@@ -1637,17 +1907,88 @@ class DatabaseHelper(
     /** Includes account-only balance events; ordinary bill queries/statistics remain unchanged. */
     fun getAssetHistoryPage(
         assetId: Long?, assetSource: String?, after: AssetHistoryCursor? = null,
-        limit: Int = MAX_RECORD_QUERY_LIMIT
-    ): AssetHistoryPage = assetHistoryRepository.page(assetId, assetSource, after, limit)
+        limit: Int = MAX_RECORD_QUERY_LIMIT,
+        ledgerId: Long? = null
+    ): AssetHistoryPage = assetHistoryRepository.page(assetId, assetSource, after, limit, ledgerId)
 
     /** Reads the requested restore pages consistently in one SQLite transaction. */
     fun getAssetHistoryPages(
         assetId: Long?, assetSource: String?, maxPages: Int,
         after: AssetHistoryCursor? = null,
-        limit: Int = MAX_RECORD_QUERY_LIMIT
-    ): AssetHistoryBatch = assetHistoryRepository.pages(assetId, assetSource, maxPages, after, limit)
+        limit: Int = MAX_RECORD_QUERY_LIMIT,
+        ledgerId: Long? = null
+    ): AssetHistoryBatch = assetHistoryRepository.pages(assetId, assetSource, maxPages, after, limit, ledgerId)
 
-    fun getAllAssets(ledgerId: Long? = null): List<Asset> = assetReadRepository.getActive(ledgerId)
+    /** Includes historical ledger references even when today's effective account scope excludes them. */
+    fun getAssetHistoryLedgers(assetId: Long): List<com.example.cardtally.model.Ledger> {
+        if (assetId <= 0L) return emptyList()
+        val name = (assetReadRepository.getActive(null) + assetReadRepository.getArchived())
+            .firstOrNull { it.id == assetId }?.name ?: return emptyList()
+        val ledgerIds = readableDatabase.rawQuery(
+            "SELECT DISTINCT $COLUMN_LEDGER_ID FROM $TABLE_RECORDS WHERE " +
+                "$COLUMN_RECORD_ASSET_ID = ? OR $COLUMN_RECORD_DESTINATION_ASSET_ID = ? OR " +
+                "$COLUMN_ASSET_SOURCE = ? OR (COALESCE($COLUMN_RECORD_DESTINATION_ASSET_ID, 0) = 0 " +
+                "AND $COLUMN_DESTINATION_ASSET_SOURCE = ?)",
+            arrayOf(assetId.toString(), assetId.toString(), name, name)
+        ).use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getLong(0)) }
+        }
+        return getLedgers().filter { it.id in ledgerIds }
+    }
+
+    fun getAllAssets(ledgerId: Long? = null): List<Asset> =
+        if (ledgerId == null || ledgerReadRepository.containsLedger(ledgerId)) {
+            assetReadRepository.getActive(ledgerId)
+        } else emptyList()
+
+    fun getLedgerAvailableAssets(ledgerId: Long = currentLedgerId()): List<Asset> =
+        assetReadRepository.getActive(ledgerId)
+
+    fun getLedgerAssetAllowList(ledgerId: Long): Set<Long>? =
+        assetAvailabilityRepository.getLedgerAllowList(ledgerId)
+
+    fun getAssetLedgerAllowList(assetId: Long): Set<Long>? =
+        assetAvailabilityRepository.getAssetAllowList(assetId)
+
+    fun isLedgerAssetScopeAll(ledgerId: Long): Boolean =
+        assetAvailabilityRepository.isLedgerScopeAll(ledgerId)
+
+    fun isAssetLedgerScopeAll(assetId: Long): Boolean =
+        assetAvailabilityRepository.isAssetScopeAll(assetId)
+
+    fun updateLedgerAssetAvailability(ledgerId: Long, allAssets: Boolean, assetIds: Set<Long>) =
+        assetAvailabilityRepository.updateLedgerPolicy(
+            ledgerId,
+            allAssets,
+            assetIds,
+            (getAllAssets() + getArchivedAssets()).mapTo(mutableSetOf()) { it.id }
+        )
+
+    fun updateAssetLedgerAvailability(assetId: Long, allLedgers: Boolean, ledgerIds: Set<Long>) =
+        assetAvailabilityRepository.updateAssetPolicy(
+            assetId,
+            allLedgers,
+            ledgerIds,
+            getLedgers().mapTo(mutableSetOf()) { it.id }
+        )
+
+    fun previewLedgerAssetAvailability(
+        ledgerId: Long,
+        allAssets: Boolean,
+        assetIds: Set<Long>
+    ): AssetAvailabilityChangePreview =
+        assetAvailabilityRepository.previewLedgerChange(ledgerId, allAssets, assetIds)
+
+    fun previewAssetLedgerAvailability(
+        assetId: Long,
+        allLedgers: Boolean,
+        ledgerIds: Set<Long>
+    ): AssetAvailabilityChangePreview =
+        assetAvailabilityRepository.previewAssetChange(assetId, allLedgers, ledgerIds)
+
+    /** Returns false when any relevant policy/object changed after the preview was shown. */
+    fun applyAssetAvailabilityChange(preview: AssetAvailabilityChangePreview): Boolean =
+        assetAvailabilityRepository.applyChange(preview)
 
     fun getArchivedAssets(): List<Asset> = assetReadRepository.getArchived()
 
@@ -1660,6 +2001,13 @@ class DatabaseHelper(
     fun updateAsset(asset: Asset): Int =
         AppDiagnostics.operation(DiagnosticEvent.ASSET_EDIT, { it > 0 }) { assetWriteRepository.update(asset) }
 
+    fun adjustAssetBalance(assetId: Long, newBalanceYuan: Double): Boolean {
+        val minor = Money.toMinor(newBalanceYuan) ?: return false
+        return AppDiagnostics.operation(DiagnosticEvent.ASSET_EDIT, { it }) {
+            assetWriteRepository.adjustBalance(assetId, minor)
+        }
+    }
+
     fun setAssetPinned(id: Long, pinned: Boolean): Int = assetWriteRepository.setPinned(id, pinned)
 
     fun updateAssetSortOrder(assetIds: List<Long>): Boolean = assetWriteRepository.updateSortOrder(assetIds)
@@ -1670,17 +2018,119 @@ class DatabaseHelper(
     fun deleteAsset(id: Long): Boolean =
         AppDiagnostics.operation(DiagnosticEvent.ASSET_DELETE, { it }) { assetWriteRepository.delete(id) }
 
+    fun getAssetReferenceSummary(assetId: Long): AssetReferenceSummary {
+        val db = readableDatabase
+        val asset = (assetReadRepository.getActive(null) + assetReadRepository.getArchived())
+            .firstOrNull { it.id == assetId }
+        if (asset == null) {
+            return AssetReferenceSummary(
+                assetId, 0, 0, 0, emptySet(), emptySet(), emptySet(), emptySet(),
+                archived = false, deletionBlockReason = AssetDeletionBlockReason.MISSING
+            )
+        }
+        val now = System.currentTimeMillis()
+        val billCount = db.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_RECORDS WHERE $COLUMN_RECORD_ASSET_ID = ? OR " +
+                "$COLUMN_RECORD_DESTINATION_ASSET_ID = ? OR $COLUMN_ASSET_SOURCE = ? OR " +
+                "(COALESCE($COLUMN_RECORD_DESTINATION_ASSET_ID, 0) = 0 AND $COLUMN_DESTINATION_ASSET_SOURCE = ?)",
+            arrayOf(assetId.toString(), assetId.toString(), asset.name, asset.name)
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val undoCount = db.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_RECORD_DELETION_UNDO WHERE " +
+                "($COLUMN_RECORD_ASSET_ID = ? OR $COLUMN_RECORD_DESTINATION_ASSET_ID = ? OR " +
+                "$COLUMN_ASSET_SOURCE = ? OR (COALESCE($COLUMN_RECORD_DESTINATION_ASSET_ID, 0) = 0 " +
+                "AND $COLUMN_DESTINATION_ASSET_SOURCE = ?)) AND $COLUMN_UNDO_EXPIRES_AT > ?",
+            arrayOf(assetId.toString(), assetId.toString(), asset.name, asset.name, now.toString())
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val recurringCount = db.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_RECURRING_RECORDS WHERE " +
+                "$COLUMN_RECURRING_ASSET_ID = ? OR $COLUMN_RECURRING_DESTINATION_ASSET_ID = ? " +
+                "OR $COLUMN_RECURRING_ASSET_SOURCE = ? OR $COLUMN_RECURRING_DESTINATION_ASSET_SOURCE = ?",
+            arrayOf(assetId.toString(), assetId.toString(), asset.name, asset.name)
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val defaultExpenseIds = com.example.cardtally.util.DefaultRecordAssetPreferences
+            .referencingLedgerIds(appContext, assetId, forIncome = false)
+        val defaultIncomeIds = com.example.cardtally.util.DefaultRecordAssetPreferences
+            .referencingLedgerIds(appContext, assetId, forIncome = true)
+        val availableLedgerIds = getLedgers().asSequence()
+            .map { it.id }
+            .filter { isAssetAvailable(it, assetId) }
+            .toSet()
+        val historicalLedgerIds = mutableSetOf<Long>()
+        db.rawQuery(
+            "SELECT $COLUMN_LEDGER_ID FROM $TABLE_RECORDS WHERE $COLUMN_RECORD_ASSET_ID = ? " +
+                "OR $COLUMN_RECORD_DESTINATION_ASSET_ID = ? OR $COLUMN_ASSET_SOURCE = ? " +
+                "OR (COALESCE($COLUMN_RECORD_DESTINATION_ASSET_ID, 0) = 0 AND $COLUMN_DESTINATION_ASSET_SOURCE = ?) UNION " +
+                "SELECT $COLUMN_LEDGER_ID FROM $TABLE_RECORD_DELETION_UNDO WHERE " +
+                "($COLUMN_RECORD_ASSET_ID = ? OR $COLUMN_RECORD_DESTINATION_ASSET_ID = ? OR " +
+                "$COLUMN_ASSET_SOURCE = ? OR (COALESCE($COLUMN_RECORD_DESTINATION_ASSET_ID, 0) = 0 " +
+                "AND $COLUMN_DESTINATION_ASSET_SOURCE = ?)) " +
+                "AND $COLUMN_UNDO_EXPIRES_AT > ? UNION " +
+                "SELECT $COLUMN_LEDGER_ID FROM $TABLE_RECURRING_RECORDS WHERE " +
+                "$COLUMN_RECURRING_ASSET_ID = ? OR $COLUMN_RECURRING_DESTINATION_ASSET_ID = ? " +
+                "OR $COLUMN_RECURRING_ASSET_SOURCE = ? OR $COLUMN_RECURRING_DESTINATION_ASSET_SOURCE = ?",
+            arrayOf(
+                assetId.toString(), assetId.toString(), asset.name, asset.name,
+                assetId.toString(), assetId.toString(), asset.name, asset.name, now.toString(),
+                assetId.toString(), assetId.toString(), asset.name, asset.name
+            )
+        ).use { cursor ->
+            while (cursor.moveToNext()) cursor.getLong(0).takeIf { it > 0L }?.let(historicalLedgerIds::add)
+        }
+        val reason = when {
+            !asset.isArchived -> AssetDeletionBlockReason.NOT_ARCHIVED
+            billCount > 0 -> AssetDeletionBlockReason.REFERENCED_BY_BILLS
+            undoCount > 0 -> AssetDeletionBlockReason.REFERENCED_BY_UNDO
+            recurringCount > 0 -> AssetDeletionBlockReason.REFERENCED_BY_RECURRING
+            defaultExpenseIds.isNotEmpty() || defaultIncomeIds.isNotEmpty() -> AssetDeletionBlockReason.USED_AS_DEFAULT
+            else -> null
+        }
+        return AssetReferenceSummary(
+            assetId = assetId,
+            billReferenceCount = billCount,
+            validUndoReferenceCount = undoCount,
+            recurringReferenceCount = recurringCount,
+            defaultExpenseLedgerIds = defaultExpenseIds,
+            defaultIncomeLedgerIds = defaultIncomeIds,
+            availableLedgerIds = availableLedgerIds,
+            historicalLedgerIds = historicalLedgerIds,
+            archived = asset.isArchived,
+            deletionBlockReason = reason
+        )
+    }
+
+    private fun clearAssetAvailabilityLinks(db: SQLiteDatabase, assetId: Long) {
+        db.delete("ledger_asset_override", "asset_id = ?", arrayOf(assetId.toString()))
+        db.delete("ledger_asset_allow", "asset_id = ?", arrayOf(assetId.toString()))
+        db.delete("asset_ledger_allow", "asset_id = ?", arrayOf(assetId.toString()))
+        db.delete("asset_ledger_policy", "asset_id = ?", arrayOf(assetId.toString()))
+    }
+
     private fun archivedAssetIsReferenced(db: SQLiteDatabase, assetId: Long, assetName: String): Boolean {
         // Retain the legacy source-name protection while also covering both IDs and legacy destinations.
         val match = "$COLUMN_RECORD_ASSET_ID = ? OR $COLUMN_RECORD_DESTINATION_ASSET_ID = ? OR " +
             "$COLUMN_ASSET_SOURCE = ? OR (COALESCE($COLUMN_RECORD_DESTINATION_ASSET_ID, 0) = 0 " +
             "AND $COLUMN_DESTINATION_ASSET_SOURCE = ?)"
         val args = arrayOf(assetId.toString(), assetId.toString(), assetName, assetName)
-        return db.rawQuery(
+        val referencedByRecordsOrUndo = db.rawQuery(
             "SELECT 1 FROM $TABLE_RECORDS WHERE $match UNION ALL " +
                 "SELECT 1 FROM $TABLE_RECORD_DELETION_UNDO WHERE ($match) AND $COLUMN_UNDO_EXPIRES_AT > ? LIMIT 1",
             args + args + System.currentTimeMillis().toString()
         ).use { it.moveToFirst() }
+        if (referencedByRecordsOrUndo) return true
+        val referencedByRecurring = db.rawQuery(
+            "SELECT 1 FROM $TABLE_RECURRING_RECORDS WHERE " +
+                "$COLUMN_RECURRING_ASSET_ID = ? OR $COLUMN_RECURRING_DESTINATION_ASSET_ID = ? " +
+                "OR $COLUMN_RECURRING_ASSET_SOURCE = ? OR $COLUMN_RECURRING_DESTINATION_ASSET_SOURCE = ? LIMIT 1",
+            arrayOf(
+                assetId.toString(), assetId.toString(), assetName, assetName
+            )
+        ).use { it.moveToFirst() }
+        if (referencedByRecurring) return true
+        return com.example.cardtally.util.DefaultRecordAssetPreferences
+            .referencingLedgerIds(appContext, assetId, forIncome = false).isNotEmpty() ||
+            com.example.cardtally.util.DefaultRecordAssetPreferences
+                .referencingLedgerIds(appContext, assetId, forIncome = true).isNotEmpty()
     }
 
     private fun assetNameIsReferenced(db: SQLiteDatabase, assetName: String): Boolean {
@@ -1715,8 +2165,21 @@ class DatabaseHelper(
         updatedAt: Long = 0L
     ): Long = aiChatRepository.addSession(title, createdAt, updatedAt, currentLedgerId())
 
-    fun getAiChatSessions(): List<AiChatSession> = aiChatRepository.getSessions()
-        .filter { it.ledgerId == null || it.ledgerId == currentLedgerId() }
+    fun getAiChatSessions(archived: Boolean = false): List<AiChatSession> =
+        aiChatRepository.getSessions(archived)
+            .filter { it.ledgerId == null || it.ledgerId == currentLedgerId() }
+
+    fun archiveAiChatSession(id: Long, archivedAt: Long = System.currentTimeMillis()): Boolean =
+        aiChatRepository.archiveSession(id, currentLedgerId(), archivedAt)
+
+    fun unarchiveAiChatSession(id: Long, restoredAt: Long = System.currentTimeMillis()): Boolean =
+        aiChatRepository.unarchiveSession(id, currentLedgerId(), restoredAt)
+
+    fun archiveEligibleAiChatSessions(
+        nowMillis: Long,
+        retentionDays: Int,
+        protectedSessionIds: Set<Long>
+    ): Int = aiChatRepository.archiveEligibleSessions(nowMillis, retentionDays, protectedSessionIds)
 
     fun bindAiChatSession(id: Long, ledgerId: Long): Boolean {
         require(getLedgers().any { it.id == ledgerId })
@@ -1767,7 +2230,7 @@ class DatabaseHelper(
         AiChatThumbnailCoordinator.cancelPendingForSession(sessionId)
         val tokens = aiChatRepository.getMessages(sessionId)
             .mapNotNull { it.localThumbnail }.distinct()
-        val deleted = aiChatRepository.deleteSession(sessionId)
+        val deleted = aiChatRepository.deleteSession(sessionId, currentLedgerId())
         if (deleted) tokens.forEach { AiChatThumbnailStore.delete(appContext, it) }
         return deleted
     }

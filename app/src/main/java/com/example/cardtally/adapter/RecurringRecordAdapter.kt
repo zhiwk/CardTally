@@ -19,7 +19,8 @@ class RecurringRecordAdapter(
     private var items: List<RecurringRecord>,
     private val onClick: (RecurringRecord) -> Unit,
     private val onEnabledChanged: (RecurringRecord, Boolean) -> Unit,
-    private val ledgerNameFor: (Long) -> String = { "" }
+    private val ledgerNameFor: (Long) -> String = { "" },
+    private val accountUnavailableFor: (RecurringRecord) -> Boolean = { false }
 ) : RecyclerView.Adapter<RecurringRecordAdapter.ViewHolder>() {
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = ViewHolder(
         LayoutInflater.from(parent.context).inflate(R.layout.item_recurring_record, parent, false)
@@ -37,6 +38,7 @@ class RecurringRecordAdapter(
         private val status: View = view.findViewById(R.id.view_recurring_status)
         private val name: TextView = view.findViewById(R.id.text_recurring_name)
         private val meta: TextView = view.findViewById(R.id.text_recurring_meta)
+        private val accountWarning: TextView = view.findViewById(R.id.text_recurring_account_warning)
         private val amount: TextView = view.findViewById(R.id.text_recurring_amount)
 
         fun bind(item: RecurringRecord) {
@@ -51,6 +53,8 @@ class RecurringRecordAdapter(
             }
             val ledger = ledgerNameFor(item.ledgerId)
             meta.text = listOfNotNull(ledger.takeIf { it.isNotBlank() }, type, cycle, "下次 ${item.nextDueDate}").joinToString(" · ")
+            accountWarning.visibility = if (accountUnavailableFor(item)) View.VISIBLE else View.GONE
+            accountWarning.setOnClickListener { onClick(item) }
             amount.text = "¥${Money.formatYuan(item.amountMinor)}"
             amount.setTextColor(if (item.type == 0) IncomeExpenseColorScheme.expensePrimary(itemView.context) else IncomeExpenseColorScheme.incomePrimary(itemView.context))
             status.backgroundTintList = ColorStateList.valueOf(

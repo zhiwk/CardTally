@@ -36,6 +36,19 @@
                     android:textColor="@color/onBackground_light"
                     android:textSize="24sp"
                     android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/text_asset_ledger_filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="6dp"
+                    android:text="@string/asset_filter_all_ledgers"
+                    android:textColor="@color/onSurfaceVariant_light"
+                    android:textSize="12sp" />
                 <ImageButton
                     android:id="@+id/btn_archive"
                     android:layout_width="40dp"

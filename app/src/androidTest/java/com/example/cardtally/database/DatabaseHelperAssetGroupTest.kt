@@ -6,390 +6,422 @@ import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Record
 import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.util.LedgerSession
+import com.example.cardtally.util.DefaultRecordAssetPreferences
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * Business tests for ledger asset groups (UX14): independent vs shared group
- * creation, same-group-only atomic merge, and cross-ledger asset history.
- *
- * Runs only on the isolated verification flavor; the database is a scratch one and
- * no user data is read or written.
- */
+/** Global-asset identity and two-sided ledger availability contracts. */
 @RunWith(AndroidJUnit4::class)
 class DatabaseHelperAssetGroupTest {
+    private companion object {
+        const val DATABASE_NAME = "CardTally.db"
+    }
 
     private lateinit var context: android.content.Context
-    private lateinit var databaseHelper: DatabaseHelper
+    private lateinit var db: DatabaseHelper
 
     @Before
     fun setUp() {
         IsolatedTestGuard.requireIsolatedBuild()
         context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase(DATABASE_NAME)
-        databaseHelper = DatabaseHelper(context)
+        db = DatabaseHelper(context)
+        LedgerSession.setCurrentId(context, db.getMasterLedgerId())
     }
 
     @After
     fun tearDown() {
-        databaseHelper.close()
+        db.close()
         context.deleteDatabase(DATABASE_NAME)
+        context.getSharedPreferences("default_record_asset_prefs", 0).edit().clear().commit()
     }
 
-    private fun masterId(): Long = databaseHelper.getMasterLedgerId()
+    private fun ledger(name: String): Long = db.addLedger(name)
+    private fun account(name: String, balance: Double): Long = db.addAsset(
+        Asset(name = name, amount = balance, type = 0, categoryLabel = "Cash")
+    )
 
-    /** Ledger A sharing the master group, plus a ledger C that also shares it. */
-    private fun createSharedLedger(name: String, groupRootId: Long): Long {
-        val id = databaseHelper.createLedgerInAssetGroup(name, groupRootId)
-        assertNotNull("ledger $name must be created", id)
-        return id!!
-    }
+    @Test
+    fun allLedgersSeeOneGlobalAssetAndTotalCountsItsBalanceOnce() {
+        val master = db.getMasterLedgerId()
+        val second = ledger("Second")
+        val assetId = account("Cash", 250.0)
 
-    private fun addAssetForCurrentLedger(name: String, amount: Double): Long {
-        val id = databaseHelper.addAsset(
-            Asset(name = name, amount = amount, type = 0, categoryLabel = "Cash")
-        )
-        assertTrue("asset $name must be created", id > 0)
-        return id
-    }
-
-    private fun switchLedger(id: Long) {
-        LedgerSession.setCurrentId(context, id)
+        assertTrue(db.isAssetAvailable(master, assetId))
+        assertTrue(db.isAssetAvailable(second, assetId))
+        assertEquals(listOf(assetId), db.getAllAssets(second).map { it.id })
+        assertEquals(25_000L, db.getTotalAssetsMinor())
     }
 
     @Test
-    fun independentGroup_startsWithNoAssetsAndSharesNothing() {
-        switchLedger(masterId())
-        addAssetForCurrentLedger("Master cash", 100.0)
+    fun availabilityRequiresBothSidesAndFilterDoesNotChangeBalance() {
+        val master = db.getMasterLedgerId()
+        val second = ledger("Second")
+        val third = ledger("Third")
+        val cash = account("Cash", 90.0)
+        val bank = account("Bank", 200.0)
 
-        val independentId = databaseHelper.createLedgerInAssetGroup("独立账本", sharedSourceLedgerId = null)!!
-        switchLedger(independentId)
+        db.updateLedgerAssetAvailability(second, allAssets = false, assetIds = setOf(cash))
+        assertEquals(listOf(cash), db.getAllAssets(second).map { it.id })
+        assertTrue(db.isAssetAvailable(third, bank))
 
-        assertEquals("a new independent group must not copy assets", 0, databaseHelper.getAllAssets().size)
-        assertEquals(
-            "an independent group must not reference the master group",
-            independentId,
-            databaseHelper.getAssetGroupRootId(independentId)
-        )
+        db.updateAssetLedgerAvailability(cash, allLedgers = false, ledgerIds = setOf(master))
+        assertFalse(db.isAssetAvailable(second, cash))
+        assertEquals(emptyList<Long>(), db.getAllAssets(second).map { it.id })
+        val futureAsset = account("Future account", 15.0)
+        val futureLedger = ledger("Future ledger")
+        assertFalse(db.isAssetAvailable(second, futureAsset))
+        assertFalse(db.isAssetAvailable(futureLedger, cash))
+        assertEquals(30_500L, db.getTotalAssetsMinor())
     }
 
     @Test
-    fun sharedGroup_reusesTheSameAssetIdsAndBalances() {
-        switchLedger(masterId())
-        val assetId = addAssetForCurrentLedger("Shared cash", 250.0)
+    fun ordinaryEntryRequiresLedgerScopeButTransferAllowsAnyActiveGlobalAccounts() {
+        val master = db.getMasterLedgerId()
+        val other = ledger("Other")
+        val source = account("Source", 100.0)
+        val destination = account("Destination", 20.0)
+        db.updateAssetLedgerAvailability(source, allLedgers = false, ledgerIds = setOf(other))
+        db.updateAssetLedgerAvailability(destination, allLedgers = false, ledgerIds = setOf(other))
+        LedgerSession.setCurrentId(context, master)
 
-        val sharedId = createSharedLedger("共享账本", masterId())
-        switchLedger(sharedId)
-
-        val assets = databaseHelper.getAllAssets()
-        assertEquals("the shared group must expose exactly the same assets", 1, assets.size)
-        assertEquals(assetId, assets.first().id)
-        assertEquals(250.0, assets.first().amount, 0.0)
+        assertTrue(db.addRecord(Record(
+            date = "2026-12-25", amount = 5.0, category = "Food", assetId = source
+        )) < 0L)
+        val transferId = db.addRecord(Record(
+            date = "2026-12-25", amount = 10.0, type = 2,
+            assetId = source, destinationAssetId = destination, fee = 1.0
+        ))
+        assertTrue(transferId > 0L)
+        assertEquals(89.0, db.getAllAssets().first { it.id == source }.amount, 0.0)
+        assertEquals(30.0, db.getAllAssets().first { it.id == destination }.amount, 0.0)
     }
 
     @Test
-    fun assetGroups_areDeduplicatedByStableRootNotByMemberName() {
-        createSharedLedger("共享一号", masterId())
-        createSharedLedger("共享二号", masterId())
+    fun deletingLedgerDoesNotDeleteAssetsOrChangeTheirBalance() {
+        val second = ledger("Second")
+        val assetId = account("Global", 123.45)
+        assertTrue(db.deleteLedgers(setOf(second)))
 
-        val groups = databaseHelper.getAssetGroups()
-        val masterGroup = groups.first { it.isMaster }
-
-        assertEquals("one group row per pool root", 1, groups.size)
-        assertEquals(3, masterGroup.memberLedgerIds.size)
-        assertTrue(masterGroup.memberLedgerIds.contains(masterId()))
-
-        val independent = databaseHelper.createLedgerInAssetGroup("独立", null)!!
-        assertEquals("an independent group must appear as its own row", 2, databaseHelper.getAssetGroups().size)
-        assertFalse(databaseHelper.getAssetGroups().first { it.rootLedgerId == independent }.isMaster)
+        assertEquals(1, db.getAllAssets().count { it.id == assetId })
+        assertEquals(12_345L, db.getTotalAssetsMinor())
     }
 
     @Test
-    fun merge_sameGroup_movesRecordsAndKeepsAssetIdsAndBalances() {
-        switchLedger(masterId())
-        val assetId = addAssetForCurrentLedger("Shared cash", 100.0)
-        // An asset that belongs to a *different* group must never move.
-        switchLedger(masterId())
-        val otherGroupLedger = databaseHelper.createLedgerInAssetGroup("旁支", null)!!
-        switchLedger(otherGroupLedger)
-        val otherGroupAssetId = addAssetForCurrentLedger("旁支资产", 55.0)
+    fun mergeAcrossFormerAssetGroupsIsAllowedAndDoesNotDuplicateAssets() {
+        val master = db.getMasterLedgerId()
+        val source = db.createLedgerInAssetGroup("Source", null)!!
+        val target = db.createLedgerInAssetGroup("Target", master)!!
+        val assetId = account("Once", 50.0)
 
-        val sourceId = createSharedLedger("源账本", masterId())
-        val targetId = createSharedLedger("目标账本", masterId())
-
-        switchLedger(sourceId)
-        val sourceRecordId = databaseHelper.addRecord(
-            Record(date = "2026-09-01", amount = 40.0, category = "餐饮", type = 0, assetId = assetId)
-        )
-        switchLedger(targetId)
-        val targetRecordId = databaseHelper.addRecord(
-            Record(date = "2026-09-02", amount = 60.0, category = "餐饮", type = 0, assetId = assetId)
-        )
-
-        assertEquals(
-            DatabaseHelper.LedgerMergeFailure.NONE,
-            databaseHelper.validateLedgerMerge(sourceId, targetId)
-        )
-        // Records already applied their asset effect, so capture the real balance
-        // and prove the merge itself does not touch it.
-        switchLedger(targetId)
-        val balanceBeforeMerge = databaseHelper.getAllAssets().first().amount
-        switchLedger(sourceId)
-
-        assertTrue(databaseHelper.mergeLedgerInto(sourceId, targetId))
-
-        assertNull("source ledger must be gone", databaseHelper.getLedgers().firstOrNull { it.id == sourceId })
-        assertEquals("target must keep both records", 2, databaseHelper.getLedgerRecordCount(targetId))
-
-        // Locate the merged record by its immutable id and confirm it now belongs to
-        // the target, with its amount and category intact.
-        val mergedRecord = databaseHelper.getAllRecordsByAssetId(assetId).firstOrNull { it.id == sourceRecordId }
-        assertNotNull("the merged record must still exist under its original id", mergedRecord)
-        assertEquals("the merged record must now belong to the target", targetId, mergedRecord?.ledgerId)
-        assertEquals(40.0, mergedRecord?.amount ?: 0.0, 0.0)
-        assertEquals("餐饮", mergedRecord?.category)
-        assertEquals(targetRecordId, databaseHelper.getAllRecordsByAssetId(assetId).first { it.amount == 60.0 }.id)
-
-        switchLedger(targetId)
-        val assets = databaseHelper.getAllAssets()
-        assertEquals("asset count must not change", 1, assets.size)
-        assertEquals("asset id must not change", assetId, assets.first().id)
-        assertEquals("balance must not change", balanceBeforeMerge, assets.first().amount, 0.0)
-
-        // The unrelated group keeps its own asset and its own root.
-        switchLedger(otherGroupLedger)
-        assertEquals(1, databaseHelper.getAllAssets().size)
-        assertEquals(otherGroupAssetId, databaseHelper.getAllAssets().first().id)
-        assertEquals(otherGroupLedger, databaseHelper.getAssetGroupRootId(otherGroupLedger))
+        assertEquals(DatabaseHelper.LedgerMergeFailure.NONE, db.validateLedgerMerge(source, target))
+        assertTrue(db.mergeLedgerInto(source, target))
+        assertEquals(1, db.getAllAssets().count { it.id == assetId })
+        assertEquals(5_000L, db.getTotalAssetsMinor())
     }
 
     @Test
-    fun merge_rejectionsDoNotWriteAnything() {
-        val independentId = databaseHelper.createLedgerInAssetGroup("独立", null)!!
-        val master = masterId()
+    fun legacyGlobalDefaultMovesOnlyToThePreviouslyActiveLedger() {
+        val master = db.getMasterLedgerId()
+        val other = ledger("Other")
+        val assetId = account("Default", 10.0)
+        context.getSharedPreferences("default_record_asset_prefs", 0).edit()
+            .clear().putLong("default_expense_asset_id", assetId).commit()
 
-        assertEquals(
-            DatabaseHelper.LedgerMergeFailure.CROSS_GROUP,
-            databaseHelper.validateLedgerMerge(independentId, master)
-        )
-        assertEquals(
-            DatabaseHelper.LedgerMergeFailure.MASTER_AS_SOURCE,
-            databaseHelper.validateLedgerMerge(master, independentId)
-        )
-        assertEquals(
-            DatabaseHelper.LedgerMergeFailure.SAME_LEDGER,
-            databaseHelper.validateLedgerMerge(master, master)
-        )
-        assertEquals(
-            DatabaseHelper.LedgerMergeFailure.MISSING_LEDGER,
-            databaseHelper.validateLedgerMerge(9999L, master)
-        )
+        DefaultRecordAssetPreferences.migrateLegacyDefaultToLedger(context, master)
 
-        assertFalse(databaseHelper.mergeLedgerInto(independentId, master))
-        assertFalse(databaseHelper.mergeLedgerInto(master, independentId))
-        assertEquals("no ledger may be removed by a rejected merge", 2, databaseHelper.getLedgers().size)
+        assertEquals(assetId, DefaultRecordAssetPreferences.getExpenseAssetId(context, master))
+        assertEquals(null, DefaultRecordAssetPreferences.getExpenseAssetId(context, other))
+    }
 
-        val sourceA = createSharedLedger("批量来源A", master)
-        val sourceB = createSharedLedger("批量来源B", master)
-        switchLedger(sourceA)
-        databaseHelper.addRecord(Record(date = "2026-09-01", amount = 10.0, category = "餐饮", type = 0))
-        val before = databaseHelper.getLedgers().map { it.id }.toSet()
-        assertFalse(databaseHelper.mergeLedgersInto(emptySet(), master))
-        assertFalse(databaseHelper.mergeLedgersInto(setOf(sourceA, master), master))
-        assertFalse(databaseHelper.mergeLedgersInto(setOf(sourceA, independentId), master))
-        assertFalse(databaseHelper.mergeLedgersInto(setOf(sourceA, 9999L), master))
-        assertFalse(databaseHelper.mergeLedgersInto(setOf(sourceA, master), sourceB))
-        assertEquals(before, databaseHelper.getLedgers().map { it.id }.toSet())
-        assertEquals(1, databaseHelper.getLedgerRecordCount(sourceA))
+    @Test
+    fun v47UpgradeClearsLegacyPoolScopesAndKeepsAssetData() {
+        val master = db.getMasterLedgerId()
+        val shared = db.createLedgerInAssetGroup("Shared", master)!!
+        val independent = db.addLedger("Independent")
+        val sharedAsset = account("Shared cash", 80.0)
+        LedgerSession.setCurrentId(context, independent)
+        val independentAsset = account("Private cash", 40.0)
+        LedgerSession.setCurrentId(context, shared)
+        val archivedAsset = account("Archived cash", 30.0)
+        db.archiveAsset(archivedAsset)
+        val recordId = db.addRecord(Record(
+            date = "2026-12-25", amount = 5.0, category = "Food", assetId = sharedAsset
+        ))
+        assertTrue(recordId > 0L)
+        val ledgerIds = db.getLedgers().map { it.id }.toSet()
+        val activeAssetIds = db.getAllAssets().map { it.id }.toSet()
+        val archivedAssetIds = db.getArchivedAssets().map { it.id }.toSet()
+        assertEquals(12_000L, db.getTotalAssetsMinor())
 
-        // Fail after A has already moved, proving that writes from earlier sources roll back too.
-        databaseHelper.writableDatabase.execSQL("CREATE TRIGGER fail_batch_merge BEFORE DELETE ON ledgers WHEN OLD.id = $sourceB BEGIN SELECT RAISE(ABORT, 'injected'); END")
-        try {
-            assertFalse(databaseHelper.mergeLedgersInto(linkedSetOf(sourceA, sourceB), master))
-            assertEquals(before, databaseHelper.getLedgers().map { it.id }.toSet())
-            assertEquals(1, databaseHelper.getLedgerRecordCount(sourceA))
-            assertEquals(0, databaseHelper.getLedgerRecordCount(master))
-            assertEquals(master, databaseHelper.getAssetGroupRootId(sourceA))
-        } finally {
-            databaseHelper.writableDatabase.execSQL("DROP TRIGGER fail_batch_merge")
+        db.close()
+        context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { oldDb ->
+            oldDb.execSQL("DROP TABLE asset_ledger_allow")
+            oldDb.execSQL("DROP TABLE asset_ledger_policy")
+            oldDb.execSQL("DROP TABLE ledger_asset_allow")
+            oldDb.execSQL("DROP TABLE ledger_asset_policy")
+            oldDb.execSQL("DROP TABLE IF EXISTS ledger_asset_override")
+            oldDb.version = 47
         }
-        assertTrue(databaseHelper.mergeLedgersInto(setOf(sourceA, sourceB), master))
-        assertEquals(1, databaseHelper.getLedgerRecordCount(master))
-        assertFalse(databaseHelper.getLedgers().any { it.id == sourceA || it.id == sourceB })
-    }
+        db = DatabaseHelper(context)
 
-    @Test
-    fun merge_nonRootSource_keepsAThirdLedgerInTheSameGroup() {
-        switchLedger(masterId())
-        val assetId = addAssetForCurrentLedger("Shared cash", 500.0)
-
-        val sourceId = createSharedLedger("源账本", masterId())
-        val targetId = createSharedLedger("目标账本", masterId())
-        val thirdId = createSharedLedger("第三账本", masterId())
-
-        switchLedger(sourceId)
-        databaseHelper.addRecord(
-            Record(date = "2026-09-03", amount = 10.0, category = "餐饮", type = 0, assetId = assetId)
-        )
-
-        assertTrue(databaseHelper.mergeLedgerInto(sourceId, targetId))
-
-        assertEquals("the third ledger must still see the same pool", masterId(), databaseHelper.getAssetGroupRootId(thirdId))
+        assertEquals(ledgerIds, db.getLedgers().map { it.id }.toSet())
+        assertEquals(activeAssetIds, db.getAllAssets().map { it.id }.toSet())
+        assertEquals(archivedAssetIds, db.getArchivedAssets().map { it.id }.toSet())
+        assertEquals(setOf(sharedAsset, independentAsset), db.getAllAssets(shared).map { it.id }.toSet())
+        assertEquals(setOf(sharedAsset, independentAsset), db.getAllAssets(independent).map { it.id }.toSet())
+        assertEquals(12_000L, db.getTotalAssetsMinor())
+        DatabaseHelper(context, shared).use { scoped ->
+            val record = scoped.getRecordById(recordId)
+            assertEquals(recordId, record?.id)
+            assertEquals(sharedAsset, record?.assetId)
+        }
+        assertAllAvailabilityTablesEmpty()
+        assertTrue(db.unarchiveAsset(archivedAsset))
         assertEquals(
-            listOf(thirdId),
-            databaseHelper.getAssetGroupMemberIds(thirdId).filter { it != masterId() && it != targetId }
+            setOf(sharedAsset, independentAsset, archivedAsset),
+            db.getAllAssets(independent).map { it.id }.toSet()
         )
-        switchLedger(thirdId)
-        assertEquals(1, databaseHelper.getAllAssets().size)
-        assertEquals(assetId, databaseHelper.getAllAssets().first().id)
+        assertEquals(15_000L, db.getTotalAssetsMinor())
     }
 
     @Test
-    fun merge_rootSourceWithAThirdMember_repointsSurvivingReferences() {
-        switchLedger(masterId())
-        val assetId = addAssetForCurrentLedger("Shared cash", 700.0)
-        // The master ledger is the permanent pool root, so exercise the root-source
-        // path with a non-master root group instead.
-        val rootId = databaseHelper.createLedgerInAssetGroup("自建根", null)!!
-        switchLedger(rootId)
-        val ownAssetId = addAssetForCurrentLedger("自建资产", 300.0)
+    fun v50UpgradeClearsBothPolicySidesAndOverridesWhileKeepingData() {
+        val master = db.getMasterLedgerId()
+        val second = ledger("Second")
+        val restricted = account("Restricted", 75.0)
+        val other = account("Other", 20.0)
+        val archived = account("Archived", 25.0)
+        db.updateLedgerAssetAvailability(second, allAssets = false, assetIds = setOf(restricted, other))
+        db.updateAssetLedgerAvailability(restricted, allLedgers = false, ledgerIds = setOf(master))
+        db.updateAssetLedgerAvailability(archived, allLedgers = false, ledgerIds = setOf(second))
+        db.archiveAsset(archived)
+        val recordId = db.addRecord(Record(
+            date = "2026-12-25", amount = 10.0, category = "Food", assetId = restricted
+        ))
+        assertTrue(recordId > 0L)
+        val ledgerIds = db.getLedgers().map { it.id }.toSet()
+        val assetIds = (db.getAllAssets() + db.getArchivedAssets()).map { it.id }.toSet()
+        val archivedIds = db.getArchivedAssets().map { it.id }.toSet()
+        assertEquals(8_500L, db.getTotalAssetsMinor())
+        assertTrue(tableCount("ledger_asset_policy") > 0)
+        assertTrue(tableCount("ledger_asset_allow") > 0)
+        assertTrue(tableCount("asset_ledger_policy") > 0)
+        assertTrue(tableCount("asset_ledger_allow") > 0)
+        assertTrue(tableCount("ledger_asset_override") > 0)
 
-        val memberB = createSharedLedger("成员B", rootId)
-        val memberC = createSharedLedger("成员C", rootId)
-        val memberD = createSharedLedger("成员D", rootId)
-        databaseHelper.addRecord(Record(date = "2026-09-01", amount = 10.0, category = "餐饮", type = 0, assetId = ownAssetId))
-        switchLedger(memberD)
-        databaseHelper.addRecord(Record(date = "2026-09-02", amount = 20.0, category = "餐饮", type = 0, assetId = ownAssetId))
-        val balanceBeforeMerge = databaseHelper.getAllAssets().single().amount
+        db.close()
+        context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { oldDb -> oldDb.version = 50 }
+        db = DatabaseHelper(context)
 
-        assertTrue(databaseHelper.mergeLedgersInto(linkedSetOf(rootId, memberD), memberB))
-
-        assertNull(databaseHelper.getLedgers().firstOrNull { it.id == rootId })
-        assertNull(databaseHelper.getLedgers().firstOrNull { it.id == memberD })
-        assertEquals(2, databaseHelper.getLedgerRecordCount(memberB))
-        assertTrue(databaseHelper.getAllRecordsByAssetId(ownAssetId).all { it.ledgerId == memberB })
-        assertEquals("B becomes the kept root", memberB, databaseHelper.getAssetGroupRootId(memberB))
-        assertEquals("C must still resolve into the same group", memberB, databaseHelper.getAssetGroupRootId(memberC))
-        switchLedger(memberC)
-        val assets = databaseHelper.getAllAssets()
-        assertEquals(1, assets.size)
-        assertEquals(ownAssetId, assets.first().id)
-        assertEquals(balanceBeforeMerge, assets.first().amount, 0.0)
-        // The master group is untouched by that merge.
-        switchLedger(masterId())
-        val masterAssets = databaseHelper.getAllAssets()
-        assertEquals(1, masterAssets.size)
-        assertEquals(assetId, masterAssets.first().id)
-        assertEquals(masterId(), databaseHelper.getAssetGroupRootId(masterId()))
+        assertAllAvailabilityTablesEmpty()
+        assertEquals(ledgerIds, db.getLedgers().map { it.id }.toSet())
+        assertEquals(assetIds, (db.getAllAssets() + db.getArchivedAssets()).map { it.id }.toSet())
+        assertEquals(archivedIds, db.getArchivedAssets().map { it.id }.toSet())
+        assertEquals(setOf(restricted, other), db.getAllAssets(master).map { it.id }.toSet())
+        assertEquals(setOf(restricted, other), db.getAllAssets(second).map { it.id }.toSet())
+        assertEquals(8_500L, db.getTotalAssetsMinor())
+        DatabaseHelper(context, master).use { scoped ->
+            val record = scoped.getRecordById(recordId)
+            assertEquals(recordId, record?.id)
+            assertEquals(restricted, record?.assetId)
+        }
+        assertTrue(db.unarchiveAsset(archived))
+        assertEquals(setOf(restricted, other, archived), db.getAllAssets(second).map { it.id }.toSet())
+        assertEquals(11_000L, db.getTotalAssetsMinor())
     }
 
     @Test
-    fun repeatedMerge_isRejectedWithoutExtraWrites() {
-        val sourceId = createSharedLedger("源账本", masterId())
-        val targetId = createSharedLedger("目标账本", masterId())
-        switchLedger(sourceId)
-        databaseHelper.addRecord(Record(date = "2026-09-04", amount = 12.0, category = "餐饮", type = 0))
+    fun v51MigrationRunsOnceAndKeepsLaterManualRestrictionsAcrossReopen() {
+        val master = db.getMasterLedgerId()
+        val second = ledger("Second")
+        val cash = account("Cash", 50.0)
+        val bank = account("Bank", 30.0)
+        db.updateLedgerAssetAvailability(second, allAssets = false, assetIds = setOf(cash))
+        assertFalse(db.isAssetAvailable(second, bank))
+        db.close()
+        context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { it.version = 50 }
+        db = DatabaseHelper(context)
 
-        assertTrue(databaseHelper.mergeLedgerInto(sourceId, targetId))
-        val recordsAfterFirst = databaseHelper.getLedgerRecordCount(targetId)
+        assertTrue(db.isAssetAvailable(second, cash))
+        assertTrue(db.isAssetAvailable(second, bank))
+        assertAllAvailabilityTablesEmpty()
+        AssetAvailabilityRepository.clearAllPolicies(db.writableDatabase)
 
-        assertFalse("a repeated merge must be rejected", databaseHelper.mergeLedgerInto(sourceId, targetId))
-        assertEquals(recordsAfterFirst, databaseHelper.getLedgerRecordCount(targetId))
+        db.updateLedgerAssetAvailability(second, allAssets = false, assetIds = setOf(cash))
+        db.updateAssetLedgerAvailability(bank, allLedgers = false, ledgerIds = setOf(master))
+        assertFalse(db.isAssetAvailable(second, bank))
+        assertTrue(db.isAssetAvailable(second, cash))
+        db.close()
+        db = DatabaseHelper(context)
+
+        assertFalse(db.isAssetAvailable(second, bank))
+        assertTrue(db.isAssetAvailable(second, cash))
+        assertTrue(db.isAssetAvailable(master, bank))
     }
 
     @Test
-    fun allRecordsByAssetId_collectsEveryLedgerOnceAndIgnoresSameNamedAssets() {
-        switchLedger(masterId())
-        val sharedAssetId = addAssetForCurrentLedger("现金", 0.0)
-        val otherGroupLedger = databaseHelper.createLedgerInAssetGroup("另一组", null)!!
-        switchLedger(otherGroupLedger)
-        val sameNamedAssetId = addAssetForCurrentLedger("现金", 0.0)
-        assertFalse(sharedAssetId == sameNamedAssetId)
+    fun freshInstallationAndFutureObjectsDefaultToAllLedgers() {
+        val master = db.getMasterLedgerId()
+        val first = account("First", 10.0)
+        val secondLedger = ledger("Second")
+        val second = account("Second", 20.0)
+        val archived = account("Archived", 30.0)
+        db.archiveAsset(archived)
+        val futureLedger = ledger("Future")
 
-        val ledgerA = createSharedLedger("A账本", masterId())
-        val ledgerB = createSharedLedger("B账本", masterId())
-
-        switchLedger(ledgerA)
-        databaseHelper.addRecord(
-            Record(date = "2026-09-05", amount = 10.0, category = "餐饮", type = 0, assetId = sharedAssetId)
-        )
-        switchLedger(ledgerB)
-        databaseHelper.addRecord(
-            Record(date = "2026-09-06", amount = 20.0, category = "餐饮", type = 1, assetId = sharedAssetId)
-        )
-        // A transfer between two assets inside the shared group: it must appear once.
-        switchLedger(ledgerB)
-        databaseHelper.addRecord(
-            Record(
-                date = "2026-09-07",
-                amount = 30.0,
-                category = "转账",
-                type = 2,
-                assetId = sharedAssetId,
-                destinationAssetId = sharedAssetId
-            )
-        )
-        switchLedger(otherGroupLedger)
-        databaseHelper.addRecord(
-            Record(date = "2026-09-08", amount = 99.0, category = "餐饮", type = 0, assetId = sameNamedAssetId)
-        )
-
-        switchLedger(masterId())
-        val history = databaseHelper.getAllRecordsByAssetId(sharedAssetId)
-
-        assertEquals("same-asset transfers are rejected, so each valid record appears once", 2, history.size)
+        assertEquals(setOf(second), db.getAllAssets(futureLedger).map { it.id }.toSet())
+        assertTrue(db.isAssetAvailable(master, first))
+        assertTrue(db.isAssetAvailable(secondLedger, first))
+        assertTrue(db.isAssetAvailable(futureLedger, first))
+        assertTrue(db.isAssetAvailable(master, second))
+        assertTrue(db.isAssetAvailable(secondLedger, second))
+        assertTrue(db.isAssetAvailable(futureLedger, second))
+        assertTrue(db.getAllAssets(futureLedger).none { it.id == archived })
+        assertAllAvailabilityTablesEmpty()
+        assertTrue(db.unarchiveAsset(archived))
         assertEquals(
-            "records must not be filtered by the current ledger",
-            setOf(ledgerA, ledgerB),
-            history.mapNotNull { it.ledgerId }.toSet()
+            setOf(first, second, archived),
+            db.getAllAssets(futureLedger).map { it.id }.toSet()
         )
-        assertFalse(
-            "the same-named asset from another group must not leak in",
-            history.any { it.amount == 99.0 }
-        )
-
-        val names = databaseHelper.getLedgerNamesByIds(history.mapNotNull { it.ledgerId }.toSet())
-        assertEquals("A账本", names[ledgerA])
-        assertEquals("B账本", names[ledgerB])
     }
 
     @Test
-    fun assetHistory_localFallbackStillScopesToTheCurrentLedger() {
-        switchLedger(masterId())
-        val assetId = addAssetForCurrentLedger("现金", 0.0)
-        val otherLedger = createSharedLedger("另一账本", masterId())
-
-        switchLedger(masterId())
-        databaseHelper.addRecord(
-            Record(date = "2026-09-09", amount = 5.0, category = "餐饮", type = 0, assetId = assetId)
-        )
-        switchLedger(otherLedger)
-        databaseHelper.addRecord(
-            Record(date = "2026-09-10", amount = 7.0, category = "餐饮", type = 0, assetId = assetId)
-        )
-
-        switchLedger(masterId())
-        assertEquals("the legacy scoped query keeps its ledger filter", 1, databaseHelper.getRecordsByAssetId(assetId).size)
-        assertEquals("the cross-ledger query sees both", 2, databaseHelper.getAllRecordsByAssetId(assetId).size)
+    fun archivedAssetRestoresToDefaultAllLedgers() {
+        val master = db.getMasterLedgerId()
+        val second = ledger("Second")
+        val third = ledger("Third")
+        val cash = account("Cash", 42.0)
+        db.updateAssetLedgerAvailability(cash, allLedgers = false, ledgerIds = setOf(master))
+        assertFalse(db.isAssetAvailable(second, cash))
+        db.archiveAsset(cash)
+        assertTrue(db.getAllAssets().isEmpty())
+        assertTrue(db.getArchivedAssets().any { it.id == cash && it.isArchived })
+        assertEquals(0L, db.getTotalAssetsMinor())
+        assertTrue(db.unarchiveAsset(cash))
+        assertTrue(db.isAssetAvailable(master, cash))
+        assertTrue(db.isAssetAvailable(second, cash))
+        assertTrue(db.isAssetAvailable(third, cash))
+        assertEquals(4_200L, db.getTotalAssetsMinor())
     }
 
     @Test
-    fun createLedgerInAssetGroup_failsForAnUnknownSourceWithoutLeavingALedger() {
-        val before = databaseHelper.getLedgers().size
-        val result = databaseHelper.createLedgerInAssetGroup("坏账本", sharedSourceLedgerId = 424242L)
+    fun allScopePreviewListsExistingExceptionsAndCancelKeepsThemUntouched() {
+        val targetLedger = ledger("Target")
+        val cash = account("Cash", 50.0)
+        db.writableDatabase.execSQL(
+            "INSERT INTO ledger_asset_override(ledger_id, asset_id, allowed) VALUES (?, ?, 1)",
+            arrayOf(targetLedger, cash)
+        )
 
-        assertNull(result)
-        assertEquals("a failed create must not leave a ledger behind", before, databaseHelper.getLedgers().size)
+        val preview = db.previewLedgerAssetAvailability(
+            targetLedger, allAssets = true, assetIds = emptySet()
+        )
+
+        assertTrue(preview.hasChanges)
+        assertTrue(preview.addedNames.isEmpty())
+        assertTrue(preview.removedNames.isEmpty())
+        assertEquals(listOf("Cash"), preview.explicitOverrideNames)
+        assertEquals(listOf("Cash"), preview.explicitOverrideAllowedNames)
+        assertTrue(preview.explicitOverrideDeniedNames.isEmpty())
+        assertEquals(1, overrideCount(targetLedger, cash))
+        // A cancelled confirmation never calls applyAssetAvailabilityChange.
+        assertEquals(1, overrideCount(targetLedger, cash))
+        assertTrue(db.applyAssetAvailabilityChange(preview))
+        assertEquals(0, overrideCount(targetLedger, cash))
+
+        val futureOnly = db.previewLedgerAssetAvailability(
+            targetLedger, allAssets = false, assetIds = setOf(cash)
+        )
+        assertTrue(futureOnly.hasChanges)
+        assertTrue(futureOnly.addedNames.isEmpty())
+        assertTrue(futureOnly.removedNames.isEmpty())
+        assertFalse(futureOnly.targetAll)
+        // The unchanged current count still previews a future-range change without writing.
+        assertTrue(db.isLedgerAssetScopeAll(targetLedger))
     }
 
-    companion object {
-        private const val DATABASE_NAME = "CardTally.db"
+    @Test
+    fun specifiedScopePreviewListsRemovedPairsAndSyncsBothEndpointsAtomically() {
+        val targetLedger = ledger("Target")
+        val cash = account("Cash", 50.0)
+        val bank = account("Bank", 100.0)
+
+        val preview = db.previewLedgerAssetAvailability(
+            targetLedger, allAssets = false, assetIds = setOf(cash)
+        )
+
+        assertTrue(preview.hasChanges)
+        assertTrue(preview.addedNames.isEmpty())
+        assertEquals(listOf("Bank"), preview.removedNames)
+        assertTrue(db.getAllAssets(targetLedger).any { it.id == bank })
+        assertTrue(db.applyAssetAvailabilityChange(preview))
+
+        assertEquals(setOf(cash), db.getLedgerAssetAllowList(targetLedger))
+        assertTrue(targetLedger in db.getAssetLedgerAllowList(cash).orEmpty())
+        assertFalse(targetLedger in db.getAssetLedgerAllowList(bank).orEmpty())
+    }
+
+    @Test
+    fun assetSideSpecificAndAllPreviewsRemainReadOnlyUntilConfirmed() {
+        val targetLedger = ledger("Target")
+        val cash = account("Cash", 50.0)
+        val specified = db.previewAssetLedgerAvailability(
+            cash, allLedgers = false, ledgerIds = setOf(masterId())
+        )
+        assertEquals(listOf("Target"), specified.removedNames)
+        assertTrue(db.isAssetAvailable(targetLedger, cash))
+        assertTrue(db.applyAssetAvailabilityChange(specified))
+        assertFalse(db.isAssetAvailable(targetLedger, cash))
+
+        val allPreview = db.previewAssetLedgerAvailability(
+            cash, allLedgers = true, ledgerIds = emptySet()
+        )
+        assertTrue(allPreview.targetAll)
+        assertEquals(listOf("Target"), allPreview.addedNames)
+        assertTrue(allPreview.explicitOverrideDeniedNames.contains("Target"))
+        assertFalse(db.isAssetAvailable(targetLedger, cash))
+        assertTrue(db.applyAssetAvailabilityChange(allPreview))
+        assertTrue(db.isAssetAvailable(targetLedger, cash))
+    }
+
+    @Test
+    fun staleAvailabilityPreviewRefusesToApplyWithoutOverwritingConcurrentScope() {
+        val targetLedger = ledger("Target")
+        val cash = account("Cash", 50.0)
+        val preview = db.previewLedgerAssetAvailability(
+            targetLedger, allAssets = false, assetIds = setOf(cash)
+        )
+        db.updateAssetLedgerAvailability(cash, allLedgers = false, ledgerIds = setOf(masterId()))
+
+        assertFalse(db.applyAssetAvailabilityChange(preview))
+        assertTrue(db.isLedgerAssetScopeAll(targetLedger))
+        assertFalse(db.isAssetAvailable(targetLedger, cash))
+        assertTrue(db.isAssetAvailable(masterId(), cash))
+    }
+
+    private fun overrideCount(ledgerId: Long, assetId: Long): Int =
+        db.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM ledger_asset_override WHERE ledger_id = ? AND asset_id = ?",
+            arrayOf(ledgerId.toString(), assetId.toString())
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    private fun tableCount(table: String): Int =
+        db.readableDatabase.rawQuery("SELECT COUNT(*) FROM $table", null).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+
+    private fun assertAllAvailabilityTablesEmpty() {
+        listOf(
+            "ledger_asset_policy", "ledger_asset_allow", "asset_ledger_policy",
+            "asset_ledger_allow", "ledger_asset_override"
+        ).forEach { table ->
+            assertEquals("$table should be empty", 0, tableCount(table))
+        }
     }
 }

@@ -4,10 +4,11 @@ package com.example.cardtally.util
 internal fun expectedPreferenceType(name: String, key: String): String? = when (name) {
     "ai_assistant_settings_prefs" -> when (key) {
         "ai_assistant_enabled", "explicit_api_config", "record_tools_enabled",
-        "new_session_on_entry" -> "boolean"
+        "new_session_on_entry", "auto_archive_enabled", "text_directory_sharing" -> "boolean"
         "active_session_id" -> "long"
         // compression_target_tokens is a legacy editable setting kept restorable but ignored.
-        "context_window_tokens", "compression_trigger_percent", "compression_target_tokens" -> "int"
+        "context_window_tokens", "compression_trigger_percent", "compression_target_tokens",
+        "auto_archive_days" -> "int"
         "ai_api_key", "minimax_model", "minimax_base_url", "thinking_effort",
         "assistant_prompt" -> "string"
         else -> null
@@ -17,7 +18,7 @@ internal fun expectedPreferenceType(name: String, key: String): String? = when (
         "startup_destination" -> "string"
         else -> null
     }
-    "asset_display_prefs" -> if (key == "show_asset_enabled") "boolean" else null
+    "asset_display_prefs" -> if (key == "show_asset_enabled" || key.startsWith("asset_section_expanded_")) "boolean" else null
     "scroll_top_fab_prefs" -> if (key == "scroll_top_fab_enabled") "boolean" else null
     "category_hierarchy_settings_prefs" -> if (key == "category_hierarchy_max_depth") "int" else null
     "record_photo_settings" -> if (key == "max_photos_per_record") "int" else null
@@ -51,3 +52,7 @@ internal fun expectedPreferenceType(name: String, key: String): String? = when (
     }
     else -> null
 }
+
+internal fun isNonRestorablePreferenceKey(name: String, key: String): Boolean =
+    name == "ai_assistant_settings_prefs" &&
+        key in setOf("text_directory_consent_state", "text_directory_consent_scope")
