@@ -1,6 +1,7 @@
 package com.example.cardtally
 
 import android.content.Context
+import android.view.View
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -249,6 +250,37 @@ class AssetRecordsRefreshTest {
         }
         mark("scenario:closed")
         mark("finished")
+    }
+
+    @Test
+    fun assetDetailShowsCompactScopeAndHistoryFilterEntries() {
+        mark("scope-filter:start")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            onActivity(scenario, "scope-filter-assert") { activity ->
+                val fragment = currentAssetFragment(activity)
+                val root = fragment.requireView()
+                assertEquals("Flow fixture wallet",
+                    root.findViewById<TextView>(R.id.text_asset_info).text.toString())
+                assertTrue(root.findViewById<TextView>(R.id.text_asset_availability).text.isNotBlank())
+                assertTrue(root.findViewById<TextView>(R.id.text_asset_history_ledger_filter).text.isNotBlank())
+                root.findViewById<View>(R.id.text_asset_availability).performClick()
+            }
+            waitIdle("idle-after-scope-sheet")
+            onActivity(scenario, "close-scope-sheet") { activity ->
+                activity.onBackPressedDispatcher.onBackPressed()
+            }
+            waitIdle("idle-after-close-scope-sheet")
+            onActivity(scenario, "history-filter-open") { activity ->
+                currentAssetFragment(activity).requireView()
+                    .findViewById<View>(R.id.text_asset_history_ledger_filter).performClick()
+            }
+            waitIdle("idle-after-filter-sheet")
+            onActivity(scenario, "scope-filter-still-mounted") { activity ->
+                assertTrue(currentAssetFragment(activity).isAdded)
+            }
+        }
+        mark("scope-filter:done")
     }
 
     @Test

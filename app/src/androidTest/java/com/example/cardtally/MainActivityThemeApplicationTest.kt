@@ -57,6 +57,11 @@ class MainActivityThemeApplicationTest {
                 val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
                 assertEquals(true, fragment is SettingsFragment)
                 assertEquals(darkBackground, (fragment?.view?.background as ColorDrawable).color)
+                val ledgerEntry = fragment!!.requireView().findViewById<android.view.ViewGroup>(R.id.card_ledger_management)
+                assertEquals(
+                    activity.getString(R.string.ledger_direct_title),
+                    (ledgerEntry.getChildAt(0) as android.widget.TextView).text.toString()
+                )
                 assertEquals(R.id.nav_settings, activity.findViewById<BottomNavigationView>(R.id.bottom_navigation).selectedItemId)
             }
             scenario.onActivity { activity ->

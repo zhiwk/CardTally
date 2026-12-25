@@ -73,7 +73,7 @@ Reuse the existing record-row geometry, themed card surface, 12dp group corners 
 Show the event date and before → after balance.
 These rows have no bill-detail, edit, delete or swipe action, and their amount never enters the date header's income/expense totals.
 Ordinary bill rows retain ledger provenance and their existing detail navigation.
-Do not copy the reference screenshot's repayment action, monthly filter or whole-page styling as part of this addition.
+Keep the detail's summary and actions in one neutral card; the compact history filter opens a single-choice bottom sheet. A read-only applicable-ledger summary may open the current full ledger list, but never exposes a write action.
 
 Tap an archived asset row to open the same account detail, marked Archived below the account name.
 Keep the balance and paged history visible and hide account editing, active-row actions, new record and transfer.

@@ -43,39 +43,19 @@ Cancel pending openings when changing content, dismissing or stopping the host; 
 
 ### Ledger creation and editing
 
-Keep the two-card form and fixed bottom action.
-The identity card has a persistent 14sp Ledger name label linked to an underlined 16sp text field with an example hint, plus a separate 48dp-minimum icon picker with an explicit Change icon caption.
-Asset groups are not a user-facing concept; a new ledger starts with the dynamic “all accounts” default, while existing account-side explicit scope remains authoritative.
-Ledger-level available account scope is edited in ledger management and applies to ordinary income/expense only.
-Creation requires a nonblank trimmed name; disabled save actions are visibly dimmed.
-Prevent duplicate submission, leave the draft editable after failure, and explicitly confirm discarding changed drafts on toolbar or system back.
-New-ledger forms disclose the existing automatic switch after creation; editing hides both asset relationship controls and this note.
-Pickers and discard dialogs are dismissed with the view lifecycle.
-Do not copy balances or add a second save-confirmation step.
+Use the same ledger detail page for creation and editing. A ledger row in My → Ledger management opens this page directly and never changes the current ledger; the ledger selector opened from the home ledger control remains the only switching route.
+Keep a compact identity card with a persistent Ledger name label, icon picker and editable name, followed by one account card.
+Show every active account with an explicit checked state. Whole rows toggle; Select all / Clear all applies to currently existing active accounts only. Keep “Automatically include new accounts” as a separate switch. New ledgers default to all accounts allowed by the opposite asset-side policy and automatic inclusion on; neither default nor implicit save may override an explicit asset-side restriction.
+Existing ledgers initialize from their effective account availability and future-account policy. Editing an account range applies to ordinary income/expense availability only, never copies accounts or changes balances/history. Editing an existing ledger preserves its archived-account relationships.
+Hide the bottom action until the name, icon or account settings change. If the effective account set or future-account policy changes, show one inline review with added/removed active account names and future scope; Cancel writes nothing. The final confirmation saves identity and range together, revalidates the preview revision and commits one transaction.
+Require a nonblank trimmed name, prevent duplicate submission, keep drafts editable on failure and explicitly confirm discarding changed drafts on toolbar/system back. New-ledger creation retains its established automatic switch after successful creation. Dismiss icon pickers with the view lifecycle.
 
 ### Ledger / asset management actions
 
-In the per-ledger action sheet, an unavailable Delete ledger action is disabled and rendered at 40% opacity using its existing semantic red, retaining a muted red cast rather than changing to neutral gray.
-Do not add a separate deletion-protection explanation below it.
-Unavailable merge actions are also visibly dimmed, including their arrow; their eligibility explanation remains.
-These local action-sheet treatments do not change shared category-sheet styling or deletion rules.
-
-The ledger management page uses a text Batch manage / Cancel entry, checkboxes for multi-selection, a selected-count header and a fixed neutral bottom action bar.
-Ordinary row taps open a ledger-named action sheet, never switch the current ledger; a trailing arrow signals this interaction.
-Offer Set available accounts, Merge into another ledger and Delete ledger, with disabled actions and visible reasons for the main ledger or an empty eligible-target list.
-Direct merge selects a retained target and confirms the explicit source → retained ledger direction; different former asset groups are not a gate.
-Keep ledger switching confined to the separate ledger selector.
-Ledger names use 16sp, descriptions 14sp, and the current ledger has a quiet status badge.
-Delete is disabled for the main ledger; batch merge requires at least two ledgers, with no two-ledger maximum.
-Select one retained target from the selection and merge all remaining sources in a single atomic transaction; when the main ledger is selected, it is the only retained-target option.
-Confirmation lists every source and the combined record count.
-Explain these restrictions in the selection header.
-Deleting a non-current ledger must not switch the current ledger.
-
-Keep-target selection, merge confirmation and deletion confirmation use the existing opaque 24dp-top-corner bottom-sheet surface with scrollable content, fixed actions and a 75% visible-window cap.
-Merge confirmation explicitly shows source → retained ledger, record count, unchanged assets/balances and no one-tap undo.
-Delete lists ledger names and record counts, states that global assets/current balances and other ledgers’ records remain, and calls out the deleted ledger’s records and cross-ledger references for review.
-Confirm/cancel actions sit side by side, stacking for narrow windows or enlarged text.
+The management list shows each ledger’s icon, name, actual available active-account summary, a quiet Main and Current status, and a trailing arrow. Ordinary row taps enter account management directly; do not interpose an action menu or switch the current ledger.
+The top-right Select mode is the sole merge/delete entry. One selected non-main ledger offers deletion; two or more offer merge. Protect the main ledger from deletion, and when selected alongside other ledgers require it to be the retained merge target. Keep multi-source merge atomic and preserve existing scheduled-record, AI authorization and reference safeguards.
+Merge target choice and both deletion/merge impact confirmations use AppDialogs. The second confirmation names every affected ledger and record count, shows the explicit source → retained target direction, and states that balances/assets are unchanged and merge has no one-tap undo. Deletion states that ledger records are removed while global accounts/balances remain.
+Ledger switching remains confined to the separate home selector. Deleting a non-current ledger must not switch the current ledger.
 
 ### Global asset overview
 

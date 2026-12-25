@@ -2,6 +2,8 @@ package com.example.cardtally.database
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Record
 import com.example.cardtally.testing.IsolatedTestGuard
@@ -10,6 +12,7 @@ import com.example.cardtally.util.DefaultRecordAssetPreferences
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -45,6 +48,12 @@ class DatabaseHelperAssetGroupTest {
     private fun account(name: String, balance: Double): Long = db.addAsset(
         Asset(name = name, amount = balance, type = 0, categoryLabel = "Cash")
     )
+    private fun rawSessionLedgerId(sessionId: Long): Long? = db.readableDatabase.rawQuery(
+        "SELECT ledger_id FROM ai_chat_sessions WHERE id = ?", arrayOf(sessionId.toString())
+    ).use { cursor ->
+        require(cursor.moveToFirst())
+        if (cursor.isNull(0)) null else cursor.getLong(0)
+    }
 
     @Test
     fun allLedgersSeeOneGlobalAssetAndTotalCountsItsBalanceOnce() {
@@ -81,6 +90,76 @@ class DatabaseHelperAssetGroupTest {
     }
 
     @Test
+    fun newLedgerDefaultsRespectAssetSideRestrictionsAndAutomaticallyIncludesFutureAccounts() {
+        val master = db.getMasterLedgerId()
+        val unrestricted = account("Unrestricted", 10.0)
+        val restricted = account("Restricted", 20.0)
+        db.updateAssetLedgerAvailability(restricted, allLedgers = false, ledgerIds = setOf(master))
+
+        val defaults = db.getNewLedgerDefaultAssetIds()
+        assertEquals(setOf(unrestricted), defaults)
+        val preview = db.previewNewLedgerAssetScope(defaults, includeFuture = true)
+        assertFalse(preview.hasChanges)
+        val ledgerId = requireNotNull(db.createLedgerWithSettings("Future-aware", "tabler_book", preview))
+
+        assertTrue(db.isAssetAvailable(ledgerId, unrestricted))
+        assertFalse(db.isAssetAvailable(ledgerId, restricted))
+        val future = account("Created later", 30.0)
+        assertTrue(db.isAssetAvailable(ledgerId, future))
+    }
+
+    @Test
+    fun confirmedLedgerScopeSavesIdentityAndRangeTogetherAndPreservesArchivedRelations() {
+        val ledgerId = ledger("Editable")
+        val active = account("Active", 40.0)
+        val archived = account("Archived", 50.0)
+        db.archiveAsset(archived)
+        assertTrue(db.isAssetAvailable(ledgerId, archived))
+
+        val preview = db.previewLedgerAssetScope(ledgerId, emptySet(), includeFuture = false)
+        assertEquals(listOf("Active"), preview.removedNames)
+        assertFalse(preview.targetIncludeFuture)
+        assertTrue(db.saveLedgerSettings(ledgerId, "Renamed", "tabler_plane", preview))
+
+        assertEquals("Renamed", db.getLedgers().first { it.id == ledgerId }.name)
+        assertFalse(db.getLedgerIncludesFutureAssets(ledgerId))
+        assertFalse(db.isAssetAvailable(ledgerId, active))
+        assertTrue(db.isAssetAvailable(ledgerId, archived))
+        val future = account("Created later", 60.0)
+        assertFalse(db.isAssetAvailable(ledgerId, future))
+        assertEquals(50.0, db.getArchivedAssets().first { it.id == archived }.amount, 0.0)
+        assertEquals(100.0, db.getAllAssets().sumOf { it.amount }, 0.0)
+    }
+
+    @Test
+    fun explicitCurrentAccountSetCanIndependentlyIncludeFutureAccounts() {
+        val ledgerId = ledger("Scoped")
+        val included = account("Included", 11.0)
+        val excluded = account("Excluded", 12.0)
+        val preview = db.previewLedgerAssetScope(ledgerId, setOf(included), includeFuture = true)
+
+        assertEquals(listOf("Excluded"), preview.removedNames)
+        assertTrue(db.saveLedgerSettings(ledgerId, "Scoped", "tabler_book", preview))
+        assertTrue(db.isAssetAvailable(ledgerId, included))
+        assertFalse(db.isAssetAvailable(ledgerId, excluded))
+        assertTrue(db.getLedgerIncludesFutureAssets(ledgerId))
+        val future = account("Future", 13.0)
+        assertTrue(db.isAssetAvailable(ledgerId, future))
+    }
+
+    @Test
+    fun staleLedgerScopePreviewCannotSaveIdentityOrAvailability() {
+        val ledgerId = ledger("Before")
+        val cash = account("Cash", 5.0)
+        val preview = db.previewLedgerAssetScope(ledgerId, emptySet(), includeFuture = false)
+        account("Changed after preview", 1.0)
+
+        assertFalse(db.saveLedgerSettings(ledgerId, "After", "tabler_plane", preview))
+        assertEquals("Before", db.getLedgers().first { it.id == ledgerId }.name)
+        assertTrue(db.isAssetAvailable(ledgerId, cash))
+    }
+
+    @Test
     fun ordinaryEntryRequiresLedgerScopeButTransferAllowsAnyActiveGlobalAccounts() {
         val master = db.getMasterLedgerId()
         val other = ledger("Other")
@@ -104,12 +183,39 @@ class DatabaseHelperAssetGroupTest {
 
     @Test
     fun deletingLedgerDoesNotDeleteAssetsOrChangeTheirBalance() {
+        val master = db.getMasterLedgerId()
         val second = ledger("Second")
+        val kept = ledger("Kept")
         val assetId = account("Global", 123.45)
+        val token = "0123456789abcdef0123456789abcdef"
+        val removedSession = DatabaseHelper(context, second).use { scoped ->
+            val id = scoped.addAiChatSession("被删账本会话", createdAt = 1_000L)
+            scoped.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.USER, content = "删除后保留",
+                createdAt = 1_100L, localThumbnail = token
+            ))
+            assertTrue(scoped.archiveAiChatSession(id, 2_000L))
+            id
+        }
+        val keptSession = DatabaseHelper(context, kept).use {
+            it.addAiChatSession("保留账本会话", createdAt = 1_000L)
+        }
+        val masterSession = db.addAiChatSession("主账本会话", createdAt = 1_000L)
+
         assertTrue(db.deleteLedgers(setOf(second)))
 
         assertEquals(1, db.getAllAssets().count { it.id == assetId })
         assertEquals(12_345L, db.getTotalAssetsMinor())
+        assertNull(rawSessionLedgerId(removedSession))
+        assertEquals(kept, rawSessionLedgerId(keptSession))
+        assertEquals(master, rawSessionLedgerId(masterSession))
+        val pending = requireNotNull(db.getAiChatSessionById(removedSession))
+        assertNull(pending.ledgerId)
+        assertTrue(pending.isArchived)
+        assertEquals(2_000L, pending.archivedAt)
+        val message = db.getAiChatMessages(removedSession).single()
+        assertEquals("删除后保留", message.content)
+        assertEquals(token, message.localThumbnail)
     }
 
     @Test
@@ -118,11 +224,96 @@ class DatabaseHelperAssetGroupTest {
         val source = db.createLedgerInAssetGroup("Source", null)!!
         val target = db.createLedgerInAssetGroup("Target", master)!!
         val assetId = account("Once", 50.0)
+        val token = "fedcba9876543210fedcba9876543210"
+        val sourceSession = DatabaseHelper(context, source).use { scoped ->
+            val id = scoped.addAiChatSession("来源会话", createdAt = 1_000L)
+            scoped.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.USER, content = "合并后保留",
+                createdAt = 1_100L, localThumbnail = token
+            ))
+            assertTrue(scoped.archiveAiChatSession(id, 2_000L))
+            id
+        }
+        val targetSession = DatabaseHelper(context, target).use {
+            it.addAiChatSession("目标会话", createdAt = 1_000L)
+        }
+        val masterSession = db.addAiChatSession("主账本会话", createdAt = 1_000L)
 
         assertEquals(DatabaseHelper.LedgerMergeFailure.NONE, db.validateLedgerMerge(source, target))
         assertTrue(db.mergeLedgerInto(source, target))
+
         assertEquals(1, db.getAllAssets().count { it.id == assetId })
         assertEquals(5_000L, db.getTotalAssetsMinor())
+        assertNull(rawSessionLedgerId(sourceSession))
+        assertEquals(target, rawSessionLedgerId(targetSession))
+        assertEquals(master, rawSessionLedgerId(masterSession))
+        val pending = requireNotNull(db.getAiChatSessionById(sourceSession))
+        assertNull(pending.ledgerId)
+        assertTrue(pending.isArchived)
+        assertEquals(2_000L, pending.archivedAt)
+        val message = db.getAiChatMessages(sourceSession).single()
+        assertEquals("合并后保留", message.content)
+        assertEquals(token, message.localThumbnail)
+        DatabaseHelper(context, target).use { targetScoped ->
+            val stillPending = requireNotNull(targetScoped.getAiChatSessionById(sourceSession))
+            assertNull("source session must not bind to the merge target", stillPending.ledgerId)
+            assertEquals(target, targetScoped.getAiChatSessionById(targetSession)?.ledgerId)
+        }
+    }
+
+    @Test
+    fun failedLedgerRemovalRollsBackSessionAttribution() {
+        val target = ledger("Target")
+        val deleteSource = ledger("Delete source")
+        val mergeSource = ledger("Merge source")
+        val token = "00112233445566778899aabbccddeeff"
+        fun seed(ledgerId: Long, text: String): Long = DatabaseHelper(context, ledgerId).use { scoped ->
+            val id = scoped.addAiChatSession(text, createdAt = 1_000L)
+            scoped.addAiChatMessage(AiChatMessage(
+                sessionId = id, role = AiChatRole.USER, content = text,
+                createdAt = 1_100L, localThumbnail = token
+            ))
+            assertTrue(scoped.archiveAiChatSession(id, 2_000L))
+            id
+        }
+        val deleteSession = seed(deleteSource, "删除失败保留")
+        val mergeSession = seed(mergeSource, "合并失败保留")
+        db.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_ledger_removal BEFORE DELETE ON ledgers " +
+                "WHEN OLD.id IN ($deleteSource, $mergeSource) " +
+                "BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try {
+            var deleteFailed = false
+            try {
+                db.deleteLedgers(setOf(deleteSource))
+            } catch (_: Exception) {
+                deleteFailed = true
+            }
+            assertTrue(deleteFailed)
+            assertFalse(db.mergeLedgerInto(mergeSource, target))
+        } finally {
+            db.writableDatabase.execSQL("DROP TRIGGER fail_ledger_removal")
+        }
+
+        assertEquals(deleteSource, rawSessionLedgerId(deleteSession))
+        assertEquals(mergeSource, rawSessionLedgerId(mergeSession))
+        assertTrue(db.getLedgers().any { it.id == deleteSource })
+        assertTrue(db.getLedgers().any { it.id == mergeSource })
+        DatabaseHelper(context, deleteSource).use { scoped ->
+            val session = requireNotNull(scoped.getAiChatSessionById(deleteSession))
+            assertTrue(session.isArchived)
+            val message = scoped.getAiChatMessages(deleteSession).single()
+            assertEquals("删除失败保留", message.content)
+            assertEquals(token, message.localThumbnail)
+        }
+        DatabaseHelper(context, mergeSource).use { scoped ->
+            val session = requireNotNull(scoped.getAiChatSessionById(mergeSession))
+            assertTrue(session.isArchived)
+            val message = scoped.getAiChatMessages(mergeSession).single()
+            assertEquals("合并失败保留", message.content)
+            assertEquals(token, message.localThumbnail)
+        }
     }
 
     @Test
