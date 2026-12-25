@@ -25,6 +25,8 @@ internal object SettingsRowLayout {
         R.id.card_default_expense_asset to R.id.text_default_expense_asset,
         R.id.card_default_income_asset to R.id.text_default_income_asset,
         R.id.card_ai_api_key to R.id.text_ai_api_key_status,
+        R.id.card_ai_prompt to R.id.text_ai_prompt_status,
+        R.id.card_ai_context to R.id.text_ai_context_summary,
         R.id.card_record_photo_limit to R.id.text_record_photo_limit
     )
 
@@ -77,11 +79,13 @@ internal object SettingsRowLayout {
         val rows = listOf(R.id.card_theme, R.id.card_bottom_navigation, R.id.card_language,
             R.id.card_income_expense_color, R.id.card_week_start, R.id.card_record_entry_mode, R.id.card_startup_destination,
             R.id.card_default_expense_asset,
-            R.id.card_default_income_asset, R.id.card_ai_api_key, R.id.card_category,
+            R.id.card_default_income_asset, R.id.card_ai_api_key, R.id.card_ai_prompt,
+            R.id.card_ai_context, R.id.card_category,
             R.id.card_ledger_management, R.id.card_recurring_records, R.id.card_export_data,
             R.id.card_import_data, R.id.card_record_photo_limit, R.id.card_show_asset)
         rows.forEach { id -> styleRow(root.findViewById(id)) }
-        listOf(R.id.switch_ai_assistant, R.id.switch_scroll_top_fab, R.id.switch_launch_analytics).forEach { id ->
+        listOf(R.id.switch_ai_assistant, R.id.switch_ai_new_session,
+            R.id.switch_scroll_top_fab, R.id.switch_launch_analytics).forEach { id ->
             styleRow(root.findViewById<View>(id).parent as LinearLayout)
         }
     }

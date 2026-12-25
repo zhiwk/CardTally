@@ -115,4 +115,23 @@ class RecordToolClientTest {
         })
         assertFalse(body.toString().contains("历史思考不应发送"))
     }
+
+    @Test fun structuredRequestBody_doesNotRegisterRecordOptions() {
+        val body = RecordToolClient().buildRequestBody(
+            MiniMaxConfig(
+                apiKey = "test-key",
+                model = "deepseek-flash",
+                requestUrl = "https://api.deepseek.com/v1/chat/completions"
+            ),
+            JSONArray(),
+            allowWrites = false,
+            allowRecordRows = false,
+            allowAggregate = true,
+            allowRecordOptions = false
+        )
+        val names = (0 until body.getJSONArray("tools").length()).map {
+            body.getJSONArray("tools").getJSONObject(it).getJSONObject("function").getString("name")
+        }
+        assertEquals(listOf("analyze_records"), names)
+    }
 }

@@ -3,10 +3,15 @@ package com.example.cardtally.database
 import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import com.example.cardtally.ai.AgentLegacyGreeting
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.model.AiChatSession
+import com.example.cardtally.model.AiAggregateCard
+import com.example.cardtally.model.AiAggregateCategory
+import com.example.cardtally.model.AiAggregatePeriod
+import com.example.cardtally.model.AiAggregateRecord
 import com.example.cardtally.model.AiClarificationCard
 import com.example.cardtally.model.AiLocalNotice
 import com.example.cardtally.model.AiOptionsCard
@@ -52,8 +57,37 @@ internal class AiChatRepository(
         return writableDatabase().insert(columns.sessionsTable, null, values)
     }
 
+    private val legacyGreetingContentsSql: String by lazy {
+        AgentLegacyGreeting.contents.joinToString(prefix = "(", postfix = ")") {
+            "'" + it.replace("'", "''") + "'"
+        }
+    }
+
+    private fun realMessagePredicate(alias: String): String {
+        val prefix = "$alias."
+        val firstMessageOfSession =
+            "SELECT MIN(first_msg.${columns.messageId}) FROM ${columns.messagesTable} first_msg " +
+                "WHERE first_msg.${columns.messageSessionId} = ${prefix}${columns.messageSessionId}"
+        return "NOT (${prefix}${columns.messageRole} = '${AiChatRole.ASSISTANT.apiValue}' " +
+            "AND COALESCE(${prefix}${columns.messageIsError}, 0) = 0 " +
+            "AND COALESCE(${prefix}${columns.messageLocalOnly}, 0) = 0 " +
+            "AND (${prefix}${columns.messageReasoning} IS NULL " +
+                "OR TRIM(${prefix}${columns.messageReasoning}) = '') " +
+            "AND ${prefix}${columns.messageContent} IN $legacyGreetingContentsSql " +
+            "AND ${prefix}${columns.messageId} = ($firstMessageOfSession))"
+    }
+
     fun getSessions(): List<AiChatSession> = readableDatabase().rawQuery(
-        "SELECT * FROM ${columns.sessionsTable} ORDER BY ${columns.sessionUpdatedAt} DESC, ${columns.sessionId} DESC",
+        "SELECT s.*, m.last_message_at FROM ${columns.sessionsTable} s " +
+            "LEFT JOIN (" +
+            "SELECT msg.${columns.messageSessionId} AS message_session_id, " +
+            "MAX(msg.${columns.messageCreatedAt}) AS last_message_at " +
+            "FROM ${columns.messagesTable} msg WHERE ${realMessagePredicate("msg")} " +
+            "GROUP BY msg.${columns.messageSessionId}) m " +
+            "ON m.message_session_id = s.${columns.sessionId} " +
+            "ORDER BY CASE WHEN m.last_message_at IS NULL THEN 1 ELSE 0 END ASC, " +
+            "COALESCE(m.last_message_at, s.${columns.sessionCreatedAt}) DESC, " +
+            "s.${columns.sessionCreatedAt} DESC, s.${columns.sessionId} DESC",
         null
     ).use { cursor ->
         buildList {
@@ -62,23 +96,16 @@ internal class AiChatRepository(
     }
 
     fun getSessionById(id: Long): AiChatSession? = readableDatabase().rawQuery(
-        "SELECT * FROM ${columns.sessionsTable} WHERE ${columns.sessionId} = ?",
+        "SELECT s.*, (SELECT MAX(m.${columns.messageCreatedAt}) FROM ${columns.messagesTable} m " +
+            "WHERE m.${columns.messageSessionId} = s.${columns.sessionId} " +
+            "AND ${realMessagePredicate("m")}) AS last_message_at " +
+            "FROM ${columns.sessionsTable} s WHERE s.${columns.sessionId} = ?",
         arrayOf(id.toString())
     ).use { cursor -> if (cursor.moveToFirst()) cursor.toSession() else null }
 
-    fun updateSessionTitle(id: Long, title: String, updatedAt: Long): Int = writableDatabase().update(
+    fun updateSessionTitle(id: Long, title: String): Int = writableDatabase().update(
         columns.sessionsTable,
-        ContentValues().apply {
-            put(columns.sessionTitle, title)
-            put(columns.sessionUpdatedAt, updatedAt)
-        },
-        "${columns.sessionId} = ?",
-        arrayOf(id.toString())
-    )
-
-    fun touchSession(id: Long, updatedAt: Long): Int = writableDatabase().update(
-        columns.sessionsTable,
-        ContentValues().apply { put(columns.sessionUpdatedAt, updatedAt) },
+        ContentValues().apply { put(columns.sessionTitle, title) },
         "${columns.sessionId} = ?",
         arrayOf(id.toString())
     )
@@ -100,12 +127,7 @@ internal class AiChatRepository(
             }
         )
         if (id > 0L && message.sessionId > 0L) {
-            db.update(
-                columns.sessionsTable,
-                ContentValues().apply { put(columns.sessionUpdatedAt, createdAt) },
-                "${columns.sessionId} = ?",
-                arrayOf(message.sessionId.toString())
-            )
+            syncSessionLastMessageTime(db, message.sessionId)
         }
         return id
     }
@@ -124,19 +146,25 @@ internal class AiChatRepository(
                 put(columns.messageReasoning, encodeSupplement(message))
                 put(columns.messageIsError, if (message.isError) 1 else 0)
                 put(columns.messageLocalOnly, if (message.isLocalOnly) 1 else 0)
+                if (message.createdAt > 0L) put(columns.messageCreatedAt, message.createdAt)
             },
             "${columns.messageId} = ? AND ${columns.messageSessionId} = ?",
             arrayOf(message.id.toString(), message.sessionId.toString())
         )
         if (updated > 0) {
-            db.update(
-                columns.sessionsTable,
-                ContentValues().apply { put(columns.sessionUpdatedAt, System.currentTimeMillis()) },
-                "${columns.sessionId} = ?",
-                arrayOf(message.sessionId.toString())
-            )
+            syncSessionLastMessageTime(db, message.sessionId)
         }
         return updated
+    }
+
+    private fun syncSessionLastMessageTime(db: SQLiteDatabase, sessionId: Long) {
+        db.execSQL(
+            "UPDATE ${columns.sessionsTable} SET ${columns.sessionUpdatedAt} = COALESCE(" +
+                "(SELECT MAX(m.${columns.messageCreatedAt}) FROM ${columns.messagesTable} m " +
+                "WHERE m.${columns.messageSessionId} = ? AND ${realMessagePredicate("m")}), 0) " +
+                "WHERE ${columns.sessionId} = ?",
+            arrayOf(sessionId.toString(), sessionId.toString())
+        )
     }
 
     fun getMessages(sessionId: Long): List<AiChatMessage> = readableDatabase().rawQuery(
@@ -147,13 +175,46 @@ internal class AiChatRepository(
         buildList { while (cursor.moveToNext()) add(cursor.toMessage()) }
     }
 
-    private fun Cursor.toSession() = AiChatSession(
-        id = getLong(column(columns.sessionId)),
-        title = getString(column(columns.sessionTitle)),
-        createdAt = getLong(column(columns.sessionCreatedAt)),
-        updatedAt = getLong(column(columns.sessionUpdatedAt)),
-        ledgerId = getColumnIndex("ledger_id").takeIf { it >= 0 && !isNull(it) }?.let { getLong(it) }
-    )
+    fun deleteSession(sessionId: Long): Boolean {
+        val db = writableDatabase()
+        db.beginTransaction()
+        return try {
+            db.delete(columns.messagesTable, "${columns.messageSessionId} = ?", arrayOf(sessionId.toString()))
+            val deleted = db.delete(columns.sessionsTable, "${columns.sessionId} = ?", arrayOf(sessionId.toString()))
+            db.setTransactionSuccessful()
+            deleted > 0
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getLocalThumbnailTokens(): Set<String> = readableDatabase().rawQuery(
+        "SELECT ${columns.messageReasoning} FROM ${columns.messagesTable} " +
+            "WHERE ${columns.messageRole} = ? AND ${columns.messageReasoning} LIKE ?",
+        arrayOf(AiChatRole.USER.apiValue, "$ANALYSIS_PREFIX%")
+    ).use { cursor ->
+        buildSet {
+            while (cursor.moveToNext()) {
+                localThumbnailTokenFromSupplement(cursor.getString(0))?.let(::add)
+            }
+        }
+    }
+
+    private fun Cursor.toSession(): AiChatSession {
+        val lastMessageIndex = getColumnIndex("last_message_at")
+        val lastMessageAt = if (lastMessageIndex >= 0 && !isNull(lastMessageIndex)) {
+            getLong(lastMessageIndex)
+        } else {
+            0L
+        }
+        return AiChatSession(
+            id = getLong(column(columns.sessionId)),
+            title = getString(column(columns.sessionTitle)),
+            createdAt = getLong(column(columns.sessionCreatedAt)),
+            updatedAt = lastMessageAt,
+            ledgerId = getColumnIndex("ledger_id").takeIf { it >= 0 && !isNull(it) }?.let { getLong(it) }
+        )
+    }
 
     private fun Cursor.toMessage(): AiChatMessage {
         val message = AiChatMessage(
@@ -172,6 +233,16 @@ internal class AiChatRepository(
         // A local supplement must never leak as raw metadata into the visible reasoning card,
         // even if a restored row no longer matches the expected local-only assistant shape.
         val fallback = message.copy(reasoning = null)
+        if (message.role == AiChatRole.USER) {
+            return try {
+                val data = JSONObject(supplement.removePrefix(ANALYSIS_PREFIX))
+                val thumbnail = data.optString("local_thumbnail", "")
+                    .takeIf { isValidLocalThumbnailToken(it) }
+                message.copy(reasoning = null, localThumbnail = thumbnail)
+            } catch (_: Exception) {
+                fallback
+            }
+        }
         if (!message.isLocalOnly || message.role != AiChatRole.ASSISTANT) return fallback
         return try {
             val data = JSONObject(supplement.removePrefix(ANALYSIS_PREFIX))
@@ -213,7 +284,8 @@ internal class AiChatRepository(
                 localNotice = localNotice,
                 clarification = clarification,
                 foldProcessCards = foldProcessCards,
-                explicitReplyRequest = explicitReplyRequest
+                explicitReplyRequest = explicitReplyRequest,
+                localThumbnail = null
             )
         } catch (_: Exception) {
             fallback // The readable transcript survives missing or invalid presentation metadata.
@@ -230,8 +302,12 @@ internal class AiChatRepository(
         val clarification = message.clarification
         val foldProcessCards = message.foldProcessCards
         val explicitReplyRequest = message.explicitReplyRequest
+        val localThumbnail = message.localThumbnail?.takeIf {
+            message.role == AiChatRole.USER && isValidLocalThumbnailToken(it)
+        }
         if (analysis == null && cards.isEmpty() && prefix == null && localNotice == null &&
-            clarification == null && !foldProcessCards && !explicitReplyRequest
+            clarification == null && !foldProcessCards && !explicitReplyRequest &&
+            localThumbnail == null
         ) return message.reasoning
         return ANALYSIS_PREFIX + JSONObject().apply {
             put("model_reasoning", message.reasoning ?: JSONObject.NULL)
@@ -246,10 +322,21 @@ internal class AiChatRepository(
             if (clarification != null) put("clarification", clarificationJson(clarification))
             if (foldProcessCards) put("fold_process_cards", true)
             if (explicitReplyRequest) put("explicit_reply_request", true)
+            if (localThumbnail != null) put("local_thumbnail", localThumbnail)
             if (cards.isNotEmpty()) put("tool_cards", JSONArray().apply {
                 cards.forEach { put(cardJson(it)) }
             })
         }.toString()
+    }
+
+    private fun localThumbnailTokenFromSupplement(raw: String?): String? {
+        if (raw == null || !raw.startsWith(ANALYSIS_PREFIX)) return null
+        return try {
+            JSONObject(raw.removePrefix(ANALYSIS_PREFIX)).optString("local_thumbnail", "")
+                .takeIf { isValidLocalThumbnailToken(it) }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun clarificationJson(card: AiClarificationCard): JSONObject = JSONObject().apply {
@@ -261,7 +348,11 @@ internal class AiChatRepository(
         put("date", card.date ?: JSONObject.NULL)
         put("category_id", card.categoryId ?: JSONObject.NULL)
         put("category_path", card.categoryPath ?: JSONObject.NULL)
+        put("category_hint", card.categoryHint ?: JSONObject.NULL)
         put("category_icon", card.categoryIcon ?: JSONObject.NULL)
+        put("category_suggested", card.categorySuggested)
+        put("category_suggestion_ids", JSONArray(card.categorySuggestionIds))
+        put("category_suggestion_paths", JSONArray(card.categorySuggestionPaths))
         put("description", card.description ?: JSONObject.NULL)
         put("amount", card.amount ?: JSONObject.NULL)
         put("amount_hint", card.amountHint ?: JSONObject.NULL)
@@ -273,6 +364,7 @@ internal class AiChatRepository(
         put("fee", card.fee)
         put("payment_hint", card.paymentHint ?: JSONObject.NULL)
         put("question", card.question ?: JSONObject.NULL)
+        put("vision_candidate", card.isVisionCandidate)
     }
 
     private fun parseClarification(obj: JSONObject?): AiClarificationCard? {
@@ -302,7 +394,20 @@ internal class AiChatRepository(
             date = date,
             categoryId = optPositiveLong(obj, "category_id"),
             categoryPath = optStringOrNull(obj, "category_path")?.take(512),
+            categoryHint = optStringOrNull(obj, "category_hint")?.take(64),
             categoryIcon = optStringOrNull(obj, "category_icon")?.take(128),
+            categorySuggested = obj.optBoolean("category_suggested", false),
+            categorySuggestionIds = obj.optJSONArray("category_suggestion_ids")?.let { array ->
+                (0 until array.length()).mapNotNull { index ->
+                    val value = array.optLong(index, 0L)
+                    value.takeIf { it > 0L }
+                }.distinct().take(100)
+            } ?: emptyList(),
+            categorySuggestionPaths = obj.optJSONArray("category_suggestion_paths")?.let { array ->
+                (0 until array.length()).mapNotNull { index ->
+                    array.optString(index).takeIf { it.isNotBlank() }?.take(512)
+                }.distinct().take(100)
+            } ?: emptyList(),
             description = optStringOrNull(obj, "description")?.take(2000),
             amount = amount,
             amountHint = amountHint,
@@ -313,7 +418,8 @@ internal class AiChatRepository(
             destinationAssetName = optStringOrNull(obj, "destination_asset_name")?.take(256),
             fee = fee,
             paymentHint = optStringOrNull(obj, "payment_hint")?.take(24),
-            question = optStringOrNull(obj, "question")?.take(240)
+            question = optStringOrNull(obj, "question")?.take(240),
+            isVisionCandidate = obj.optBoolean("vision_candidate", false)
         )
     }
 
@@ -341,11 +447,142 @@ internal class AiChatRepository(
         put("before", card.before?.let(::snapshotJson) ?: JSONObject.NULL)
         put("after", card.after?.let(::snapshotJson) ?: JSONObject.NULL)
         put("query", card.query?.let(::queryJson) ?: JSONObject.NULL)
+        put("aggregate", card.aggregate?.let(::aggregateJson) ?: JSONObject.NULL)
         put("options", card.options?.let {
             JSONObject().put("ledger_name", it.ledgerName)
                 .put("asset_count", it.assetCount).put("category_count", it.categoryCount)
         } ?: JSONObject.NULL)
     }
+
+    private fun aggregateJson(card: AiAggregateCard): JSONObject = JSONObject().apply {
+        put("operation", card.operation)
+        put("measure", card.measure)
+        put("ledger_name", card.ledgerName)
+        put("start_date", card.startDate)
+        put("end_date", card.endDate)
+        put("requested_limit", card.requestedLimit)
+        put("compare_start_date", card.compareStartDate ?: JSONObject.NULL)
+        put("compare_end_date", card.compareEndDate ?: JSONObject.NULL)
+        put("category_paths", JSONArray(card.categoryPaths))
+        put("account_names", JSONArray(card.accountNames))
+        put("keyword", card.keyword ?: JSONObject.NULL)
+        put("min_amount", card.minAmount ?: JSONObject.NULL)
+        put("max_amount", card.maxAmount ?: JSONObject.NULL)
+        put("matched_count", card.matchedCount)
+        put("scanned_count", card.scannedCount)
+        put("complete", card.complete)
+        put("total_yuan", card.totalYuan ?: JSONObject.NULL)
+        put("average_yuan", card.averageYuan ?: JSONObject.NULL)
+        put("denominator_count", card.denominatorCount ?: JSONObject.NULL)
+        put("calendar_day_count", card.calendarDayCount ?: JSONObject.NULL)
+        put("difference_yuan", card.differenceYuan ?: JSONObject.NULL)
+        put("percent_change", card.percentChange ?: JSONObject.NULL)
+        put("base_was_zero", card.baseWasZero)
+        put("ties_truncated", card.tiesTruncated)
+        put("ranked_records", JSONArray().apply {
+            card.rankedRecords.forEach {
+                put(JSONObject().put("snapshot", snapshotJson(it.snapshot)).put("value_yuan", it.valueYuan))
+            }
+        })
+        put("ranked_categories", JSONArray().apply {
+            card.rankedCategories.forEach {
+                put(
+                    JSONObject().put("category_id", it.categoryId)
+                        .put("category_path", it.categoryPath)
+                        .put("record_count", it.recordCount)
+                        .put("total_yuan", it.totalYuan)
+                )
+            }
+        })
+        put("compared_periods", JSONArray().apply {
+            card.comparedPeriods.forEach {
+                put(
+                    JSONObject().put("start_date", it.startDate).put("end_date", it.endDate)
+                        .put("record_count", it.recordCount).put("total_yuan", it.totalYuan)
+                )
+            }
+        })
+    }
+
+    private fun parseAggregate(obj: JSONObject): AiAggregateCard {
+        val records = obj.optJSONArray("ranked_records")?.let { array ->
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: throw JSONException("aggregate row")
+                    add(
+                        AiAggregateRecord(
+                            snapshot = parseSnapshot(item.getJSONObject("snapshot")),
+                            valueYuan = item.getString("value_yuan")
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
+        val categories = obj.optJSONArray("ranked_categories")?.let { array ->
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: throw JSONException("aggregate category")
+                    add(
+                        AiAggregateCategory(
+                            categoryId = optPositiveLong(item, "category_id")
+                                ?: throw JSONException("aggregate category id"),
+                            categoryPath = item.optString("category_path"),
+                            recordCount = item.optInt("record_count"),
+                            totalYuan = item.optString("total_yuan")
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
+        val periods = obj.optJSONArray("compared_periods")?.let { array ->
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: throw JSONException("aggregate period")
+                    add(
+                        AiAggregatePeriod(
+                            startDate = item.getString("start_date"),
+                            endDate = item.getString("end_date"),
+                            recordCount = item.optInt("record_count"),
+                            totalYuan = item.optString("total_yuan")
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
+        return AiAggregateCard(
+            operation = obj.getString("operation"),
+            measure = obj.getString("measure"),
+            ledgerName = obj.optString("ledger_name"),
+            startDate = obj.getString("start_date"),
+            endDate = obj.getString("end_date"),
+            requestedLimit = obj.optInt("requested_limit", 1),
+            compareStartDate = optStringOrNull(obj, "compare_start_date"),
+            compareEndDate = optStringOrNull(obj, "compare_end_date"),
+            categoryPaths = parseStringArray(obj.optJSONArray("category_paths")),
+            accountNames = parseStringArray(obj.optJSONArray("account_names")),
+            keyword = optStringOrNull(obj, "keyword"),
+            minAmount = optStringOrNull(obj, "min_amount"),
+            maxAmount = optStringOrNull(obj, "max_amount"),
+            matchedCount = obj.optInt("matched_count"),
+            scannedCount = obj.optInt("scanned_count"),
+            complete = obj.optBoolean("complete"),
+            totalYuan = optStringOrNull(obj, "total_yuan"),
+            averageYuan = optStringOrNull(obj, "average_yuan"),
+            denominatorCount = optIntOrNull(obj, "denominator_count"),
+            calendarDayCount = optIntOrNull(obj, "calendar_day_count"),
+            differenceYuan = optStringOrNull(obj, "difference_yuan"),
+            percentChange = optStringOrNull(obj, "percent_change"),
+            baseWasZero = obj.optBoolean("base_was_zero"),
+            rankedRecords = records,
+            rankedCategories = categories,
+            comparedPeriods = periods,
+            tiesTruncated = obj.optBoolean("ties_truncated")
+        )
+    }
+
+    private fun parseStringArray(array: JSONArray?): List<String> = array?.let {
+        buildList { for (index in 0 until it.length()) add(it.getString(index)) }
+    } ?: emptyList()
 
     private fun queryJson(query: AiQueryCard): JSONObject = JSONObject().apply {
         put("ledger_name", query.ledgerName)
@@ -417,6 +654,7 @@ internal class AiChatRepository(
         val options = item.optJSONObject("options")?.let {
             AiOptionsCard(it.optString("ledger_name"), it.optInt("asset_count"), it.optInt("category_count"))
         }
+        val aggregate = item.optJSONObject("aggregate")?.let(::parseAggregate)
         return AiToolCard(
             type = type,
             status = status,
@@ -424,7 +662,8 @@ internal class AiChatRepository(
             after = item.optJSONObject("after")?.let(::parseSnapshot),
             changedFields = changed,
             query = query,
-            options = options
+            options = options,
+            aggregate = aggregate
         )
     }
 
@@ -467,7 +706,37 @@ internal class AiChatRepository(
 
     private fun Cursor.column(name: String) = getColumnIndexOrThrow(name)
 
-    private companion object {
+    companion object {
         const val ANALYSIS_PREFIX = "CardTally/chat-analysis/v1:"
+        private val LOCAL_THUMBNAIL_PATTERN = Regex("[0-9a-f]{32}")
+
+        fun isValidLocalThumbnailToken(token: String?): Boolean =
+            token != null && LOCAL_THUMBNAIL_PATTERN.matches(token)
+
+        /** Removes the local-only image token before chat rows leave the device in backups. */
+        fun sanitizeSupplementForBackup(raw: String?): String? {
+            if (raw == null || !raw.startsWith(ANALYSIS_PREFIX)) return raw
+            return try {
+                val data = JSONObject(raw.removePrefix(ANALYSIS_PREFIX))
+                if (!data.has("local_thumbnail")) return raw
+                data.remove("local_thumbnail")
+                val remaining = data.keys().asSequence().toList()
+                if (remaining.isEmpty() ||
+                    (remaining.size == 1 && remaining.single() == "model_reasoning" &&
+                        data.isNull("model_reasoning"))
+                ) null else ANALYSIS_PREFIX + data.toString()
+            } catch (_: Exception) {
+                if (raw.contains("\"local_thumbnail\"")) null else raw
+            }
+        }
+
+        fun sanitizeBackupChatMessageRow(row: JSONObject): JSONObject {
+            val copy = JSONObject(row.toString())
+            if (!copy.has("reasoning_content") || copy.isNull("reasoning_content")) return copy
+            val cleaned = sanitizeSupplementForBackup(copy.optString("reasoning_content"))
+            if (cleaned == null) copy.put("reasoning_content", JSONObject.NULL)
+            else copy.put("reasoning_content", cleaned)
+            return copy
+        }
     }
 }

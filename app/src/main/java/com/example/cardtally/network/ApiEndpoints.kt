@@ -35,5 +35,16 @@ data class ApiEndpoints(val chat: HttpUrl, val models: HttpUrl) {
 
         fun isValidApiKey(value: String): Boolean =
             value.trim().isNotEmpty() && value.trim().all { it in '!'..'~' }
+
+        /** Only this exact official host/path is labeled official; custom compatible URLs stay configured-service. */
+        fun isOfficialDeepSeek(endpoints: ApiEndpoints): Boolean {
+            val url = endpoints.chat
+            return url.scheme == "https" &&
+                url.host.equals("api.deepseek.com", ignoreCase = true) &&
+                url.port == 443 &&
+                url.encodedPath.trimEnd('/') in setOf("/chat/completions", "/v1/chat/completions") &&
+                url.querySize == 0 &&
+                url.username.isEmpty() && url.password.isEmpty() && url.fragment == null
+        }
     }
 }

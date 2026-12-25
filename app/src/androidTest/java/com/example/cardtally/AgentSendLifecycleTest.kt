@@ -1,9 +1,13 @@
 package com.example.cardtally
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.fragment.app.DialogFragment
@@ -15,7 +19,11 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.platform.view.inspector.WindowInspectorCompat
+import com.example.cardtally.ai.AiRecordAssistant
+import com.example.cardtally.ai.AiRecordAnalysis
+import com.example.cardtally.ai.AiVisionImageProcessor
 import com.example.cardtally.ai.OkHttpRecordToolTransport
+import com.example.cardtally.ai.RecordClarificationProtocol
 import com.example.cardtally.ai.RecordToolCallHandle
 import com.example.cardtally.ai.RecordToolClient
 import com.example.cardtally.ai.RecordToolProtocol
@@ -23,9 +31,11 @@ import com.example.cardtally.ai.RecordToolTransport
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
+import com.example.cardtally.model.AiClarificationField
 import com.example.cardtally.model.AiLocalNotice
 import com.example.cardtally.model.AiRecordSnapshot
 import com.example.cardtally.model.Asset
+import com.example.cardtally.model.Category
 import com.example.cardtally.model.AiToolCardType
 import com.example.cardtally.model.AiToolStatus
 import com.example.cardtally.model.Record
@@ -37,6 +47,7 @@ import com.example.cardtally.network.MiniMaxErrorType
 import com.example.cardtally.network.MiniMaxRequestHandle
 import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.util.AiAssistantSettingsHelper
+import com.example.cardtally.util.AiChatThumbnailStore
 import com.example.cardtally.util.AiEntryStyle
 import com.example.cardtally.util.BottomNavigationPreferences
 import com.example.cardtally.util.StartupDestination
@@ -55,6 +66,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.io.File
+import java.io.ByteArrayInputStream
+import android.media.ExifInterface
+import android.util.Base64
 
 /**
  * Drives the real AgentFragment send lifecycle with a fake [AiChatSender] — the
@@ -89,7 +106,13 @@ class AgentSendLifecycleTest {
     /** Captures callbacks per send so tests can fire old and new requests independently. */
     private class CapturingSender : AiChatSender {
         private val callbacks = mutableListOf<(MiniMaxChatResult) -> Unit>()
+        private val visionCallbacks = mutableListOf<(MiniMaxChatResult) -> Unit>()
+        val visionArrived = CountDownLatch(1)
         var cancelCount = 0
+            private set
+        var visionMessages: List<AiChatMessage>? = null
+            private set
+        var visionDataUrl: String? = null
             private set
 
         override fun sendChat(
@@ -101,6 +124,19 @@ class AgentSendLifecycleTest {
             return MiniMaxRequestHandle { cancelCount++ }
         }
 
+        override fun sendVisionChat(
+            config: MiniMaxConfig,
+            messages: List<AiChatMessage>,
+            imageDataUrl: String,
+            callback: (MiniMaxChatResult) -> Unit
+        ): MiniMaxRequestHandle {
+            visionMessages = messages.toList()
+            visionDataUrl = imageDataUrl
+            visionCallbacks.add(callback)
+            visionArrived.countDown()
+            return MiniMaxRequestHandle { cancelCount++ }
+        }
+
         fun emit(result: MiniMaxChatResult) {
             callbacks.last().invoke(result)
         }
@@ -108,11 +144,18 @@ class AgentSendLifecycleTest {
         fun emit(index: Int, result: MiniMaxChatResult) {
             callbacks[index].invoke(result)
         }
+
+        fun emitVision(result: MiniMaxChatResult) {
+            visionCallbacks.last().invoke(result)
+        }
     }
 
     private class RecordingToolTransport : RecordToolTransport {
         data class Request(
             val allowWrites: Boolean,
+            val allowRecordRows: Boolean,
+            val allowAggregate: Boolean,
+            val allowRecordOptions: Boolean,
             val config: MiniMaxConfig,
             val messages: JSONArray,
             val callback: (RecordToolClient.Result) -> Unit
@@ -126,9 +169,15 @@ class AgentSendLifecycleTest {
             config: MiniMaxConfig,
             messages: JSONArray,
             allowWrites: Boolean,
+            allowRecordRows: Boolean,
+            allowAggregate: Boolean,
+            allowRecordOptions: Boolean,
             callback: (RecordToolClient.Result) -> Unit
         ): RecordToolCallHandle {
-            requests.add(Request(allowWrites, config, JSONArray(messages.toString()), callback))
+            requests.add(Request(
+                allowWrites, allowRecordRows, allowAggregate, allowRecordOptions,
+                config, JSONArray(messages.toString()), callback
+            ))
             return RecordToolCallHandle { cancelCount++ }
         }
 
@@ -140,7 +189,9 @@ class AgentSendLifecycleTest {
     @Before
     fun setUp() {
         IsolatedTestGuard.requireIsolatedBuild()
+        com.example.cardtally.util.AiChatThumbnailCoordinator.clearPendingForTest()
         context.deleteDatabase("CardTally.db")
+        AiChatThumbnailStore.directory(context).deleteRecursively()
         AiAssistantSettingsHelper.saveActiveSessionId(context, 0L)
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
         AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
@@ -153,11 +204,16 @@ class AgentSendLifecycleTest {
 
     @After
     fun tearDown() {
+        AiRecordAssistant.analysisWorkerTestHook = null
         AgentFragment.senderFactory = { com.example.cardtally.network.MiniMaxClient() }
         AgentFragment.recordTransportFactory = { OkHttpRecordToolTransport() }
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
+        AiAssistantSettingsHelper.saveNewSessionOnEntry(context, true)
+        AiAssistantSettingsHelper.resetAssistantPrompt(context)
         AiAssistantSettingsHelper.saveApiKey(context, "")
         AiAssistantSettingsHelper.saveAiAssistantEnabled(context, false)
+        com.example.cardtally.util.AiChatThumbnailCoordinator.clearPendingForTest()
+        AiChatThumbnailStore.directory(context).deleteRecursively()
         context.deleteDatabase("CardTally.db")
     }
 
@@ -245,6 +301,546 @@ class AgentSendLifecycleTest {
         helper.getLeafCategoriesByType(0).first().id to helper.getCurrentDate()
     }
 
+    private fun syntheticVisionImageUri(): Uri {
+        val file = File.createTempFile("vision-receipt-", ".jpg", context.cacheDir)
+        val bitmap = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until bitmap.height) {
+                for (x in 0 until bitmap.width) {
+                    bitmap.setPixel(
+                        x, y,
+                        if (x < bitmap.width / 2) 0xFF101010.toInt() else 0xFFF0F0F0.toInt()
+                    )
+                }
+            }
+            file.outputStream().use { output ->
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output))
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        return Uri.fromFile(file)
+    }
+
+    private fun syntheticExifJpeg(orientation: Int): File {
+        val file = File.createTempFile("vision-orientation-", ".jpg", context.cacheDir)
+        val bitmap = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until bitmap.height) {
+                for (x in 0 until bitmap.width) {
+                    bitmap.setPixel(x, y,
+                        if (x < bitmap.width / 2) 0xFF101010.toInt() else 0xFFF0F0F0.toInt())
+                }
+            }
+            file.outputStream().use { output ->
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, output))
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        ExifInterface(file.absolutePath).apply {
+            setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
+            saveAttributes()
+        }
+        return file
+    }
+
+    @Test
+    fun visionImageProcessorAppliesRotationAndMirrorThenDropsExif() {
+        val rotated = syntheticExifJpeg(ExifInterface.ORIENTATION_ROTATE_90)
+        val rotatedUrl = AiVisionImageProcessor.toDataUrl(
+            context.contentResolver, Uri.fromFile(rotated)
+        )
+        val rotatedBytes = Base64.decode(rotatedUrl.substringAfter(','), Base64.DEFAULT)
+        val rotatedBitmap = requireNotNull(BitmapFactory.decodeByteArray(rotatedBytes, 0, rotatedBytes.size))
+        assertEquals(32, rotatedBitmap.width)
+        assertEquals(48, rotatedBitmap.height)
+        assertEquals(
+            ExifInterface.ORIENTATION_NORMAL,
+            ExifInterface(ByteArrayInputStream(rotatedBytes)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+            )
+        )
+        rotatedBitmap.recycle()
+
+        val mirrored = syntheticExifJpeg(ExifInterface.ORIENTATION_FLIP_HORIZONTAL)
+        val mirroredUrl = AiVisionImageProcessor.toDataUrl(
+            context.contentResolver, Uri.fromFile(mirrored)
+        )
+        val mirroredBytes = Base64.decode(mirroredUrl.substringAfter(','), Base64.DEFAULT)
+        val mirroredBitmap = requireNotNull(BitmapFactory.decodeByteArray(mirroredBytes, 0, mirroredBytes.size))
+        assertTrue((mirroredBitmap.getPixel(4, 16) and 0xFF) > 180)
+        assertTrue((mirroredBitmap.getPixel(43, 16) and 0xFF) < 80)
+        mirroredBitmap.recycle()
+        val oversized = File.createTempFile("vision-too-large-", ".bin", context.cacheDir)
+        oversized.outputStream().use { output ->
+            val chunk = ByteArray(64 * 1024)
+            repeat(257) { output.write(chunk) }
+        }
+        var rejectedOversizedInput = false
+        try {
+            AiVisionImageProcessor.toDataUrl(context.contentResolver, Uri.fromFile(oversized))
+        } catch (_: IllegalArgumentException) {
+            rejectedOversizedInput = true
+        }
+        assertTrue("input streams over the hard byte bound are rejected", rejectedOversizedInput)
+        rotated.delete()
+        mirrored.delete()
+        oversized.delete()
+    }
+
+    @Test
+    fun visionImageSendNeedsExplicitConsentAndCreatesOnlyLocalCandidateBeforeNativeReview() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgent(
+            sender,
+            action = { fragment ->
+                fragment.setVisionImageForTest(imageUri)
+                fragment.setComposerTextForTest("Recognize this receipt")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                assertTrue(fragment.visionConsentDialogForTest()?.isShowing == true)
+                assertNull("no request before the explicit send action", sender.visionMessages)
+                assertEquals(0, DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id)
+                })
+                fragment.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            },
+            between = {
+                assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+                assertTrue(sender.visionDataUrl?.startsWith("data:image/jpeg;base64,") == true)
+                instrumentation.runOnMainSync {
+                    sender.emitVision(MiniMaxChatResult.Success(
+                        """```cardtally-clarification
+                             {"version":1,"action":"create_record","type":0,"date":"2026-12-24",
+                             "category_hint":"Dining",
+                             "description":"Coffee","amount":"4.50","amount_hint":null,
+                             "amount_approximate":false,"payment_hint":"Visa"}
+                            ```""".trimIndent()
+                    ))
+                }
+            },
+            assertion = { fragment ->
+                var card = fragment.clarificationSnapshotForTest()
+                assertNotNull("one validated local candidate is rendered", card)
+                assertEquals("Coffee", card?.description)
+                assertEquals("Dining", card?.categoryHint)
+                assertEquals("Visa", card?.paymentHint)
+                assertEquals(0, card?.type)
+                assertEquals("4.50", card?.amount)
+                assertNull("amount_hint:null must keep the clear vision amount exact", card?.amountHint)
+                assertTrue("visual origin is only a local card flag", card?.isVisionCandidate == true)
+                val emptySchema = """```cardtally-clarification
+                    {"version":1,"action":"create_record","type":0,"date":"","category_hint":"",
+                    "description":"","amount":"4.50","amount_hint":"","amount_approximate":false,
+                    "payment_hint":""}
+                    ```""".trimIndent()
+                val parsedEmpty = RecordClarificationProtocol.parseVisionSuggestion(emptySchema)
+                assertNotNull("empty optional fields are treated as unfilled", parsedEmpty)
+                assertEquals("4.50", parsedEmpty?.amount)
+                assertNull(parsedEmpty?.amountHint)
+                val approximateSchema = """```cardtally-clarification
+                    {"version":1,"action":"create_record","type":0,"amount":"4.50",
+                    "amount_hint":null,"amount_approximate":true}
+                    ```""".trimIndent()
+                val parsedApproximate = RecordClarificationProtocol.parseVisionSuggestion(approximateSchema)
+                assertNotNull(parsedApproximate)
+                assertNull("explicit approximate=true must not be treated as exact", parsedApproximate?.amount)
+                assertEquals("4.50", parsedApproximate?.amountHint)
+                val conflictSchema = """```cardtally-clarification
+                    {"version":1,"action":"create_record","type":0,"amount":"4.50",
+                    "amount_hint":"5.00","amount_approximate":true}
+                    ```""".trimIndent()
+                assertNull("conflicting amount and hint must be rejected",
+                    RecordClarificationProtocol.parseVisionSuggestion(conflictSchema))
+                assertNull("text outside the single fence must be rejected",
+                    RecordClarificationProtocol.parseVisionSuggestion(
+                        "explanation\n" + approximateSchema
+                    ))
+                val cardView = requireNotNull(clarificationCardView(fragment))
+                val editButton = requireNotNull(
+                    cardView.findViewById<View>(R.id.button_ai_clarification_edit_recognized)
+                )
+                assertEquals(View.VISIBLE, editButton.visibility)
+                editButton.performClick()
+                val editSheet = requireNotNull(fragment.clarificationPickerForTest())
+                assertTrue(editSheet.isShowing)
+                listOf(
+                    R.id.ai_clarification_edit_amount, R.id.ai_clarification_edit_date,
+                    R.id.ai_clarification_edit_type, R.id.ai_clarification_edit_description,
+                    R.id.ai_clarification_edit_category, R.id.ai_clarification_edit_asset
+                ).forEach { assertNotNull(editSheet.window?.decorView?.findViewById<View>(it)) }
+                assertTrue(
+                    requireNotNull(editSheet.window?.decorView
+                        ?.findViewById<View>(R.id.ai_clarification_edit_category)
+                        ?.contentDescription).toString().contains("Dining")
+                )
+                assertTrue(
+                    requireNotNull(editSheet.window?.decorView
+                        ?.findViewById<View>(R.id.ai_clarification_edit_asset)
+                        ?.contentDescription).toString().contains("Visa")
+                )
+                editSheet.window?.decorView?.findViewById<View>(
+                    R.id.ai_clarification_edit_amount
+                )?.performClick()
+                val amountDialog = requireNotNull(fragment.clarificationDialogForTest())
+                val amountInput = requireNotNull(
+                    amountDialog.window?.decorView?.findViewById<EditText>(
+                        R.id.edit_ai_clarification_amount
+                    )
+                )
+                assertEquals("recognized amount can be edited from the compact menu", "4.50",
+                    amountInput.text.toString())
+                amountInput.setText("5.00")
+                amountDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                card = requireNotNull(fragment.clarificationSnapshotForTest())
+                assertEquals("5.00", card.amount)
+                requireNotNull(clarificationCardView(fragment))
+                    .findViewById<View>(R.id.button_ai_clarification_edit_recognized).performClick()
+                val typeEditSheet = requireNotNull(fragment.clarificationPickerForTest())
+                typeEditSheet.window?.decorView
+                    ?.findViewById<View>(R.id.ai_clarification_edit_type)?.performClick()
+                val typeSheet = requireNotNull(fragment.clarificationPickerForTest())
+                assertNull("image candidates never expose a transfer type",
+                    typeSheet.window?.decorView?.findViewById<View>(R.id.ai_clarification_type_transfer))
+                typeSheet.window?.decorView?.findViewById<View>(R.id.ai_clarification_type_income)
+                    ?.performClick()
+                card = requireNotNull(fragment.clarificationSnapshotForTest())
+                assertEquals(1, card.type)
+                assertNull("changing expense to income clears its incompatible category", card.categoryId)
+                assertNull("changing type clears its incompatible image category hint", card.categoryHint)
+                assertTrue("changing type clears vision category suggestions",
+                    card.categorySuggestionIds.isEmpty() && card.categorySuggestionPaths.isEmpty())
+                assertTrue(card.isVisionCandidate)
+                requireNotNull(clarificationCardView(fragment))
+                    .findViewById<View>(R.id.button_ai_clarification_edit_recognized).performClick()
+                requireNotNull(fragment.clarificationPickerForTest()).window?.decorView
+                    ?.findViewById<View>(R.id.ai_clarification_edit_type)?.performClick()
+                val secondTypeSheet = requireNotNull(fragment.clarificationPickerForTest())
+                secondTypeSheet.window?.decorView?.findViewById<View>(R.id.ai_clarification_type_expense)
+                    ?.performClick()
+                card = requireNotNull(fragment.clarificationSnapshotForTest())
+                assertEquals(0, card.type)
+                assertNull("switching income back to expense never auto-binds a category", card.categoryId)
+                assertNull(card.categoryPath)
+                assertNull(card.categoryHint)
+                assertFalse(card.categorySuggested)
+                assertTrue("switching back keeps suggestions cleared until the user chooses",
+                    card.categorySuggestionIds.isEmpty() && card.categorySuggestionPaths.isEmpty())
+                assertEquals("local edits did not send another model request", 1, sender.visionMessages?.size)
+                assertTrue("candidate is not a record write", DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id) == 0
+                })
+                awaitUserThumbnail()
+                val messages = DatabaseHelper(context).use { helper ->
+                    val session = requireNotNull(helper.getAiChatSessions().lastOrNull())
+                    helper.getAiChatMessages(session.id)
+                }
+                assertTrue(messages.none {
+                    it.content.contains("cardtally-clarification") ||
+                        it.content.contains("amount_approximate")
+                })
+                assertEquals("fixed success placeholder bubble is removed", "",
+                    assistantTexts(fragment).last())
+                val savedUser = messages.last { it.role == AiChatRole.USER }
+                assertTrue(AiChatThumbnailStore.isValidToken(savedUser.localThumbnail))
+                assertNotNull("successful visual send persists a private thumbnail",
+                    AiChatThumbnailStore.file(context, savedUser.localThumbnail))
+                File(requireNotNull(imageUri.path)).delete()
+            }
+        )
+    }
+
+    @Test
+    fun visionImageRemoveAndStopDropLateResponseWithoutWriteOrRawHistory() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        lateinit var activeFragment: AgentFragment
+
+        withAgent(
+            sender,
+            action = { fragment ->
+                activeFragment = fragment
+                fragment.setVisionImageForTest(imageUri)
+                fragment.requireView().findViewById<View>(R.id.button_agent_image_remove).performClick()
+                assertFalse(fragment.hasSelectedVisionImageForTest())
+                fragment.setComposerTextForTest("")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                assertNull("removing the image cannot trigger a vision request", sender.visionMessages)
+                fragment.setVisionImageForTest(imageUri)
+                fragment.setComposerTextForTest("Recognize this receipt")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                fragment.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+                assertNull("cancelled consent cannot start a request", sender.visionMessages)
+                assertTrue("unsent preview never creates thumbnail files",
+                    AiChatThumbnailStore.directory(context).listFiles().isNullOrEmpty())
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                fragment.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            },
+            between = {
+                assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+                instrumentation.runOnMainSync {
+                    activeFragment.forceStopForTest()
+                    sender.emitVision(MiniMaxChatResult.Success(
+                        "RAW_MODEL_TEXT_MUST_NOT_PERSIST\n```cardtally-clarification\n" +
+                            """{"version":1,"action":"create_record","type":0}""" + "\n```"
+                    ))
+                }
+            },
+            assertion = { fragment ->
+                val savedUser = awaitUserThumbnail()
+                assertNull(fragment.clarificationSnapshotForTest())
+                assertTrue(assistantTexts(fragment).none { it.contains("RAW_MODEL_TEXT_MUST_NOT_PERSIST") })
+                assertTrue("stopped send keeps only the confirmed private user thumbnail",
+                    AiChatThumbnailStore.isValidToken(savedUser.localThumbnail) &&
+                        AiChatThumbnailStore.file(context, savedUser.localThumbnail) != null)
+                assertTrue(DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id) == 0
+                })
+                File(requireNotNull(imageUri.path)).delete()
+            }
+        )
+    }
+
+    @Test
+    fun visionResponseAfterConfigurationSwitch_isDiscardedWithoutCandidateOrWrite() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgent(
+            sender,
+            action = { fragment ->
+                fragment.setVisionImageForTest(imageUri)
+                fragment.setComposerTextForTest("Recognize this receipt")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                fragment.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            },
+            between = {
+                assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+                AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+                    apiKey = "replacement-test-key",
+                    model = "text-only-test-model",
+                    requestUrl = "https://text.example/v1/chat/completions"
+                ))
+                instrumentation.runOnMainSync {
+                    sender.emitVision(MiniMaxChatResult.Success(
+                        """```cardtally-clarification
+                            {"version":1,"action":"create_record","type":0,"description":"STALE_CANDIDATE"}
+                            ```""".trimIndent()
+                    ))
+                }
+            },
+            assertion = { fragment ->
+                val savedUser = awaitUserThumbnail()
+                assertNull("stale visual response must not activate a card", fragment.clarificationSnapshotForTest())
+                assertTrue(assistantTexts(fragment).none { it.contains("STALE_CANDIDATE") })
+                assertTrue(assistantTexts(fragment).last()
+                    .contains(context.getString(R.string.agent_image_recognition_failed)))
+                assertTrue("failed recognition still keeps the sent user image thumbnail",
+                    AiChatThumbnailStore.isValidToken(savedUser.localThumbnail) &&
+                        AiChatThumbnailStore.file(context, savedUser.localThumbnail) != null)
+                assertTrue(DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id) == 0
+                })
+                File(requireNotNull(imageUri.path)).delete()
+            }
+        )
+    }
+
+    @Test
+    fun visionApproximateUserNoteKeepsRecognizedAmountUnconfirmed() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        withAgent(
+            sender,
+            action = { fragment ->
+                fragment.setVisionImageForTest(imageUri)
+                fragment.setComposerTextForTest("Recognize this receipt, about 6")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                fragment.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            },
+            between = {
+                assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+                instrumentation.runOnMainSync {
+                    sender.emitVision(MiniMaxChatResult.Success(
+                        """```cardtally-clarification
+                            {"version":1,"action":"create_record","type":0,"amount":"6.00"}
+                            ```""".trimIndent()
+                    ))
+                }
+            },
+            assertion = { fragment ->
+                awaitUserThumbnail()
+                val card = requireNotNull(fragment.clarificationSnapshotForTest())
+                assertNull("user approximate wording must not become a confirmed amount", card.amount)
+                assertEquals("6.00", card.amountHint)
+                assertTrue(DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id) == 0
+                })
+                File(requireNotNull(imageUri.path)).delete()
+            }
+        )
+    }
+
+    @Test
+    fun visionCategoryHintRowOpensLocalPickerSelectsLeafAndUnlocksPreview() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        val today = DatabaseHelper(context).use { it.getCurrentDate() }
+        val customCategoryId = DatabaseHelper(context).use {
+            it.addCategory(Category(name = "复核日用候选", type = 0))
+        }
+        withAgentScenario(sender) { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setVisionImageForTest(imageUri)
+                agent.setComposerTextForTest("Recognize this receipt")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                agent.visionConsentDialogForTest()!!
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                sender.emitVision(MiniMaxChatResult.Success(
+                    """```cardtally-clarification
+                        {"version":1,"action":"create_record","type":0,"date":"$today",
+                        "category_hint":"餐饮美食","description":"包装大米","amount":"12.50",
+                        "amount_hint":null,"amount_approximate":false}
+                        ```""".trimIndent()
+                ))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest())
+                assertEquals(0, card.type)
+                assertNull("recognized hint must not bind a local category", card.categoryId)
+                assertTrue(card.missingFields().contains(AiClarificationField.CATEGORY))
+                assertTrue(card.categorySuggestionPaths.isNotEmpty())
+                assertTrue("packaged rice must not suggest dining",
+                    card.categorySuggestionPaths.none { it.contains("餐饮") })
+                val cardView = requireNotNull(clarificationCardView(agent))
+                val categoryRow = requireNotNull(
+                    clarificationFieldRow(cardView, context.getString(R.string.ai_clarification_field_category))
+                )
+                assertTrue(categoryRow.isClickable)
+                assertTrue(categoryRow.isFocusable)
+                categoryRow.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(currentAgent(activity).clarificationPickerForTest())
+                assertTrue(picker.isShowing)
+                val recycler = requireNotNull(
+                    picker.window?.decorView?.findViewById<RecyclerView>(
+                        R.id.recycler_ai_clarification_categories
+                    )
+                )
+                val firstRoot = requireNotNull(recycler.getChildAt(0))
+                val firstName = firstRoot.findViewById<TextView>(R.id.text_parent_name)
+                    .text.toString()
+                assertEquals("local retail candidates rank first despite the dining platform hint",
+                    "日用购物", firstName)
+                picker.cancel()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                assertNull("cancelled category picker keeps the original card",
+                    requireNotNull(agent.clarificationSnapshotForTest()).categoryId)
+                val cardView = requireNotNull(clarificationCardView(agent))
+                requireNotNull(
+                    clarificationFieldRow(cardView, context.getString(R.string.ai_clarification_field_category))
+                ).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(currentAgent(activity).clarificationPickerForTest())
+                val search = requireNotNull(
+                    picker.window?.decorView?.findViewById<EditText>(
+                        R.id.edit_ai_clarification_category_search
+                    )
+                )
+                search.setText("复核日用候选")
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(currentAgent(activity).clarificationPickerForTest())
+                val recycler = requireNotNull(
+                    picker.window?.decorView?.findViewById<RecyclerView>(
+                        R.id.recycler_ai_clarification_categories
+                    )
+                )
+                val root = requireNotNull(recycler.getChildAt(0))
+                root.findViewById<View>(R.id.record_category_group_header).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val updated = requireNotNull(agent.clarificationSnapshotForTest())
+                assertEquals(customCategoryId, updated.categoryId)
+                assertNull(updated.categoryHint)
+                assertEquals(1, updated.missingFields().size)
+                val cardView = requireNotNull(clarificationCardView(agent))
+                assertFalse(cardView.findViewById<View>(R.id.button_ai_clarification_preview).isEnabled)
+                val assetRow = requireNotNull(
+                    clarificationFieldRow(cardView, context.getString(R.string.ai_clarification_field_asset))
+                )
+                assetRow.findViewById<View>(R.id.text_ai_clarification_field_secondary).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest())
+                assertTrue(card.isComplete())
+                assertTrue(clarificationCardView(agent)!!
+                    .findViewById<View>(R.id.button_ai_clarification_preview).isEnabled)
+                assertEquals("local edits never send another vision request", 1, sender.visionMessages?.size)
+                assertTrue(DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id) == 0
+                })
+                awaitUserThumbnail()
+            }
+        }
+        File(requireNotNull(imageUri.path)).delete()
+    }
+
     private fun seedPriorFinancialHistory(): Long = DatabaseHelper(context).use { helper ->
         val id = helper.addAiChatSession("既有财务对话", createdAt = 1_000L, updatedAt = 2_000L)
         helper.addAiChatMessage(AiChatMessage(
@@ -304,6 +900,16 @@ class AgentSendLifecycleTest {
             .filter { it.first == AiChatRole.ASSISTANT }
             .map { it.second }
 
+    private fun findViewWithText(root: View, text: String): View? {
+        if (root is TextView && root.text?.toString() == text) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findViewWithText(root.getChildAt(index), text)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun clarificationCardViews(fragment: AgentFragment): List<View> {
         val recycler = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
         return (0 until recycler.childCount)
@@ -313,6 +919,17 @@ class AgentSendLifecycleTest {
 
     private fun clarificationCardView(fragment: AgentFragment): View? =
         clarificationCardViews(fragment).firstOrNull()
+
+    private fun clarificationFieldRow(cardView: View, label: String): View? {
+        val fields = cardView.findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+            ?: return null
+        return (0 until fields.childCount)
+            .map { fields.getChildAt(it) }
+            .firstOrNull {
+                it.findViewById<TextView>(R.id.text_ai_clarification_field_label)
+                    ?.text?.toString() == label
+            }
+    }
 
     private fun optionsToolReply() = RecordToolClient.Result.Success(
         RecordToolProtocol.Reply(
@@ -329,6 +946,59 @@ class AgentSendLifecycleTest {
             ))
         )
     )
+
+    private fun aggregateToolReply(arguments: JSONObject) = RecordToolClient.Result.Success(
+        RecordToolProtocol.Reply(
+            "",
+            listOf(RecordToolProtocol.Call("aggregate-call", "analyze_records", arguments.toString()))
+        )
+    )
+
+    private fun localMerchantClarificationReply(date: String) = RecordToolClient.Result.Success(
+        RecordToolProtocol.Reply(
+            "```cardtally-clarification\n" +
+                JSONObject()
+                    .put("version", 1)
+                    .put("action", "create_record")
+                    .put("date", date)
+                    .put("description", "买药")
+                    .put("amount", "6.00")
+                    .put("amount_approximate", true)
+                    .toString() +
+                "\n```",
+            emptyList()
+        )
+    )
+
+    private fun awaitToolRequests(
+        transport: RecordingToolTransport,
+        expectedCount: Int,
+        timeoutMs: Long = 10_000L
+    ) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (transport.requests.size < expectedCount && SystemClock.elapsedRealtime() < deadline) {
+            instrumentation.waitForIdleSync()
+            Thread.sleep(10L)
+        }
+        assertEquals("timed out waiting for local analysis continuation", expectedCount, transport.requests.size)
+    }
+
+    private fun awaitUserThumbnail(timeoutMs: Long = 10_000L): AiChatMessage {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            val found = DatabaseHelper(context).use { helper ->
+                val session = helper.getAiChatSessions().maxByOrNull { it.updatedAt }
+                    ?: return@use null
+                helper.getAiChatMessages(session.id).lastOrNull {
+                    it.role == AiChatRole.USER && !it.localThumbnail.isNullOrBlank()
+                }
+            }
+            if (found != null) return found
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            Thread.sleep(20L)
+        }
+        throw AssertionError("timed out waiting for the sent-image thumbnail")
+    }
 
     private fun directCreateToolReply(
         date: String,
@@ -548,6 +1218,7 @@ class AgentSendLifecycleTest {
             id
         }
         AiAssistantSettingsHelper.saveActiveSessionId(context, sessionId)
+        AiAssistantSettingsHelper.saveNewSessionOnEntry(context, false)
         StartupDestinationPreferences.save(context, StartupDestination.LEDGER)
         BottomNavigationPreferences.saveAiEntryStyle(context, AiEntryStyle.IN_MENU)
         AgentFragment.senderFactory = { CapturingSender() }
@@ -1585,10 +2256,139 @@ class AgentSendLifecycleTest {
     }
 
     @Test
+    fun editedModelCreate_rebasesAuditRepreviewsBalancesAndWritesOnlyAfterFinalConfirm() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        val (categoryId, today) = databaseSetup()
+        val assetId = DatabaseHelper(context).use { helper ->
+            helper.addAsset(Asset(name = "预览编辑钱包", amount = 100.0))
+        }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("记一笔 1 元")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                transport.respond(0, RecordToolClient.Result.Success(
+                    RecordToolProtocol.Reply(
+                        "",
+                        listOf(RecordToolProtocol.Call(
+                            "edit-create-call", "create_record",
+                            JSONObject().put("date", today).put("type", 0).put("amount", "1.00")
+                                .put("category_id", categoryId).put("asset_id", assetId).toString()
+                        ))
+                    )
+                ))
+            }
+            instrumentation.waitForIdleSync()
+            val confirmation = waitForFocusedConfirmWindow()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val root = confirmation.root
+                val sheet = requireNotNull(root.findViewById<View>(R.id.layout_ai_preview_sheet))
+                assertEquals(0, DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id)
+                })
+                sheet.findViewById<View>(R.id.button_ai_record_edit).performClick()
+                assertEquals(View.GONE, sheet.findViewById<View>(R.id.scroll_ai_record_preview).visibility)
+                assertEquals(View.VISIBLE, sheet.findViewById<View>(R.id.scroll_ai_record_edit).visibility)
+                sheet.findViewById<View>(R.id.ai_preview_edit_amount_row).performClick()
+                val dialog = requireNotNull(agent.proposalEditValueDialogForTest())
+                val input = requireNotNull(dialog.window?.decorView
+                    ?.findViewById<EditText>(R.id.edit_ai_clarification_amount))
+                assertEquals("1.00", input.text.toString())
+                input.setText("2.00")
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                sheet.findViewById<View>(R.id.button_ai_record_confirm).performClick()
+                assertEquals(View.VISIBLE, sheet.findViewById<View>(R.id.scroll_ai_record_preview).visibility)
+                assertEquals("-¥2.00",
+                    sheet.findViewById<TextView>(R.id.text_ai_compact_amount).text.toString())
+                assertEquals(context.getString(R.string.ai_preview_local_edit_summary),
+                    sheet.findViewById<TextView>(R.id.text_ai_preview_disclosure_summary).text.toString())
+                assertEquals(context.getString(R.string.ai_clarification_preview_local_destination),
+                    sheet.findViewById<TextView>(R.id.text_ai_preview_share_destination).text.toString())
+                assertEquals("edit completion does not request the model again", 1, transport.requests.size)
+                assertEquals(0, DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id)
+                })
+            }
+            clickConfirmAndWaitClosed(confirmation)
+            instrumentation.waitForIdleSync()
+            DatabaseHelper(context).use { helper ->
+                val record = helper.getAllRecords().single()
+                assertEquals(2.0, record.amount, 0.0)
+                assertEquals(assetId, record.assetId ?: -1L)
+                assertEquals(98.0, helper.getAllAssets().single { it.id == assetId }.amount, 0.0)
+            }
+            assertEquals(1, transport.requests.size)
+            val audit = auditRows()
+            assertEquals(2, audit.size)
+            assertTrue(audit.any { it.first == "rejected" && !it.second })
+            assertTrue(audit.any { it.first == "success" && it.second })
+        }
+    }
+
+    @Test
+    fun editedModelCreate_configChangeBeforeConfirmInvalidatesTheEditedPlan() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        val (categoryId, today) = databaseSetup()
+        val assetId = DatabaseHelper(context).use {
+            it.addAsset(Asset(name = "失效编辑钱包", amount = 100.0))
+        }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("记一笔 1 元")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                transport.respond(0, RecordToolClient.Result.Success(
+                    RecordToolProtocol.Reply(
+                        "",
+                        listOf(RecordToolProtocol.Call(
+                            "invalidate-edit-call", "create_record",
+                            JSONObject().put("date", today).put("type", 0).put("amount", "1.00")
+                                .put("category_id", categoryId).put("asset_id", assetId).toString()
+                        ))
+                    )
+                ))
+            }
+            instrumentation.waitForIdleSync()
+            val confirmation = waitForFocusedConfirmWindow()
+            scenario.onActivity { activity ->
+                val root = confirmation.root
+                val sheet = requireNotNull(root.findViewById<View>(R.id.layout_ai_preview_sheet))
+                sheet.findViewById<View>(R.id.button_ai_record_edit).performClick()
+                AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+                    apiKey = "changed-test-key",
+                    model = "changed-test-model",
+                    requestUrl = "https://changed.example/v1/chat/completions"
+                ))
+                sheet.findViewById<View>(R.id.button_ai_record_confirm).performClick()
+                assertEquals(0, DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id)
+                })
+            }
+            instrumentation.waitForIdleSync()
+            waitForConfirmationClosed(confirmation)
+            assertEquals(1, transport.requests.size)
+            assertTrue(DatabaseHelper(context).use { it.getAllRecords().isEmpty() })
+            assertTrue(auditRows().any { it.first == "cancelled" && !it.second })
+        }
+    }
+
+    @Test
     fun recordBatchRecordOptions_persistsTwoCardsAndCancellingFollowupStaysResponsive() {
         val transport = RecordingToolTransport()
         AgentFragment.recordTransportFactory = { transport }
-        databaseSetup()
+        val (_, today) = databaseSetup()
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
 
         withAgentScenario { scenario ->
@@ -1650,6 +2450,329 @@ class AgentSendLifecycleTest {
             }
             assertEquals(listOf("success" to false, "success" to false), auditRows())
             assertTrue(transport.cancelCount >= 1)
+        }
+    }
+
+    @Test
+    fun structuredAnalytics_registersAggregateWithoutRowsAndRejectsModelChangedDateScope() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        val (_, today) = databaseSetup()
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("本月支出总额")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            val first = transport.requests.single()
+            assertFalse(first.allowWrites)
+            assertFalse(first.allowRecordRows)
+            assertTrue(first.allowAggregate)
+            assertFalse(first.allowRecordOptions)
+            val tools = RecordToolProtocol.tools(
+                first.allowWrites, first.allowRecordRows, first.allowAggregate,
+                first.allowRecordOptions
+            )
+            val registered = (0 until tools.length()).map {
+                tools.getJSONObject(it).getJSONObject("function").getString("name")
+            }
+            assertTrue(registered.contains("analyze_records"))
+            assertFalse(registered.contains("record_options"))
+            assertFalse(registered.contains("query_records"))
+            assertFalse(registered.contains("get_record"))
+
+            instrumentation.runOnMainSync {
+                transport.respond(0, aggregateToolReply(JSONObject()
+                    .put("operation", "sum")
+                    .put("measure", "spending_total")
+                    .put("start_date", "2025-01-01")
+                    .put("end_date", "2025-01-31")))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                assertFalse(agent.isSending)
+                assertTrue(assistantTexts(agent).last().contains(
+                    context.getString(R.string.ai_aggregate_scope_mismatch)
+                ))
+                assertTrue("invalid model scope must not read records", DatabaseHelper(context).use {
+                    it.getAllRecords().isEmpty()
+                })
+            }
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("本月支出总额")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(2, transport.requests.size)
+            instrumentation.runOnMainSync {
+                transport.respond(1, aggregateToolReply(JSONObject()
+                    .put("operation", "sum")
+                    .put("measure", "spending_total")
+                    .put("start_date", today.substring(0, 7) + "-01")
+                    .put("end_date", today)
+                    .put("keyword", "药")))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                assertFalse(currentAgent(activity).isSending)
+            }
+            assertEquals("invalid arguments are audited without retaining them",
+                listOf("failed" to false, "failed" to false), auditRows())
+        }
+    }
+
+    @Test
+    fun mealRanking_derivesCompleteLocalExpenseLeafScopeAndRunsOffMain() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        DatabaseHelper(context).use { helper ->
+            assertTrue(helper.addCategory(Category(name = "复核专用餐馆类别", type = 0)) > 0L)
+        }
+        val (_, today) = databaseSetup()
+        val expectedMealScope = DatabaseHelper(context).use { helper ->
+            AiRecordAnalysis.resolveMealCategoryScope(helper, "这个月吃得最贵的一顿饭")
+        }
+        assertTrue("fixture contains multiple relevant expense leaves", expectedMealScope.ids.size >= 2)
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("这个月吃得最贵的一顿饭")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            assertFalse(transport.requests.single().allowWrites)
+            assertFalse(transport.requests.single().allowRecordRows)
+            assertTrue(transport.requests.single().allowAggregate)
+            val args = JSONObject()
+                .put("operation", "highest")
+                .put("measure", "amount")
+                .put("record_type", 0)
+                .put("start_date", today.substring(0, 7) + "-01")
+                .put("end_date", today)
+                .put("category_ids", JSONArray(listOf(expectedMealScope.ids.first())))
+            instrumentation.runOnMainSync { transport.respond(0, aggregateToolReply(args)) }
+            awaitToolRequests(transport, 2)
+            assertFalse("follow-up calls after the aggregate must remain option-free",
+                transport.requests[1].allowRecordOptions)
+
+            val followup = transport.requests[1].messages
+            val assistantCalls = (0 until followup.length()).map { followup.getJSONObject(it) }
+                .first { it.optString("role") == "assistant" && it.has("tool_calls") }
+            val actualArgs = JSONObject(
+                assistantCalls.getJSONArray("tool_calls").getJSONObject(0)
+                    .getJSONObject("function").getString("arguments")
+            )
+            val returnedScope = actualArgs.getJSONArray("category_ids")
+            assertEquals(expectedMealScope.ids, (0 until returnedScope.length()).map {
+                returnedScope.getLong(it)
+            })
+            val followupTools = assistantCalls.getJSONArray("tool_calls")
+            assertEquals(1, followupTools.length())
+            assertEquals("analyze_records", followupTools.getJSONObject(0)
+                .getJSONObject("function").getString("name"))
+
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val aggregate = agent.toolCardSnapshotForTest().last()
+                    .single { it.type == AiToolCardType.AGGREGATE }.aggregate
+                assertEquals(expectedMealScope.paths, aggregate?.categoryPaths)
+                assertTrue(agent.isSending)
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                assertFalse(agent.isSending)
+            }
+            instrumentation.waitForIdleSync()
+            DatabaseHelper(context).use { helper -> assertTrue(helper.getAllRecords().isEmpty()) }
+        }
+    }
+
+    @Test
+    fun structuredAnalytics_rejectsRecordOptionsBatchBeforeAnyRead() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("本月支出总额")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            assertFalse(transport.requests.single().allowRecordOptions)
+            instrumentation.runOnMainSync {
+                transport.respond(0, RecordToolClient.Result.Success(
+                    RecordToolProtocol.Reply(
+                        "",
+                        listOf(
+                            RecordToolProtocol.Call("option-call", "record_options", "{}"),
+                            RecordToolProtocol.Call(
+                                "aggregate-call", "analyze_records",
+                                JSONObject()
+                                    .put("operation", "sum")
+                                    .put("measure", "spending_total")
+                                    .put("start_date", "2026-12-01")
+                                    .put("end_date", "2026-12-24")
+                                    .toString()
+                            )
+                        )
+                    )
+                ))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                assertFalse(agent.isSending)
+                assertTrue(agent.toolCardSnapshotForTest().flatten()
+                    .none { it.type == AiToolCardType.OPTIONS })
+                assertTrue(DatabaseHelper(context).use { it.getAllRecords().isEmpty() })
+            }
+            val audit = auditRows()
+            assertEquals(2, audit.size)
+            assertTrue(audit.all { it.first == "failed" && !it.second })
+        }
+    }
+
+    @Test
+    fun structuredAnalytics_coreMealExclusionIsClarifiedLocallyWithoutToolRequest() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("本月餐饮以外支出总额")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                assertFalse(agent.isSending)
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue("ambiguous exclusion must not call the model tool", transport.requests.isEmpty())
+            val message = assistantTexts(agentOf(scenario)).last()
+            assertTrue(message.contains(context.getString(R.string.ai_aggregate_clarify_scope)))
+            assertTrue(DatabaseHelper(context).use { it.getAllRecords().isEmpty() })
+        }
+    }
+
+    @Test
+    fun rankingQuestionWithoutPeriodClarifiesButOrdinaryItemizedRequestKeepsRowTools() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                listOf(
+                    "Which bill was the biggest?",
+                    "Which transaction was the smallest?",
+                    "哪张账单花费最多？",
+                    "哪笔交易金额最小？"
+                ).forEach { request ->
+                    agent.setComposerTextForTest(request)
+                    agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                    assertFalse(agent.isSending)
+                }
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue("missing ranking periods are clarified before any tool", transport.requests.isEmpty())
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                assertTrue(assistantTexts(agent).last()
+                    .contains(context.getString(R.string.ai_aggregate_clarify_scope)))
+                agent.setComposerTextForTest("列出账单明细")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            assertTrue("a normal itemized request keeps its row tools",
+                transport.requests.single().allowRecordRows)
+            assertFalse(transport.requests.single().allowAggregate)
+            scenario.onActivity { currentAgent(it).forceStopForTest() }
+        }
+    }
+
+    @Test
+    fun structuredAnalysisStop_cancelsBackgroundReadAndDropsLateCallback() {
+        val transport = RecordingToolTransport()
+        val workerStarted = CountDownLatch(1)
+        val releaseWorker = CountDownLatch(1)
+        AiRecordAssistant.analysisWorkerTestHook = {
+            workerStarted.countDown()
+            releaseWorker.await()
+        }
+        AgentFragment.recordTransportFactory = { transport }
+        val (_, today) = databaseSetup()
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        try {
+            withAgentScenario { scenario ->
+                scenario.onActivity { activity ->
+                    val agent = currentAgent(activity)
+                    agent.setComposerTextForTest("本月支出总额")
+                    agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+                }
+                instrumentation.waitForIdleSync()
+                instrumentation.runOnMainSync {
+                    transport.respond(0, aggregateToolReply(JSONObject()
+                        .put("operation", "sum")
+                        .put("measure", "spending_total")
+                        .put("start_date", today.substring(0, 7) + "-01")
+                        .put("end_date", today)))
+                }
+                assertTrue("analysis must leave the main thread", workerStarted.await(5, TimeUnit.SECONDS))
+                scenario.onActivity { activity ->
+                    currentAgent(activity).forceStopForTest()
+                }
+                releaseWorker.countDown()
+                instrumentation.waitForIdleSync()
+                assertEquals("a cancelled analysis must not start another model request", 1, transport.requests.size)
+                assertEquals(listOf("cancelled" to false), auditRows())
+                DatabaseHelper(context).use { helper -> assertTrue(helper.getAllRecords().isEmpty()) }
+            }
+        } finally {
+            releaseWorker.countDown()
+            AiRecordAssistant.analysisWorkerTestHook = null
+        }
+    }
+
+    @Test
+    fun explicitNonRankingItemizedQuery_keepsPagedToolAndDoesNotExposeAggregateTool() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        databaseSetup()
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("列出本月账单明细")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            val first = transport.requests.single()
+            assertTrue(first.allowRecordRows)
+            assertFalse(first.allowAggregate)
+            val tools = RecordToolProtocol.tools(
+                first.allowWrites, first.allowRecordRows, first.allowAggregate
+            )
+            val registered = (0 until tools.length()).map {
+                tools.getJSONObject(it).getJSONObject("function").getString("name")
+            }
+            assertTrue(registered.contains("query_records"))
+            assertTrue(registered.contains("get_record"))
+            assertFalse(registered.contains("analyze_records"))
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
         }
     }
 
@@ -2083,8 +3206,44 @@ class AgentSendLifecycleTest {
             }
             instrumentation.waitForIdleSync()
             val confirmation = waitForFocusedConfirmWindow()
-            instrumentation.runOnMainSync {
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
                 val sheet = requireNotNull(confirmation.root.findViewById<View>(R.id.layout_ai_preview_sheet))
+                sheet.findViewById<View>(R.id.button_ai_record_edit).performClick()
+                assertEquals(View.VISIBLE, sheet.findViewById<View>(R.id.scroll_ai_record_edit).visibility)
+                val amountRow = requireNotNull(
+                    sheet.findViewById<View>(R.id.ai_preview_edit_amount_row)
+                )
+                amountRow.performClick()
+                val discardAmountDialog = requireNotNull(agent.proposalEditValueDialogForTest())
+                val discardAmountInput = requireNotNull(
+                    discardAmountDialog.window?.decorView?.findViewById<EditText>(
+                        R.id.edit_ai_clarification_amount
+                    )
+                )
+                assertEquals("6.00", discardAmountInput.text.toString())
+                discardAmountInput.setText("8.00")
+                sheet.findViewById<View>(R.id.button_ai_record_cancel).performClick()
+                assertFalse(discardAmountDialog.isShowing)
+                assertEquals(View.VISIBLE, sheet.findViewById<View>(R.id.scroll_ai_record_preview).visibility)
+                assertEquals("-¥6.00", sheet.findViewById<TextView>(R.id.text_ai_compact_amount).text.toString())
+
+                sheet.findViewById<View>(R.id.button_ai_record_edit).performClick()
+                sheet.findViewById<View>(R.id.ai_preview_edit_amount_row).performClick()
+                val amountDialog = requireNotNull(agent.proposalEditValueDialogForTest())
+                val amountInput = requireNotNull(
+                    amountDialog.window?.decorView?.findViewById<EditText>(
+                        R.id.edit_ai_clarification_amount
+                    )
+                )
+                assertEquals("6.00", amountInput.text.toString())
+                amountInput.setText("7.00")
+                amountDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                sheet.findViewById<View>(R.id.button_ai_record_confirm).performClick()
+                assertEquals(View.VISIBLE, sheet.findViewById<View>(R.id.scroll_ai_record_preview).visibility)
+                assertEquals("-¥7.00", sheet.findViewById<TextView>(R.id.text_ai_compact_amount).text.toString())
+                assertEquals("only the original read request is retained; local edits do not request the model",
+                    2, transport.requests.size)
                 assertEquals(
                     context.getString(R.string.ai_clarification_preview_local_summary),
                     sheet.findViewById<TextView>(R.id.text_ai_preview_disclosure_summary).text.toString()
@@ -2112,10 +3271,11 @@ class AgentSendLifecycleTest {
             DatabaseHelper(context).use { helper ->
                 val records = helper.getAllRecords()
                 assertEquals(1, records.size)
-                assertEquals(6.0, records.single().amount, 0.0)
+                assertEquals(7.0, records.single().amount, 0.0)
                 assertEquals("买药", records.single().description)
                 assertEquals(categoryId, records.single().categoryId ?: -1L)
                 assertEquals(assetId, records.single().assetId ?: -1L)
+                assertEquals(93.0, helper.getAllAssets().single { it.id == assetId }.amount, 0.0)
                 val sessionId = AiAssistantSettingsHelper.getActiveSessionId(context)
                 val message = helper.getAiChatMessages(sessionId)
                     .last { it.role == AiChatRole.ASSISTANT && it.toolCards.isNotEmpty() }
@@ -2127,9 +3287,140 @@ class AgentSendLifecycleTest {
                     it.status == AiToolStatus.SUCCESS })
             }
             val rows = auditRows()
-            assertEquals(2, rows.size)
+            assertEquals("the original proposal is rejected and a rebased proposal is confirmed", 3, rows.size)
             assertEquals(1, rows.count { it.first == "success" && it.second })
             assertTrue(rows.any { it.first == "success" && !it.second })
+            assertTrue(rows.any { it.first == "rejected" && !it.second })
+        }
+    }
+
+    @Test
+    fun clarificationLocalShaXianSuggestion_isVisibleEditableAndCategoryPickerMatchesRecordSheets() {
+        val transport = RecordingToolTransport()
+        AgentFragment.recordTransportFactory = { transport }
+        val (_, today) = databaseSetup()
+        val unrelatedCategoryId = DatabaseHelper(context).use { helper ->
+            helper.addCategory(Category(name = "复核非餐饮类别", type = 0))
+        }
+        val unrelatedPath = DatabaseHelper(context).use { it.buildCategoryPathLabel(unrelatedCategoryId) }
+        var suggestedCategoryId = 0L
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+
+        withAgentScenario { scenario ->
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                agent.setComposerTextForTest("我今天在沙县小吃买药，大概6块钱。")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, transport.requests.size)
+            assertFalse(transport.requests[0].allowAggregate)
+            assertTrue(transport.requests[0].allowRecordRows)
+            instrumentation.runOnMainSync {
+                transport.respond(0, localMerchantClarificationReply(today))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val initial = requireNotNull(agent.clarificationSnapshotForTest())
+                assertNull(initial.type)
+                assertNull(initial.categoryId)
+                assertEquals(1, initial.categorySuggestionIds.size)
+                assertTrue(initial.categorySuggestionPaths.single().contains("餐饮"))
+                assertNull(initial.amount)
+                assertEquals("6.00", initial.amountHint)
+                assertEquals(1, transport.requests.size)
+
+                val cardView = requireNotNull(clarificationCardView(agent))
+                val typeLabel = requireNotNull(findViewWithText(
+                    cardView, context.getString(R.string.ai_clarification_field_type)
+                ))
+                (typeLabel.parent as ViewGroup)
+                    .findViewById<View>(R.id.text_ai_clarification_field_primary).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val picker = requireNotNull(agent.clarificationPickerForTest())
+                assertTrue(picker.isShowing)
+                val expense = picker.window?.decorView?.findViewById<View>(R.id.ai_clarification_type_expense)
+                assertNotNull(expense)
+                expense!!.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val suggested = requireNotNull(agent.clarificationSnapshotForTest())
+                assertEquals(0, suggested.type)
+                assertEquals(1, suggested.categorySuggestionIds.size)
+                assertEquals(suggested.categorySuggestionIds.single(), suggested.categoryId)
+                assertTrue(suggested.categorySuggested)
+                suggestedCategoryId = requireNotNull(suggested.categoryId)
+                val categoryRow = findViewWithText(
+                    clarificationCardView(agent)!!,
+                    context.getString(R.string.ai_clarification_category_change)
+                )
+                assertNotNull("local category suggestion is visible and editable", categoryRow)
+                categoryRow!!.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val picker = requireNotNull(agent.clarificationPickerForTest())
+                val search = requireNotNull(
+                    picker.window?.decorView?.findViewById<EditText>(R.id.edit_ai_clarification_category_search)
+                )
+                search.setText("no-category-match")
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val picker = requireNotNull(agent.clarificationPickerForTest())
+                assertEquals(View.VISIBLE, picker.window?.decorView
+                    ?.findViewById<View>(R.id.text_ai_clarification_category_empty)?.visibility)
+                picker.window?.decorView
+                    ?.findViewById<View>(R.id.button_ai_clarification_category_clear_search)?.performClick()
+                picker.cancel()
+                val unchanged = requireNotNull(agent.clarificationSnapshotForTest())
+                assertEquals(suggestedCategoryId, unchanged.categoryId)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val before = requireNotNull(agent.clarificationSnapshotForTest())
+                assertEquals(suggestedCategoryId, before.categoryId ?: -1L)
+                val categoryRow = requireNotNull(findViewWithText(
+                    clarificationCardView(agent)!!,
+                    context.getString(R.string.ai_clarification_category_change)
+                ))
+                categoryRow.performClick()
+                val picker = requireNotNull(agent.clarificationPickerForTest())
+                picker.window?.decorView
+                    ?.findViewById<EditText>(R.id.edit_ai_clarification_category_search)
+                    ?.setText("复核非餐饮类别")
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val picker = requireNotNull(agent.clarificationPickerForTest())
+                val recycler = requireNotNull(
+                    picker.window?.decorView?.findViewById<RecyclerView>(R.id.recycler_ai_clarification_categories)
+                )
+                assertEquals(1, recycler.adapter?.itemCount)
+                val root = recycler.getChildAt(0)
+                assertNotNull(root)
+                root.findViewById<View>(R.id.record_category_group_header).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val selected = requireNotNull(agent.clarificationSnapshotForTest())
+                assertEquals(unrelatedCategoryId, selected.categoryId ?: -1L)
+                assertEquals(unrelatedPath, selected.categoryPath)
+                assertFalse(selected.categorySuggested)
+                assertTrue(selected.amountHint == "6.00" && selected.amount == null)
+                assertEquals(1, transport.requests.size)
+            }
         }
     }
 

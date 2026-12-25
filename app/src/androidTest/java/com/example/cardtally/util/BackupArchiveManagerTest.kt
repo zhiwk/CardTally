@@ -3,6 +3,8 @@ package com.example.cardtally.util
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.R
+import com.example.cardtally.ai.AiContextPolicy
+import com.example.cardtally.ai.AiContextSettings
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.database.RecurringProgress
 import com.example.cardtally.database.RecurringSaveResult
@@ -112,6 +114,7 @@ class BackupArchiveManagerTest {
         val invalid = listOf(
             Triple("ai_assistant_settings_prefs", "ai_assistant_enabled", "false"),
             Triple("ai_assistant_settings_prefs", "active_session_id", "1"),
+            Triple("ai_assistant_settings_prefs", "compression_target_tokens", "20000"),
             Triple("ai_assistant_settings_prefs", "thinking_effort", false),
             Triple("ledger_session", "current_ledger_id", 1.5),
             Triple("theme_prefs", "theme_mode", 2147483648L),
@@ -155,6 +158,24 @@ class BackupArchiveManagerTest {
                 if (oldQuickAdd == null) remove("quick_add_enabled") else putBoolean("quick_add_enabled", oldQuickAdd as Boolean)
             }.commit()
         }
+    }
+
+    @Test fun legacyBackupWithOldRetainedTargetPreferenceRestoresAndAutoTargetIgnoresIt() {
+        val manager = BackupArchiveManager(context)
+        val root = JSONObject("""{"format":"cardtally-json","version":1,
+            "tables":{"assets":[]},
+            "preferences":{"ai_assistant_settings_prefs":{
+                "context_window_tokens":64000,
+                "compression_trigger_percent":70,
+                "compression_target_tokens":20000}}}""")
+        val approved = root.toString().byteInputStream().buffered().use {
+            manager.inspectLocal(it) as BackupArchiveManager.LocalBackup.Legacy
+        }
+        manager.mergeLegacy(approved)
+        val prefs = context.getSharedPreferences("ai_assistant_settings_prefs", 0)
+        assertEquals(20_000, prefs.getInt("compression_target_tokens", 0))
+        assertEquals(AiContextSettings(64_000, 70), AiAssistantSettingsHelper.getContextSettings(context))
+        assertEquals(29_866L, AiContextPolicy.targetTokens(AiContextSettings(64_000, 70)))
     }
 
     @Test fun legacyIntegerLiteralsRestoreKnownIntAndLongTypesEvenOnFreshInstall() {

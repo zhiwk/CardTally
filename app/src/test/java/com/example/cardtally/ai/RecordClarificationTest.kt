@@ -64,6 +64,188 @@ class RecordClarificationTest {
     }
 
     @Test
+    fun visionSuggestion_requiresOneClosedFenceAndOnlyWhitelistedIncomeOrExpenseFields() {
+        fun fenced(json: String, outside: String = "") =
+            "$outside```cardtally-clarification\n$json\n```\n"
+        val valid = RecordClarificationProtocol.parseVisionSuggestion(
+            fenced(
+                """{"version":1,"action":"create_record","type":0,"date":"2026-12-24","category_hint":"Dining","description":"Coffee","amount":"4.50","amount_hint":null,"amount_approximate":false,"payment_hint":"Visa"}"""
+            )
+        )
+        assertNotNull(valid)
+        assertEquals(0, valid?.type)
+        assertEquals("Dining", valid?.categoryHint)
+        assertEquals("4.50", valid?.amount)
+        assertNull("amount_hint:null must not turn a clear amount into a hint", valid?.amountHint)
+
+        listOf(
+            fenced("""{"version":1,"action":"create_record","type":2,"amount":"4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","type":-1,"amount":"4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"asset_id":12}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"category_id":12}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"fee":"1.00"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"question":"secret OCR"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"discount":"-4.00","amount":"4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"original_amount":"8.50","amount":"4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"records":[{"amount":"2.00"},{"amount":"3.00"}]}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"category_hint":"${"x".repeat(65)}"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":4.5}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":"-4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":"¥4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":"4.505"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"invalid"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"date":"2026/12/24","amount":"4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"5.00","amount_approximate":true}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"4.50","amount_approximate":false}"""),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":""}""", outside = "raw OCR outside fence\n"),
+            fenced("""{"version":1,"action":"create_record","type":0,"amount":""}""") +
+                "```cardtally-clarification\n{\"version\":1,\"action\":\"create_record\",\"type\":1}\n```",
+            fenced("{\"version\":1,\"action\":\"create_record\",\"type\":0,\"amount\":"),
+            """```cardtally-clarification
+{"version":1,"action":"create_record","type":0,"amount":"4.50"}
+""",
+            fenced("""{"action":"create_record","type":0,"amount":"4.50"}"""),
+            fenced("""{"version":1,"type":0,"amount":"4.50"}"""),
+            fenced("""{"version":1,"action":"create_record","amount":"4.50"}""")
+        ).forEach { assertNull(RecordClarificationProtocol.parseVisionSuggestion(it)) }
+    }
+
+    @Test
+    fun visionSuggestionHandlesEmptyStringsApproximateHintsAndConflictsConservatively() {
+        fun fenced(json: String) = "```cardtally-clarification\n$json\n```\n"
+        val emptyOptional = RecordClarificationProtocol.parseVisionSuggestion(
+            fenced(
+                """{"version":1,"action":"create_record","type":0,"date":"","category_hint":"","description":"","amount":"4.50","amount_hint":"","amount_approximate":false,"payment_hint":""}"""
+            )
+        )
+        assertNotNull("empty optional strings are treated as unfilled", emptyOptional)
+        assertEquals("4.50", emptyOptional?.amount)
+        assertNull(emptyOptional?.amountHint)
+        assertNull(emptyOptional?.date)
+        assertNull(emptyOptional?.categoryHint)
+        assertNull(emptyOptional?.description)
+        assertNull(emptyOptional?.paymentHint)
+
+        val normalizedExact = RecordClarificationProtocol.parseVisionSuggestion(
+            fenced(
+                """{"version":1,"action":"create_record","type":0,"amount":"4.5","amount_hint":null,"amount_approximate":false}"""
+            )
+        )
+        assertNotNull(normalizedExact)
+        assertEquals("4.50", normalizedExact?.amount)
+        assertNull(normalizedExact?.amountHint)
+
+        val emptyAmount = RecordClarificationProtocol.parseVisionSuggestion(
+            fenced(
+                """{"version":1,"action":"create_record","type":0,"amount":"","amount_hint":""}"""
+            )
+        )
+        assertNotNull("empty amount strings are unfilled rather than malformed", emptyAmount)
+        assertNull(emptyAmount?.amount)
+        assertNull(emptyAmount?.amountHint)
+
+        val realHint = RecordClarificationProtocol.parseVisionSuggestion(
+            fenced(
+                """{"version":1,"action":"create_record","type":0,"amount":null,"amount_hint":"4.5","amount_approximate":true}"""
+            )
+        )
+        assertNotNull(realHint)
+        assertNull("a real hint must never become a confirmed amount", realHint?.amount)
+        assertEquals("4.50", realHint?.amountHint)
+
+        val approximateWithAmount = RecordClarificationProtocol.parseVisionSuggestion(
+            fenced(
+                """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":null,"amount_approximate":true}"""
+            )
+        )
+        assertNotNull("explicit approximate=true stays a candidate even with a clear amount")
+        assertNull("explicit approximate=true must not become a confirmed amount",
+            approximateWithAmount?.amount)
+        assertEquals("4.50", approximateWithAmount?.amountHint)
+
+        assertNull(
+            "a valid non-empty hint conflicts with an explicit false flag",
+            RecordClarificationProtocol.parseVisionSuggestion(
+                fenced(
+                    """{"version":1,"action":"create_record","type":0,"amount":null,"amount_hint":"4.50","amount_approximate":false}"""
+                )
+            )
+        )
+        assertNull(
+            "different amount and hint values are a conflict",
+            RecordClarificationProtocol.parseVisionSuggestion(
+                fenced(
+                    """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"5.00","amount_approximate":true}"""
+                )
+            )
+        )
+    }
+
+    @Test
+    fun genericClarificationSharesMoneyHintValidationWithVision() {
+        fun block(json: String) = RecordClarificationProtocol.parse(
+            "```cardtally-clarification\n$json\n```"
+        )
+        listOf(
+            """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":null}""",
+            """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":""}""",
+            """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"   "}"""
+        ).forEach { json ->
+            val parsed = block(json)
+            assertFalse(parsed.malformed)
+            assertNotNull(parsed.draft)
+            assertEquals("4.50", parsed.draft?.amount)
+            assertNull(parsed.draft?.amountHint)
+        }
+
+        val missingAmount = block("""{"version":1,"action":"create_record","type":0}""")
+        assertFalse(missingAmount.malformed)
+        assertNotNull("a reasonable missing amount must remain incomplete, not malformed",
+            missingAmount.draft)
+        assertNull(missingAmount.draft?.amount)
+        assertNull(missingAmount.draft?.amountHint)
+
+        val whitespaceAmount = block(
+            """{"version":1,"action":"create_record","type":0,"amount":"   ","amount_hint":null}"""
+        )
+        assertFalse(whitespaceAmount.malformed)
+        assertNotNull(whitespaceAmount.draft)
+        assertNull(whitespaceAmount.draft?.amount)
+        assertNull(whitespaceAmount.draft?.amountHint)
+
+        val hintOnly = block(
+            """{"version":1,"action":"create_record","type":0,"amount":null,"amount_hint":"4.5"}"""
+        )
+        assertFalse(hintOnly.malformed)
+        assertNotNull(hintOnly.draft)
+        assertNull("hint-only remains an unconfirmed candidate", hintOnly.draft?.amount)
+        assertEquals("4.50", hintOnly.draft?.amountHint)
+
+        val approximateSame = block(
+            """{"version":1,"action":"create_record","type":0,"amount":"4.5","amount_hint":"4.50","amount_approximate":true}"""
+        )
+        assertFalse(approximateSame.malformed)
+        assertNotNull(approximateSame.draft)
+        assertNull("approximate must never keep the amount confirmed", approximateSame.draft?.amount)
+        assertEquals("4.50", approximateSame.draft?.amountHint)
+
+        listOf(
+            """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"invalid"}""",
+            """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"4.50","amount_approximate":false}""",
+            """{"version":1,"action":"create_record","type":0,"amount":null,"amount_hint":"4.50","amount_approximate":false}""",
+            """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"5.00"}""",
+            """{"version":1,"action":"create_record","type":0,"amount":"4.50","amount_hint":"5.00","amount_approximate":true}""",
+            """{"version":1,"action":"create_record","type":0,"amount":"-4.50"}""",
+            """{"version":1,"action":"create_record","type":0,"amount":"invalid"}"""
+        ).forEach { json ->
+            val parsed = block(json)
+            assertTrue("shared invalid money block must be malformed: $json", parsed.hadMarker)
+            assertTrue(parsed.malformed)
+            assertNull(parsed.draft)
+        }
+    }
+
+    @Test
     fun genericJsonRawJsonExamplesAndOtherFencesAreNeverInterpreted() {
         val body = """{"version":1,"action":"create_record","type":1,"amount":"12.50"}"""
         val fenced = "preface\n```json\n$body\n```"
@@ -143,6 +325,30 @@ class RecordClarificationTest {
         assertEquals("支付宝", RecordClarificationProtocol.paymentChannelHint("我今天用支付宝买药"))
         assertEquals("Alipay", RecordClarificationProtocol.paymentChannelHint("paid with alipay"))
         assertNull(RecordClarificationProtocol.paymentChannelHint("今天买药6元"))
+    }
+
+    @Test
+    fun localDiningCategoryRecommendationUsesOriginalInputAndProtectsExplicitTypesAndCategories() {
+        assertTrue(AiRecordLocalCategoryRecommendation.isEligible(
+            0, "今天在沙县小吃买药，大概6块钱"
+        ))
+        assertTrue("when type is not known, only candidates can be gathered after a clear expense cue",
+            AiRecordLocalCategoryRecommendation.isEligible(null, "今天在沙县小吃买药"))
+        assertTrue(AiRecordLocalCategoryRecommendation.isEligible(0, "今天在麦当劳买午餐"))
+
+        listOf(
+            1 to "今天在沙县小吃报销收入",
+            2 to "今天在沙县小吃转账",
+            0 to "今天在沙县小吃买药，明确归到交通分类",
+            0 to "今天在沙县小吃买药，但不要归到餐饮",
+            0 to "查询沙县小吃消费",
+            0 to "今天买药6元"
+        ).forEach { (type, request) ->
+            assertFalse(
+                "must not override type, explicit category, negation, query, or no-category context: $request",
+                AiRecordLocalCategoryRecommendation.isEligible(type, request)
+            )
+        }
     }
 
     @Test

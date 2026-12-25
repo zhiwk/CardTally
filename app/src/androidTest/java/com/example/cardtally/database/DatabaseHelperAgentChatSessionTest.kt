@@ -1,8 +1,14 @@
 ﻿package com.example.cardtally.database
 
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.testing.IsolatedTestGuard
+import com.example.cardtally.util.AiChatThumbnailCoordinator
+import com.example.cardtally.util.AiChatThumbnailStore
+import com.example.cardtally.util.DataTransferManager
 import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
@@ -18,11 +24,16 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class DatabaseHelperAgentChatSessionTest {
@@ -33,6 +44,7 @@ class DatabaseHelperAgentChatSessionTest {
     fun setUp() {
         IsolatedTestGuard.requireIsolatedBuild()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        AiChatThumbnailCoordinator.clearPendingForTest()
         context.deleteDatabase("CardTally.db")
         databaseHelper = DatabaseHelper(context)
     }
@@ -40,27 +52,33 @@ class DatabaseHelperAgentChatSessionTest {
     @After
     fun tearDown() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        AiChatThumbnailCoordinator.clearPendingForTest()
         databaseHelper.close()
         context.deleteDatabase("CardTally.db")
     }
 
     @Test
-    fun aiChatSessions_areReturnedByLatestUpdateDescending() {
+    fun aiChatSessions_areReturnedByLatestMessageTimeDescending() {
         val olderId = databaseHelper.addAiChatSession(
             title = "旧会话",
-            createdAt = 1_000L,
-            updatedAt = 2_000L
+            createdAt = 1_000L
         )
         val newerId = databaseHelper.addAiChatSession(
             title = "新会话",
-            createdAt = 3_000L,
-            updatedAt = 4_000L
+            createdAt = 3_000L
         )
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = olderId, role = AiChatRole.USER, content = "旧消息", createdAt = 3_000L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = newerId, role = AiChatRole.USER, content = "新消息", createdAt = 4_000L
+        ))
 
         val sessions = databaseHelper.getAiChatSessions()
 
         assertEquals(listOf(newerId, olderId), sessions.map { it.id })
         assertEquals(listOf("新会话", "旧会话"), sessions.map { it.title })
+        assertEquals(listOf(4_000L, 3_000L), sessions.map { it.updatedAt })
         val ledgerId = databaseHelper.getCurrentLedger()!!.id
         assertTrue(sessions.all { it.ledgerId == ledgerId })
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -78,23 +96,164 @@ class DatabaseHelperAgentChatSessionTest {
     }
 
     @Test
-    fun updateAiChatSessionTitle_renamesSessionAndUpdatesTimestamp() {
+    fun pollutedViewedTimeAndEmptySessionsDoNotOverrideMessageSort() {
+        val older = databaseHelper.addAiChatSession("较早", createdAt = 1_000L, updatedAt = 9_000L)
+        val newer = databaseHelper.addAiChatSession("较新", createdAt = 2_000L)
+        val tiedOlder = databaseHelper.addAiChatSession("同时间旧", createdAt = 1_500L)
+        val emptyNewest = databaseHelper.addAiChatSession("空会话", createdAt = 10_000L, updatedAt = 8_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = older, role = AiChatRole.USER, content = "旧问题", createdAt = 1_000L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = older, role = AiChatRole.ASSISTANT, content = "旧回答", createdAt = 2_000L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = newer, role = AiChatRole.USER, content = "新问题", createdAt = 5_000L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = tiedOlder, role = AiChatRole.USER, content = "同时问题", createdAt = 5_000L
+        ))
+        // Old builds bumped updated_at whenever a session was opened or switched.
+        databaseHelper.writableDatabase.execSQL("UPDATE ai_chat_sessions SET updated_at = 999999")
+        val rawBefore = rawSessionUpdatedAt(newer)
+
+        val sessions = databaseHelper.getAiChatSessions()
+
+        assertEquals(listOf(newer, tiedOlder, older, emptyNewest), sessions.map { it.id })
+        assertEquals(listOf(5_000L, 5_000L, 2_000L, 0L), sessions.map { it.updatedAt })
+        assertEquals("reading sessions must stay read-only, not migrate", rawBefore, rawSessionUpdatedAt(newer))
+        assertEquals(0L, databaseHelper.getAiChatSessionById(emptyNewest)?.updatedAt)
+    }
+
+    @Test
+    fun metadataUpdatesResolveMessageTimeWithoutBumpingOrKeepingPollution() {
+        val sessionId = databaseHelper.addAiChatSession("会话", createdAt = 1_000L, updatedAt = 5_000L)
+        val userId = databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.USER, content = "问题", createdAt = 3_000L
+        ))
+        val assistantId = databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.ASSISTANT, content = "回答", createdAt = 3_500L
+        ))
+        databaseHelper.writableDatabase.execSQL("UPDATE ai_chat_sessions SET updated_at = 999999")
+        assertEquals(3_500L, databaseHelper.getAiChatSessionById(sessionId)?.updatedAt)
+
+        databaseHelper.updateAiChatSessionTitle(sessionId, "改名")
+        assertEquals(3_500L, databaseHelper.getAiChatSessionById(sessionId)?.updatedAt)
+
+        val loadedUser = databaseHelper.getAiChatMessages(sessionId).single { it.id == userId }
+        assertEquals(1, databaseHelper.updateAiChatMessage(
+            loadedUser.copy(localThumbnail = "0123456789abcdef0123456789abcdef")
+        ))
+        assertEquals(3_500L, databaseHelper.getAiChatSessionById(sessionId)?.updatedAt)
+        assertEquals(3_500L, rawSessionUpdatedAt(sessionId))
+
+        val loadedAssistant = databaseHelper.getAiChatMessages(sessionId).single { it.id == assistantId }
+        assertEquals(1, databaseHelper.updateAiChatMessage(
+            loadedAssistant.copy(content = "回答（更新）")
+        ))
+        assertEquals(3_500L, databaseHelper.getAiChatSessionById(sessionId)?.updatedAt)
+
+        // A received reply that finishes an existing row advances the message and session time.
+        assertEquals(1, databaseHelper.updateAiChatMessage(
+            loadedAssistant.copy(content = "回答（完成）", createdAt = 4_200L)
+        ))
+        assertEquals(4_200L, databaseHelper.getAiChatSessionById(sessionId)?.updatedAt)
+        assertEquals(4_200L, rawSessionUpdatedAt(sessionId))
+    }
+
+    @Test
+    fun legacyGreetingOnlySessionHasNoMessageTimeAndSortsAfterRealHistory() {
+        val real = databaseHelper.addAiChatSession("真实会话", createdAt = 1_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = real, role = AiChatRole.USER, content = "真实问题", createdAt = 3_000L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = real, role = AiChatRole.ASSISTANT, content = "真实回答", createdAt = 3_500L
+        ))
+        val greetingOnly = databaseHelper.addAiChatSession("仅欢迎", createdAt = 5_000L, updatedAt = 9_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = greetingOnly,
+            role = AiChatRole.ASSISTANT,
+            content = "你好，我是卡片记账的 AI 助手。可以和我聊聊消费、预算和财务安排。开启账单操作后，可请求查询、新增、修改或删除当前账本的账单；新增、修改和删除需你核对并确认后执行。",
+            createdAt = 9_000L
+        ))
+        val greetingAndReal = databaseHelper.addAiChatSession("欢迎加真实", createdAt = 2_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = greetingAndReal,
+            role = AiChatRole.ASSISTANT,
+            content = "Hello. How can I help you today?",
+            createdAt = 100L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = greetingAndReal, role = AiChatRole.USER, content = "继续问", createdAt = 4_000L
+        ))
+        val greetingOnlySecond = databaseHelper.addAiChatSession(
+            "第二个仅欢迎", createdAt = 6_000L, updatedAt = 9_500L
+        )
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = greetingOnlySecond,
+            role = AiChatRole.ASSISTANT,
+            content = "Hello. How can I help you today?",
+            createdAt = 9_500L
+        ))
+
+        val sessions = databaseHelper.getAiChatSessions()
+
+        assertEquals(
+            listOf(greetingAndReal, real, greetingOnlySecond, greetingOnly),
+            sessions.map { it.id }
+        )
+        assertEquals(4_000L, sessions[0].updatedAt)
+        assertEquals(3_500L, sessions[1].updatedAt)
+        assertEquals("first greeting-only empty session has no message time", 0L, sessions[2].updatedAt)
+        assertEquals("second greeting-only empty session has no message time", 0L, sessions[3].updatedAt)
+        assertEquals(9000L, databaseHelper.getAiChatMessages(greetingOnly).single().createdAt)
+        assertEquals(9500L, databaseHelper.getAiChatMessages(greetingOnlySecond).single().createdAt)
+    }
+
+    @Test
+    fun greetingTextAfterRealUserMessageIsNotTreatedAsOpeningPlaceholder() {
+        val session = databaseHelper.addAiChatSession("后置同文", createdAt = 1_000L)
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = session, role = AiChatRole.USER, content = "继续", createdAt = 2_000L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = session,
+            role = AiChatRole.ASSISTANT,
+            content = "你好！有什么我可以帮助你的吗？",
+            createdAt = 2_500L
+        ))
+
+        assertEquals(2_500L, databaseHelper.getAiChatSessionById(session)?.updatedAt)
+    }
+
+    private fun rawSessionUpdatedAt(sessionId: Long): Long =
+        databaseHelper.readableDatabase.rawQuery(
+            "SELECT updated_at FROM ai_chat_sessions WHERE id = ?", arrayOf(sessionId.toString())
+        ).use { cursor ->
+            require(cursor.moveToFirst())
+            cursor.getLong(0)
+        }
+
+    @Test
+    fun updateAiChatSessionTitle_renamesSessionWithoutChangingMessageTime() {
         val sessionId = databaseHelper.addAiChatSession(
             title = "未命名会话",
-            createdAt = 1_000L,
-            updatedAt = 1_000L
+            createdAt = 1_000L
         )
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = sessionId, role = AiChatRole.USER, content = "消息", createdAt = 3_000L
+        ))
 
         val affectedRows = databaseHelper.updateAiChatSessionTitle(
             id = sessionId,
-            title = "预算复盘",
-            updatedAt = 5_000L
+            title = "预算复盘"
         )
         val session = databaseHelper.getAiChatSessionById(sessionId)
 
         assertEquals(1, affectedRows)
         assertEquals("预算复盘", session?.title)
-        assertEquals(5_000L, session?.updatedAt)
+        assertEquals(3_000L, session?.updatedAt)
     }
 
     @Test
@@ -238,9 +397,12 @@ class DatabaseHelperAgentChatSessionTest {
             id = "clarify-test", ledgerId = 2L, sessionId = sessionId,
             createdAtMillis = 1234L,
             type = 0, date = "2026-12-24", categoryId = 3L,
-            categoryPath = "医疗 / 药品", description = "买药",
+            categoryPath = "医疗 / 药品", categoryHint = "药品", categorySuggested = true,
+            categorySuggestionIds = listOf(3L, 4L),
+            categorySuggestionPaths = listOf("医疗 / 药品", "医疗 / 中药"),
+            description = "买药",
             amount = null, amountHint = "6.00", assetResolved = false,
-            paymentHint = "支付宝", question = "请确认"
+            paymentHint = "支付宝", question = "请确认", isVisionCandidate = true
         )
         val id = databaseHelper.addAiChatMessage(AiChatMessage(
             sessionId = sessionId, role = AiChatRole.ASSISTANT, content = content,
@@ -320,5 +482,144 @@ class DatabaseHelperAgentChatSessionTest {
         assertTrue(repaired.toolCards.isEmpty())
         assertNull(repaired.transcriptPrefixLength)
         assertEquals("异常元数据正文", repaired.visibleContent)
+    }
+
+    @Test
+    fun localThumbnail_persistsReloadsSanitizesBackupsAndCleansOrphansAndSessions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        AiChatThumbnailStore.directory(context).deleteRecursively()
+        val sessionId = databaseHelper.addAiChatSession(
+            "图片会话", createdAt = 1_000L, updatedAt = 1_000L
+        )
+        val token = requireNotNull(AiChatThumbnailStore.save(context, byteArrayOf(1, 2, 3)))
+        val orphan = requireNotNull(AiChatThumbnailStore.save(context, byteArrayOf(4, 5, 6)))
+        val temp = File(AiChatThumbnailStore.directory(context), ".tmp-orphan").apply {
+            writeBytes(byteArrayOf(7))
+        }
+        databaseHelper.addAiChatMessage(
+            AiChatMessage(
+                sessionId = sessionId,
+                role = AiChatRole.USER,
+                content = "请看这张图",
+                createdAt = 2_000L,
+                localThumbnail = token
+            )
+        )
+        assertNotNull(AiChatThumbnailStore.file(context, token))
+
+        databaseHelper.close()
+        databaseHelper = DatabaseHelper(context)
+        val reloaded = databaseHelper.getAiChatMessages(sessionId).single()
+        assertEquals(token, reloaded.localThumbnail)
+        assertEquals("请看这张图", reloaded.content)
+        assertNull("opaque thumbnail metadata must not leak as reasoning", reloaded.reasoning)
+
+        val exported = DataTransferManager(context).use { it.exportJson() }
+        assertFalse("backup must not contain the opaque local image token", exported.contains(token))
+        assertFalse("backup must strip local_thumbnail metadata", exported.contains("local_thumbnail"))
+
+        databaseHelper.cleanupAiChatThumbnailOrphans()
+        assertNull(AiChatThumbnailStore.file(context, orphan))
+        assertFalse(temp.exists())
+        assertNotNull("referenced thumbnail survives orphan cleanup",
+            AiChatThumbnailStore.file(context, token))
+
+        assertTrue(databaseHelper.deleteAiChatSession(sessionId))
+        assertNull(AiChatThumbnailStore.file(context, token))
+        assertTrue(databaseHelper.getAiChatMessages(sessionId).isEmpty())
+        assertFalse("missing session deletion is a safe no-op",
+            databaseHelper.deleteAiChatSession(sessionId))
+        assertNull(AiChatThumbnailStore.file(context, "f".repeat(32)))
+
+        // Global serial queue: a cleanup submitted while a sent-image write is in flight must run
+        // after file+DB commit, and new views immediately see the pending preview/token event.
+        val session2 = databaseHelper.addAiChatSession("并发会话", createdAt = 3_000L, updatedAt = 3_000L)
+        val savedMessage2 = AiChatMessage(
+            sessionId = session2, role = AiChatRole.USER, content = "方便面", createdAt = 3_100L
+        )
+        val message2Id = databaseHelper.addAiChatMessage(savedMessage2)
+        val message2 = savedMessage2.copy(id = message2Id)
+        val ledgerId = requireNotNull(databaseHelper.getCurrentLedger()).id
+        val imageFile = File.createTempFile("coordinator-", ".jpg", context.cacheDir)
+        val bitmap = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(0xFF336699.toInt())
+            imageFile.outputStream().use { output ->
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output))
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        val preview = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        val bound = CountDownLatch(1)
+        val boundToken = AtomicReference<String?>()
+        val listener = object : AiChatThumbnailCoordinator.Listener {
+            override fun onTokenBound(sessionId: Long, messageId: Long, token: String) {
+                if (sessionId == session2 && messageId == message2Id) {
+                    boundToken.set(token)
+                    bound.countDown()
+                }
+            }
+        }
+        AiChatThumbnailCoordinator.addListener(listener)
+        val pendingTemp = File(AiChatThumbnailStore.directory(context), ".tmp-race-cleanup").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1))
+        }
+        try {
+            AiChatThumbnailCoordinator.enqueueSentImage(
+                context, Uri.fromFile(imageFile),
+                message2, session2, ledgerId, preview
+            )
+            assertNotNull("new view sees the memory preview before file commit",
+                AiChatThumbnailCoordinator.pendingBitmap(session2, message2Id))
+            // Both cleanup and write share the global queue; cleanup is queued after the write.
+            AiChatThumbnailCoordinator.enqueueOrphanCleanup(context)
+            assertTrue("token publication reaches listeners", bound.await(10, TimeUnit.SECONDS))
+            val publishedToken = requireNotNull(boundToken.get())
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            while (pendingTemp.exists() && SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(20L)
+            }
+            assertFalse("queued cleanup ran after the write task", pendingTemp.exists())
+            assertNotNull("cleanup keeps the just-committed referenced token",
+                AiChatThumbnailStore.file(context, publishedToken))
+            assertEquals(publishedToken,
+                DatabaseHelper(context).use { helper ->
+                    helper.getAiChatMessages(session2).single { it.id == message2Id }.localThumbnail
+                })
+            AiChatThumbnailCoordinator.releasePending(session2, message2Id, publishedToken)
+            assertTrue(databaseHelper.deleteAiChatSession(session2))
+            assertNull(AiChatThumbnailStore.file(context, publishedToken))
+
+            val existingToken = requireNotNull(
+                AiChatThumbnailStore.save(context, byteArrayOf(8, 8, 8))
+            )
+            val session3 = databaseHelper.addAiChatSession("既有图会话", 4_000L, 4_000L)
+            val existingMessage = AiChatMessage(
+                sessionId = session3, role = AiChatRole.USER, content = "已有图",
+                createdAt = 4_100L, localThumbnail = existingToken
+            )
+            val existingId = databaseHelper.addAiChatMessage(existingMessage)
+            AiChatThumbnailCoordinator.rememberPendingPreview(session3, existingId, preview)
+            AiChatThumbnailCoordinator.cancelPendingForSession(session3)
+            assertNull("cancelling unbound pending clears only pending preview",
+                AiChatThumbnailCoordinator.pendingBitmap(session3, existingId))
+            assertNotNull("cancelling pending never deletes an existing image",
+                AiChatThumbnailStore.file(context, existingToken))
+            assertEquals(existingToken,
+                databaseHelper.getAiChatMessages(session3).single { it.id == existingId }.localThumbnail)
+            assertTrue(databaseHelper.deleteAiChatSession(session3))
+            assertNull(AiChatThumbnailStore.file(context, existingToken))
+        } finally {
+            AiChatThumbnailCoordinator.removeListener(listener)
+            AiChatThumbnailCoordinator.releasePending(session2, message2Id, null)
+            AiChatThumbnailCoordinator.cancelPendingForSession(session2)
+            AiChatThumbnailCoordinator.cancelPendingForSession(
+                databaseHelper.getAiChatSessions().firstOrNull { it.title == "既有图会话" }?.id ?: -1L
+            )
+            imageFile.delete()
+            AiChatThumbnailStore.directory(context).deleteRecursively()
+        }
     }
 }

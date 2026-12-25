@@ -13,7 +13,13 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 sealed class ApiModelsResult {
-    data class Success(val models: List<String>) : ApiModelsResult()
+    data class Success(
+        val models: List<String>,
+        val details: List<ApiModelInfo> = emptyList()
+    ) : ApiModelsResult() {
+        fun detailFor(modelId: String): ApiModelInfo? =
+            details.firstOrNull { it.id == modelId.trim() }
+    }
     data class Failure(val reason: Reason, val statusCode: Int? = null) : ApiModelsResult()
     enum class Reason { AUTH, UNSUPPORTED, HTTP, NETWORK, INVALID_RESPONSE, EMPTY }
 }
@@ -25,7 +31,7 @@ class ApiModelClient {
         .followSslRedirects(false)
         .build()
 
-    /** Only called by the explicit model-list button; no conversation or financial data is sent. */
+    /** Only called by explicit model-list/window-fetch buttons; no conversation or financial data is sent. */
     fun fetch(endpoints: ApiEndpoints, apiKey: String, callback: (ApiModelsResult) -> Unit): Call {
         AppDiagnostics.event(DiagnosticEvent.AI_MODELS, DiagnosticOutcome.STARTED)
         val request = Request.Builder().url(endpoints.models)
@@ -72,9 +78,9 @@ class ApiModelClient {
             val limit = 1024L * 1024L
             source.request(limit + 1)
             if (source.buffer.size > limit) return ApiModelsResult.Failure(ApiModelsResult.Reason.INVALID_RESPONSE)
-            val models = ApiModelCatalog.parse(source.readUtf8())
-            if (models.isEmpty()) ApiModelsResult.Failure(ApiModelsResult.Reason.EMPTY)
-            else ApiModelsResult.Success(models)
+            val details = ApiModelCatalog.parseModels(source.readUtf8())
+            if (details.isEmpty()) ApiModelsResult.Failure(ApiModelsResult.Reason.EMPTY)
+            else ApiModelsResult.Success(details.map { it.id }, details)
         } catch (_: JSONException) {
             ApiModelsResult.Failure(ApiModelsResult.Reason.INVALID_RESPONSE)
         } catch (_: IOException) {

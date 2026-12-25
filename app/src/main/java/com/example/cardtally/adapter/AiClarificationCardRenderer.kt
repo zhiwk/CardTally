@@ -1,14 +1,11 @@
 package com.example.cardtally.adapter
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import com.example.cardtally.R
 import com.example.cardtally.model.AiClarificationAction
 import com.example.cardtally.model.AiClarificationCard
@@ -30,33 +27,52 @@ internal object AiClarificationCardRenderer {
         val inflater = LayoutInflater.from(context)
         val root = inflater.inflate(R.layout.view_ai_clarification_card, container, false)
         container.addView(root)
-        val onSurface = ThemeColorHelper.resolveColor(
-            context, com.google.android.material.R.attr.colorOnSurface
-        )
-        val iconContainer = root.findViewById<FrameLayout>(R.id.view_ai_clarification_icon_container)
-        iconContainer.backgroundTintList = ColorStateList.valueOf(
-            ContextCompat.getColor(context, R.color.warning_container)
-        )
-        val icon = root.findViewById<ImageView>(R.id.image_ai_clarification_icon)
-        icon.setImageResource(R.drawable.tabler_clock)
-        icon.setColorFilter(onSurface)
 
         val title = card.description?.takeIf { it.isNotBlank() }
             ?: card.categoryPath?.takeIf { it.isNotBlank() }
             ?: card.type?.let { typeLabel(context, it) }
             ?: context.getString(R.string.ai_clarification_default_title)
-        root.findViewById<TextView>(R.id.text_ai_clarification_title).text = title
+        val titleView = root.findViewById<TextView>(R.id.text_ai_clarification_title)
+        titleView.text = title
+        ViewCompat.setAccessibilityHeading(titleView, true)
+
+        val amountView = root.findViewById<TextView>(R.id.text_ai_clarification_amount)
+        val exactAmount = card.amount?.takeIf { it.isNotBlank() }
+        val amountHint = card.amountHint?.takeIf { it.isNotBlank() }
+        when {
+            exactAmount != null -> {
+                amountView.visibility = View.VISIBLE
+                amountView.text = "¥$exactAmount"
+            }
+            amountHint != null -> {
+                amountView.visibility = View.VISIBLE
+                amountView.text = context.getString(R.string.ai_clarification_amount_approx, amountHint)
+                amountView.setTextColor(
+                    ThemeColorHelper.resolveColor(
+                        context, com.google.android.material.R.attr.colorOnSurfaceVariant
+                    )
+                )
+            }
+            else -> {
+                amountView.visibility = View.GONE
+                amountView.text = null
+            }
+        }
+
         val summaryParts = buildList {
             card.date?.takeIf { it.isNotBlank() }?.let(::add)
             card.type?.let { add(typeLabel(context, it)) }
-            if (card.type != 2) card.categoryPath?.takeIf { it.isNotBlank() }?.let(::add)
-            card.amount?.takeIf { it.isNotBlank() }?.let { add("¥$it") }
+            if (card.type != 2) {
+                card.categoryPath?.takeIf { it.isNotBlank() }?.let(::add)
+            }
         }
         root.findViewById<TextView>(R.id.text_ai_clarification_summary).apply {
-            text = if (summaryParts.isEmpty()) {
-                context.getString(R.string.ai_clarification_summary_empty)
+            if (summaryParts.isEmpty()) {
+                visibility = View.GONE
+                text = null
             } else {
-                summaryParts.joinToString("\u00A0·\u00A0")
+                visibility = View.VISIBLE
+                text = summaryParts.joinToString("\u00A0·\u00A0")
             }
         }
         val questionView = root.findViewById<TextView>(R.id.text_ai_clarification_question)
@@ -73,10 +89,14 @@ internal object AiClarificationCardRenderer {
         fields.removeAllViews()
         val remaining = root.findViewById<TextView>(R.id.text_ai_clarification_remaining)
         val inactive = root.findViewById<TextView>(R.id.text_ai_clarification_inactive)
+        val editRecognized = root.findViewById<MaterialButton>(
+            R.id.button_ai_clarification_edit_recognized
+        )
         val preview = root.findViewById<MaterialButton>(R.id.button_ai_clarification_preview)
         if (!active) {
             remaining.visibility = View.GONE
             fields.visibility = View.GONE
+            editRecognized.visibility = View.GONE
             preview.visibility = View.GONE
             inactive.visibility = View.VISIBLE
             inactive.setText(
@@ -98,6 +118,22 @@ internal object AiClarificationCardRenderer {
         missing.forEach { field ->
             bindField(context, inflater, fields, card, field, onAction)
         }
+        if (card.categorySuggested && card.categoryId != null && card.type != 2) {
+            fields.visibility = View.VISIBLE
+            bindField(
+                context, inflater, fields, card, AiClarificationField.CATEGORY, onAction,
+                selectedCategoryPath = card.categoryPath,
+                isLocalSuggestion = true
+            )
+        }
+        editRecognized.visibility = if (card.isVisionCandidate) View.VISIBLE else View.GONE
+        if (card.isVisionCandidate) {
+            editRecognized.setOnClickListener {
+                onAction?.invoke(AiClarificationAction.EDIT_RECOGNIZED_FIELDS)
+            }
+        } else {
+            editRecognized.setOnClickListener(null)
+        }
         preview.visibility = View.VISIBLE
         val ready = missing.isEmpty()
         preview.isEnabled = ready
@@ -115,14 +151,16 @@ internal object AiClarificationCardRenderer {
         container: LinearLayout,
         card: AiClarificationCard,
         field: AiClarificationField,
-        onAction: ((AiClarificationAction) -> Unit)?
+        onAction: ((AiClarificationAction) -> Unit)?,
+        selectedCategoryPath: String? = null,
+        isLocalSuggestion: Boolean = false
     ) {
         val row = inflater.inflate(R.layout.view_ai_clarification_field, container, false)
         val label = row.findViewById<TextView>(R.id.text_ai_clarification_field_label)
         val primary = row.findViewById<TextView>(R.id.text_ai_clarification_field_primary)
         val secondary = row.findViewById<TextView>(R.id.text_ai_clarification_field_secondary)
         val labelText: String
-        val primaryText: String
+        var primaryText: String
         val primaryAction: AiClarificationAction
         var secondaryText: String? = null
         var secondaryAction: AiClarificationAction? = null
@@ -151,9 +189,20 @@ internal object AiClarificationCardRenderer {
                 primaryAction = AiClarificationAction.CHOOSE_DATE
             }
             AiClarificationField.CATEGORY -> {
-                labelText = context.getString(R.string.ai_clarification_field_category)
-                primaryText = context.getString(R.string.ai_clarification_action_choose_category)
+                labelText = context.getString(
+                    if (isLocalSuggestion) R.string.ai_clarification_category_suggested_label
+                    else R.string.ai_clarification_field_category
+                )
+                primaryText = selectedCategoryPath?.takeIf { it.isNotBlank() }
+                    ?: card.categoryHint?.takeIf { it.isNotBlank() }?.let {
+                        context.getString(R.string.ai_clarification_category_hint_action, it)
+                    }
+                    ?: context.getString(R.string.ai_clarification_action_choose_category)
                 primaryAction = AiClarificationAction.CHOOSE_CATEGORY
+                if (selectedCategoryPath?.isNotBlank() == true) {
+                    secondaryText = context.getString(R.string.ai_clarification_category_change)
+                    secondaryAction = AiClarificationAction.CHOOSE_CATEGORY
+                }
             }
             AiClarificationField.ASSET -> {
                 val hint = card.paymentHint?.takeIf { it.isNotBlank() }
@@ -176,20 +225,51 @@ internal object AiClarificationCardRenderer {
                 primaryAction = AiClarificationAction.CHOOSE_DESTINATION_ASSET
             }
         }
+        val blockedReason = when {
+            field == AiClarificationField.CATEGORY && card.type == null ->
+                context.getString(R.string.ai_clarification_choose_type_first)
+            field == AiClarificationField.DESTINATION_ASSET && card.assetId == null ->
+                context.getString(R.string.ai_clarification_choose_source_first)
+            else -> null
+        }
+        if (blockedReason != null) primaryText = blockedReason
+        val actionable = onAction != null && blockedReason == null
+        val actionHint = if (blockedReason != null) {
+            blockedReason
+        } else {
+            context.getString(R.string.ai_clarification_field_action_hint)
+        }
         label.text = labelText
         primary.text = primaryText
-        primary.contentDescription = "$labelText $primaryText"
-        primary.setOnClickListener { onAction?.invoke(primaryAction) }
+        primary.isEnabled = actionable
+        // The row owns the primary accessible node; the primary value itself is not a separate
+        // touch/accessibility target, but keeps its listener so performClick callers still work.
+        val primaryClickListener = View.OnClickListener { onAction?.invoke(primaryAction) }
+        primary.setOnClickListener(if (actionable) primaryClickListener else null)
+        primary.isClickable = false
+        primary.isFocusable = false
+        row.contentDescription = "$labelText $primaryText $actionHint"
+        row.setOnClickListener(if (actionable) primaryClickListener else null)
+        row.isEnabled = actionable
+        row.isClickable = actionable
+        row.isFocusable = actionable
         val secondText = secondaryText
         val secondAction = secondaryAction
         if (secondText != null && secondAction != null) {
             secondary.visibility = View.VISIBLE
             secondary.text = secondText
             secondary.contentDescription = "$labelText $secondText"
-            secondary.setOnClickListener { onAction?.invoke(secondAction) }
+            secondary.setOnClickListener(
+                if (actionable) View.OnClickListener { onAction?.invoke(secondAction) } else null
+            )
+            secondary.isEnabled = actionable
+            secondary.isClickable = actionable
+            secondary.isFocusable = actionable
         } else {
             secondary.visibility = View.GONE
             secondary.setOnClickListener(null)
+            secondary.isClickable = false
+            secondary.isFocusable = false
         }
         container.addView(row)
     }

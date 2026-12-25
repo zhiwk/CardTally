@@ -1,6 +1,7 @@
 package com.example.cardtally.network
 
 import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiChatRole
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -16,18 +17,44 @@ object MiniMaxPayloadParser {
         model: String,
         messages: List<AiChatMessage>,
         requestUrl: String = "",
-        thinkingEffort: AiThinkingEffort = AiThinkingEffort.SERVER_DEFAULT
+        thinkingEffort: AiThinkingEffort = AiThinkingEffort.SERVER_DEFAULT,
+        imageDataUrl: String? = null,
+        systemPrompt: String? = null
     ): String {
         val jsonMessages = JSONArray()
-        messages
-            .filter { !it.isError && !it.isLocalOnly && it.content.isNotBlank() }
-            .forEach { message ->
-                jsonMessages.put(
-                    JSONObject()
-                        .put("role", message.role.apiValue)
-                        .put("content", message.content)
-                )
+        systemPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { prompt ->
+            jsonMessages.put(JSONObject().put("role", "system").put("content", prompt))
+        }
+        val lastEligibleIndex = messages.indexOfLast {
+            !it.isError && !it.isLocalOnly && it.content.isNotBlank()
+        }
+        messages.forEachIndexed { index, message ->
+            if (message.isError || message.isLocalOnly || message.content.isBlank()) {
+                return@forEachIndexed
             }
+            val content: Any = if (
+                imageDataUrl != null && index == lastEligibleIndex &&
+                message.role == AiChatRole.USER
+            ) {
+                JSONArray()
+                    .put(JSONObject().put("type", "text").put("text", message.content))
+                    .put(
+                        JSONObject()
+                            .put("type", "image_url")
+                            .put(
+                                "image_url",
+                                JSONObject().put("url", imageDataUrl).put("detail", "high")
+                            )
+                    )
+            } else {
+                message.content
+            }
+            jsonMessages.put(
+                JSONObject()
+                    .put("role", message.role.apiValue)
+                    .put("content", content)
+            )
+        }
 
         val body = JSONObject()
             .put("model", model.trim())

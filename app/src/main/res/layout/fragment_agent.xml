@@ -196,11 +196,51 @@
             android:id="@+id/layout_agent_composer_container"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:paddingStart="16dp"
             android:paddingTop="8dp"
             android:paddingEnd="16dp"
             android:paddingBottom="8dp">
+
+            <LinearLayout
+                android:id="@+id/layout_agent_image_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_card_surface"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="8dp"
+                android:visibility="gone"
+                tools:visibility="visible">
+
+                <ImageView
+                    android:id="@+id/image_agent_image_preview"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/agent_image_preview_description"
+                    android:scaleType="centerCrop" />
+
+                <TextView
+                    android:id="@+id/text_agent_image_preview"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:text="@string/agent_image_ready"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="14sp" />
+
+                <ImageButton
+                    android:id="@+id/button_agent_image_remove"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/agent_image_remove"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_close"
+                    app:tint="?attr/colorOnSurfaceVariant" />
+            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/layout_agent_composer_shell"
@@ -216,6 +256,16 @@
                 android:paddingTop="@dimen/spacing_xs"
                 android:paddingEnd="8dp"
                 android:paddingBottom="@dimen/spacing_xs">
+
+                <ImageButton
+                    android:id="@+id/button_agent_image"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/agent_image_choose"
+                    android:padding="12dp"
+                    android:src="@drawable/tabler_photo_scan"
+                    app:tint="?attr/colorOnSurfaceVariant" />
 
                 <EditText
                     android:id="@+id/edit_agent_message"

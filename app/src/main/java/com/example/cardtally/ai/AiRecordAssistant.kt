@@ -1,10 +1,12 @@
 package com.example.cardtally.ai
 
 import android.content.Context
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.cardtally.R
@@ -30,6 +32,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 /** Enabling tools allows scoped reads/context reuse; each final write still needs native confirmation. */
 internal class AiRecordAssistant(
@@ -43,8 +49,26 @@ internal class AiRecordAssistant(
     private val errorText: (MiniMaxChatResult.Failure) -> String,
     private val onComplete: (Completion) -> Unit,
     private val transport: RecordToolTransport = OkHttpRecordToolTransport(),
-    private val clarificationFollowUp: Boolean = false
+    private val clarificationFollowUp: Boolean = false,
+    private val onEditCreateProposal: (
+        AiRecordEngine.Plan,
+        View,
+        () -> Boolean,
+        (RecordToolProtocol.Call) -> Boolean,
+        () -> Unit,
+        () -> Unit
+    ) -> Unit = { _, _, _, _, _, restorePreview -> restorePreview() }
 ) {
+    private data class EffectiveAnalysisScope(
+        val categoryIds: List<Long>,
+        val categoryPaths: Map<Long, String>,
+        val assetNames: Map<Long, String>
+    )
+
+    internal companion object {
+        @Volatile var analysisWorkerTestHook: (() -> Unit)? = null
+    }
+
     data class Completion(
         val content: String,
         val isError: Boolean,
@@ -61,11 +85,15 @@ internal class AiRecordAssistant(
     private val engine = AiRecordEngine(context, db)
     private val audit get() = AiRecordAuditStore(db.writableDatabase)
     private val main = Handler(Looper.getMainLooper())
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val messages = JSONArray()
     private var active = true
     private var call: RecordToolCallHandle? = null
+    private var analysisFuture: Future<*>? = null
+    private var analysisCancellationSignal: CancellationSignal? = null
     private var pending: AiRecordEngine.Plan? = null
     private var pendingReasoningContent: String? = null
+    private var pendingLocallyEdited = false
     private var operationId: String? = null
     private var dialog: BottomSheetDialog? = null
     private var steps = 0
@@ -73,12 +101,20 @@ internal class AiRecordAssistant(
     private var writeCount = 0
     private var adviceRequested = false
     private var explicitReplyRequest = false
+    private var structuredQueryRequired = false
+    private var structuredIntent: AiRecordAnalysis.UserIntent? = null
+    private var mealCategoryScopeRequired = false
+    private var aggregateQueryCount = 0
+    private var aggregateQueryExecuted = false
+    private var aggregateQueryComplete = true
+    private var currentUserRequest = ""
     private var requestedPeriods: List<AiRecordCoverage.Period> = emptyList()
     private var clarificationIntent = false
     private var localPaymentHint: String? = null
     private var forceApproximateAmount = false
     private val allowedCategoryIds = mutableSetOf<Long>()
     private val allowedAssetIds = mutableSetOf<Long>()
+    private val allowedAssetNames = mutableMapOf<Long, String>()
     private val receipts = mutableListOf<AiRecordEngine.Receipt>()
     private val origin = config.requestUrl.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty()
 
@@ -88,24 +124,63 @@ internal class AiRecordAssistant(
         if (!validScope()) { cancel(); return handle }
         val today = db.getCurrentDate()
         adviceRequested = AiRecordAdvice.matches(content)
+        currentUserRequest = content
+        structuredQueryRequired = AiRecordAdvice.requiresStructuredQuery(content)
+        structuredIntent = if (structuredQueryRequired) {
+            AiRecordAnalysis.deriveUserIntent(content, today)
+        } else null
+        mealCategoryScopeRequired = AiRecordAnalysis.requiresMealScope(content)
+        aggregateQueryCount = 0
+        aggregateQueryExecuted = false
+        aggregateQueryComplete = true
         explicitReplyRequest = adviceRequested || AiRecordAdvice.requestsExplicitReply(content)
+        if (structuredQueryRequired && structuredIntent == null) {
+            finish(
+                context.getString(R.string.ai_aggregate_clarify_scope),
+                status = AiToolStatus.INFO
+            )
+            return handle
+        }
         requestedPeriods = if (adviceRequested) AiRecordCoverage.requestedPeriods(content, today) else emptyList()
         val continuation = clarificationFollowUp && !adviceRequested
         clarificationIntent = !adviceRequested && (clarificationFollowUp ||
             RecordClarificationProtocol.isSingleCreateIntent(content))
         localPaymentHint = RecordClarificationProtocol.paymentChannelHint(content)
         forceApproximateAmount = RecordClarificationProtocol.hasApproximateWording(content)
-        val approvedHistory = AiSessionContext.history(history, sessionId,
-            (AiSessionContext.MAX_CHARACTERS - content.length).coerceAtLeast(0),
-            AiSessionContext.MAX_MESSAGES - 1)
+        val persona = AiAssistantSettingsHelper.getEffectiveAssistantPrompt(context)
+        val requestedRanges = requestedPeriods.map { "${it.start} through ${it.end}" }
+        val fixedOverhead = AiContextPolicy.estimateTokens(
+            RecordToolProtocol.systemMessage(
+                today,
+                requestedRanges = requestedRanges,
+                readOnlyHistoryContext = true,
+                clarificationContinuation = continuation,
+                personaPrompt = persona
+            ).getString("content")
+        ) + AiContextPolicy.estimateTokens(RecordToolProtocol.tools().toString()) +
+            AiContextPolicy.OVERHEAD_MARGIN_TOKENS
+        val currentInputTokens = AiContextPolicy.estimateTokens(content)
+        val contextPlan = AiContextPolicy.resolve(
+            AiAssistantSettingsHelper.getContextSettings(context),
+            fixedOverhead,
+            currentInputTokens
+        )
+        val approvedHistory = AiSessionContext.history(
+            history,
+            sessionId,
+            Int.MAX_VALUE,
+            Int.MAX_VALUE,
+            AiHistoryCompression(contextPlan, currentInputTokens)
+        )
         val flattenHistory = approvedHistory.isNotEmpty() && AiThinkingProfiles.requiresDeepSeekToolThinking(
             config.model, config.requestUrl, config.thinkingEffort
         )
         messages.put(RecordToolProtocol.systemMessage(
             today,
-            requestedRanges = requestedPeriods.map { "${it.start} through ${it.end}" },
+            requestedRanges = requestedRanges,
             readOnlyHistoryContext = flattenHistory,
-            clarificationContinuation = continuation
+            clarificationContinuation = continuation,
+            personaPrompt = persona
         ))
         RecordToolProtocol.appendToolUserContext(messages, approvedHistory, content, flattenHistory)
         if (adviceRequested) onLocalResult(context.getString(R.string.ai_record_analyzing))
@@ -130,7 +205,14 @@ internal class AiRecordAssistant(
             return
         }
         try {
-            call = transport.send(config, messages, allowWrites = writeCount == 0) { result -> main.post {
+            call = transport.send(
+                config,
+                messages,
+                allowWrites = writeCount == 0 && !structuredQueryRequired,
+                allowRecordRows = !structuredQueryRequired,
+                allowAggregate = structuredIntent != null && aggregateQueryCount == 0,
+                allowRecordOptions = !structuredQueryRequired
+            ) { result -> main.post {
                 if (!active) return@post
                 call = null
                 if (!validScope()) { cancel(); return@post }
@@ -167,7 +249,38 @@ internal class AiRecordAssistant(
     private fun handlePlainReply(rawText: String) {
         // Only a new-record clarification/fallback turn folds intermediate reads here. Explicit
         // queries/get_record stay direct; advice keeps its analysis/answer path without nesting.
-        val collapse = clarificationIntent && !adviceRequested && receipts.isNotEmpty()
+        val collapse = (
+            clarificationIntent ||
+                structuredQueryRequired
+            ) && receipts.isNotEmpty()
+        if (structuredQueryRequired && aggregateQueryCount == 0) {
+            if (isClarificationQuestion(rawText)) {
+                finish(rawText, status = AiToolStatus.INFO, collapseProcess = receipts.isNotEmpty())
+            } else {
+                finish(
+                    context.getString(R.string.ai_aggregate_unavailable),
+                    isError = true, status = AiToolStatus.FAILED,
+                    collapseProcess = receipts.isNotEmpty()
+                )
+            }
+            return
+        }
+        if (structuredQueryRequired && aggregateQueryExecuted &&
+            !aggregateQueryComplete
+        ) {
+            // Do not allow generated prose to overstate a capped scan or truncated ties.
+            finish("", collapseProcess = collapse)
+            return
+        }
+        if (structuredQueryRequired && aggregateQueryExecuted &&
+            !adviceRequested &&
+            !AiRecordAdvice.requestsExplanation(currentUserRequest)
+        ) {
+            // The native aggregate card is the authoritative answer; do not duplicate its
+            // numbers or hit rows as a second model-authored transcript.
+            finish("", collapseProcess = collapse)
+            return
+        }
         if (clarificationIntent) {
             val parsed = RecordClarificationProtocol.parse(rawText)
             val draft = parsed.draft
@@ -185,7 +298,8 @@ internal class AiRecordAssistant(
                             allowedCategoryIds = allowedCategoryIds,
                             allowedAssetIds = allowedAssetIds,
                             paymentChannelHint = localPaymentHint,
-                            forceApproximateAmount = forceApproximateAmount
+                            forceApproximateAmount = forceApproximateAmount,
+                            rawUserText = currentUserRequest
                         )
                     } catch (_: Exception) {
                         null
@@ -231,12 +345,19 @@ internal class AiRecordAssistant(
             "record_options" -> {
                 result.optJSONArray("assets")?.let { array ->
                     for (index in 0 until array.length()) {
-                        optPositiveLong(array.optJSONObject(index), "id")?.let(allowedAssetIds::add)
+                        array.optJSONObject(index)?.let { asset ->
+                            optPositiveLong(asset, "id")?.let { id ->
+                                allowedAssetIds.add(id)
+                                asset.optString("name").takeIf { it.isNotBlank() }
+                                    ?.let { allowedAssetNames[id] = it }
+                            }
+                        }
                     }
                 }
                 result.optJSONArray("categories")?.let { array ->
                     for (index in 0 until array.length()) {
-                        optPositiveLong(array.optJSONObject(index), "id")?.let(allowedCategoryIds::add)
+                        val category = array.optJSONObject(index)
+                        optPositiveLong(category, "id")?.let(allowedCategoryIds::add)
                     }
                 }
             }
@@ -249,6 +370,161 @@ internal class AiRecordAssistant(
             }
             "get_record" -> collectRecordIds(result.optJSONObject("record"))
         }
+    }
+
+    private fun isClarificationQuestion(text: String): Boolean =
+        text.contains('?') || text.contains('？') ||
+            Regex("""请问|请提供|请选择|请说明|需要你确认|please (?:provide|choose|clarify)""",
+                RegexOption.IGNORE_CASE).containsMatchIn(text)
+
+    private fun validateStructuredToolSource(call: RecordToolProtocol.Call) {
+        if (structuredQueryRequired && call.name == "record_options") {
+            throw IllegalArgumentException("record_options is not allowed in structured analytics")
+        }
+        if (structuredQueryRequired && call.name in RecordToolProtocol.writeNames) {
+            throw IllegalArgumentException("structured analytics are read-only")
+        }
+        if (mealCategoryScopeRequired && call.name == "record_options" &&
+            !Regex(
+                """分类(?:列表|选项)|账户(?:列表|选项)|可用分类|可用账户|list (?:categories|accounts)|(?:category|account) options""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(currentUserRequest)
+        ) {
+            throw IllegalArgumentException("do not disclose unrelated record options for a local meal scope")
+        }
+        if (call.name == "analyze_records") {
+            require(structuredQueryRequired)
+        } else if (!structuredQueryRequired) {
+            return
+        }
+        if (call.name in setOf("query_records", "get_record")) {
+            throw IllegalArgumentException("record rows are not requested for this structured query")
+        }
+        if (call.name != "analyze_records") return
+        if (aggregateQueryCount > 0) throw IllegalArgumentException("one aggregate query per turn")
+        val request = AiRecordAnalysis.parse(JSONObject(call.arguments))
+        val intent = requireNotNull(structuredIntent)
+        require(request.operation == intent.operation)
+        require(request.measure == intent.measure && request.recordType == intent.recordType)
+        require(request.startDate == intent.startDate && request.endDate == intent.endDate)
+        require(request.compareStartDate == intent.compareStartDate)
+        require(request.compareEndDate == intent.compareEndDate)
+        require(request.limit == intent.limit)
+        if (request.operation in setOf("top_n", "category_ranking")) {
+            require(request.direction == intent.direction)
+        }
+        val effectiveScope = resolveEffectiveAnalysisScope(request)
+        require(request.categoryIds == effectiveScope.categoryIds)
+        require(request.assetIds == effectiveScope.assetNames.keys.sorted())
+        if (mealCategoryScopeRequired) require(request.measure == "amount" && request.recordType == 0)
+        require(request.keyword == null || (
+                currentUserRequest.containsExactPhrase(request.keyword) &&
+                Regex(
+                    """关键词|备注|商户|搜索|只搜|筛选|keyword|note|merchant|search|filter|containing""",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(currentUserRequest)
+            ))
+        val keywordCue = Regex(
+            """关键词|备注|商户|搜索|只搜|keyword|note|merchant|search|filter""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(currentUserRequest)
+        require(!keywordCue || request.keyword != null)
+        require(amountBoundsWereRequested(request))
+    }
+
+    private fun resolveEffectiveAnalysisScope(
+        request: AiRecordAnalysis.Request
+    ): EffectiveAnalysisScope {
+        val genericCategoryFilterCue = request.operation != "category_ranking" && Regex(
+            """(?:只看|仅看|限定|按|在)?\s*(?:分类|category)\s*(?:为|是|下|only|named)?""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(currentUserRequest)
+        val rankedCategorySubsetCue = request.operation == "category_ranking" && Regex(
+            """(?:categories?\s+(?:in|for|under|within)|(?:in|for|under|within)\s+[^，,。.!?？\n]{1,24}\s+categories?)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(currentUserRequest)
+        val categoryFilterCue = genericCategoryFilterCue || rankedCategorySubsetCue
+        val categoryScope = if (mealCategoryScopeRequired) {
+            AiRecordAnalysis.resolveMealCategoryScope(db, currentUserRequest)
+        } else if (categoryFilterCue) {
+            AiRecordAnalysis.resolveNamedCategoryScope(db, currentUserRequest)
+        } else null
+        require(!categoryFilterCue || categoryScope != null)
+
+        val accountFilterCue = Regex(
+            """(?:只看|仅看|限定|来自|从|在)?\s*(?:账户|资产|银行卡|account|asset|card)\s*(?:为|是|下|only|named)?|(?:from|using|via)\s+(?:my\s+)?(?!last\b|this\b|previous\b|current\b|past\b|the\b)[A-Za-z][A-Za-z0-9_-]{1,30}""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(currentUserRequest)
+        val optionMatches = allowedAssetNames.filterValues {
+            currentUserRequest.containsExactPhrase(it)
+        }
+        val localAssetMatches = if (accountFilterCue) {
+            db.getAllAssets().filter { currentUserRequest.containsExactPhrase(it.name) }
+                .associate { it.id to it.name }
+        } else emptyMap()
+        val accountMatches = optionMatches + localAssetMatches
+        require(!accountFilterCue || accountMatches.isNotEmpty())
+
+        return EffectiveAnalysisScope(
+            categoryIds = categoryScope?.ids.orEmpty(),
+            categoryPaths = categoryScope?.pathsById.orEmpty(),
+            assetNames = accountMatches
+        )
+    }
+
+    /** Store only the fixed tool name/state; never persist rejected arguments or provider text. */
+    private fun auditRejectedTool(name: String) {
+        val id = UUID.randomUUID().toString()
+        audit.propose(id, sessionId, ledgerId, origin, config.model, name, null, "")
+        audit.finish(id, "failed")
+    }
+
+    private fun String.containsExactPhrase(value: String): Boolean =
+        value.isNotBlank() && lowercase(Locale.ROOT).contains(value.lowercase(Locale.ROOT))
+
+    private fun amountBoundsWereRequested(request: AiRecordAnalysis.Request): Boolean {
+        val text = currentUserRequest
+        val amounts = Regex(
+            """(?:¥|￥|RMB\s*)\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*(?:元|块|yuan|rmb)""",
+            RegexOption.IGNORE_CASE
+        ).findAll(text).mapNotNull { match ->
+            val token = match.groupValues.drop(1).firstOrNull { it.isNotBlank() } ?: return@mapNotNull null
+            com.example.cardtally.util.Money.parseYuan(token)
+        }.toList()
+        val lowerBound = Regex(
+            """至少|不低于|at least""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(text)
+        val upperBound = Regex(
+            """最多|不超过|at most""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(text)
+        val between = Regex(
+            """介于|between|from\s+¥?\s*\d""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(text)
+        if (request.minAmountMinor == null && request.maxAmountMinor == null) {
+            return !(lowerBound || upperBound || between)
+        }
+        if (amounts.isEmpty()) return false
+        val expectedMin: Long?
+        val expectedMax: Long?
+        when {
+            (between || lowerBound && upperBound) && amounts.size >= 2 -> {
+                expectedMin = amounts[0]
+                expectedMax = amounts[1]
+            }
+            lowerBound && !upperBound && amounts.size == 1 -> {
+                expectedMin = amounts.single()
+                expectedMax = null
+            }
+            upperBound && !lowerBound && amounts.size == 1 -> {
+                expectedMin = null
+                expectedMax = amounts.single()
+            }
+            else -> return false
+        }
+        return request.minAmountMinor == expectedMin && request.maxAmountMinor == expectedMax
     }
 
     private fun collectRecordIds(record: JSONObject?) {
@@ -286,17 +562,69 @@ internal class AiRecordAssistant(
     /** Serial reads; batched writes get a negative result and must be proposed separately. */
     private fun processBatch(tools: List<RecordToolProtocol.Call>, responseReasoning: String? = null) {
         try {
+            if (structuredQueryRequired &&
+                tools.any { it.name in setOf("record_options", "query_records", "get_record") ||
+                    it.name in RecordToolProtocol.writeNames }
+            ) {
+                tools.filter {
+                    it.name in setOf("record_options", "query_records", "get_record") ||
+                        it.name in RecordToolProtocol.writeNames
+                }.forEach { auditRejectedTool(it.name) }
+                finish(
+                    context.getString(R.string.ai_aggregate_use_structured),
+                    isError = true, status = AiToolStatus.FAILED,
+                    collapseProcess = receipts.isNotEmpty()
+                )
+                return
+            }
+            require(tools.count { it.name == "analyze_records" } + aggregateQueryCount <= 1)
+            tools.forEach { call ->
+                if (!structuredQueryRequired && call.name == "analyze_records") {
+                    throw IllegalArgumentException("aggregate tool is not enabled for this request")
+                }
+                if (structuredQueryRequired &&
+                    call.name in setOf("record_options", "query_records", "get_record")
+                ) {
+                    throw IllegalArgumentException("record options/rows are not requested")
+                }
+            }
             // Validate every read before doing any of them. No batch can create a write preview.
-            val plans = tools.filter { it.name in RecordToolProtocol.readNames }.map(engine::prepare)
+            val deferAggregateUntilSeparateCall =
+                tools.size > 1 && tools.any { it.name == "analyze_records" }
+            val plans = tools.filter { it.name in RecordToolProtocol.readNames }
+                .filterNot {
+                    deferAggregateUntilSeparateCall && it.name == "analyze_records"
+                }
+                .map(engine::prepare)
+                .sortedBy { if (it.call.name == "record_options") 0 else 1 }
             val results = linkedMapOf<String, JSONObject>()
+            if (deferAggregateUntilSeparateCall) {
+                tools.filter { it.name == "analyze_records" }.forEach { call ->
+                    val op = UUID.randomUUID().toString()
+                    operationId = op
+                    audit.propose(op, sessionId, ledgerId, origin, config.model, call.name, null, "")
+                    audit.finish(op, "failed")
+                    operationId = null
+                    results[call.id] = JSONObject()
+                        .put("success", false)
+                        .put("error", "run_aggregate_separately")
+                        .put("message", "This bounded local aggregate was not run in a mixed tool batch. Complete any option lookup first, then retry analyze_records alone.")
+                }
+            }
             for (plan in plans) {
                 if (!validScope()) { cancel(); return }
+                validateStructuredToolSource(plan.call)
+                if (plan.call.name == "analyze_records") aggregateQueryCount++
                 val op = UUID.randomUUID().toString()
                 operationId = op
                 audit.propose(op, sessionId, ledgerId, origin, config.model,
                     plan.call.name, plan.targetId, plan.fingerprint)
                 val execution = engine.executeWithReceipt(plan, op)
                 val result = execution.result
+                if (plan.call.name == "analyze_records" && result.optBoolean("success")) {
+                    aggregateQueryExecuted = true
+                    aggregateQueryComplete = result.optJSONObject("analysis")?.optBoolean("complete") == true
+                }
                 recordToolResultIds(plan.call, result)
                 results[plan.call.id] = result
                 val receipt = engine.receipt(plan, result, execution.card)
@@ -331,6 +659,57 @@ internal class AiRecordAssistant(
             (forceApproximateAmount || localPaymentHint != null)
 
     private fun propose(tool: RecordToolProtocol.Call, responseReasoning: String? = null) {
+        if (structuredQueryRequired &&
+            (tool.name in setOf("record_options", "query_records", "get_record") ||
+                tool.name in RecordToolProtocol.writeNames)
+        ) {
+            auditRejectedTool(tool.name)
+            finish(
+                context.getString(R.string.ai_aggregate_use_structured),
+                isError = true, status = AiToolStatus.FAILED,
+                collapseProcess = receipts.isNotEmpty()
+            )
+            return
+        }
+        var analysisCategoryPaths = emptyMap<Long, String>()
+        var analysisAccountNames = allowedAssetNames.toMap()
+        val effectiveTool = try {
+            val scoped = if (tool.name == "analyze_records") {
+                val args = JSONObject(tool.arguments)
+                // Both category and account filters are derived from exact user wording; model
+                // IDs cannot narrow a statistic to a partial option page or arbitrary subset.
+                args.remove("category_ids")
+                args.remove("asset_ids")
+                val baseRequest = AiRecordAnalysis.parse(args)
+                val completeScope = resolveEffectiveAnalysisScope(baseRequest)
+                analysisCategoryPaths = completeScope.categoryPaths
+                analysisAccountNames = completeScope.assetNames
+                if (completeScope.categoryIds.isNotEmpty()) {
+                    args.put("category_ids", JSONArray(completeScope.categoryIds.sorted()))
+                }
+                if (completeScope.assetNames.isNotEmpty()) {
+                    args.put("asset_ids", JSONArray(completeScope.assetNames.keys.sorted()))
+                }
+                tool.copy(arguments = args.toString())
+            } else tool
+            validateStructuredToolSource(scoped)
+            scoped
+        } catch (_: Exception) {
+            if (tool.name in RecordToolProtocol.readNames || tool.name in RecordToolProtocol.writeNames) {
+                auditRejectedTool(tool.name)
+            }
+            val safeMessage = when {
+                !structuredQueryRequired -> context.getString(R.string.ai_aggregate_use_structured)
+                mealCategoryScopeRequired -> context.getString(R.string.ai_aggregate_category_required)
+                else -> context.getString(R.string.ai_aggregate_scope_mismatch)
+            }
+            finish(
+                safeMessage,
+                isError = true, status = AiToolStatus.FAILED,
+                collapseProcess = receipts.isNotEmpty()
+            )
+            return
+        }
         if (RecordToolProtocol.requiresConfirmation(tool.name) && writeCount > 0) {
             finish(
                 context.getString(R.string.ai_record_write_finished), isError = true,
@@ -356,7 +735,8 @@ internal class AiRecordAssistant(
                             allowedCategoryIds = allowedCategoryIds,
                             allowedAssetIds = allowedAssetIds,
                             paymentChannelHint = localPaymentHint,
-                            forceApproximateAmount = forceApproximateAmount
+                            forceApproximateAmount = forceApproximateAmount,
+                            rawUserText = currentUserRequest
                         )
                     } catch (_: Exception) {
                         null
@@ -373,13 +753,21 @@ internal class AiRecordAssistant(
                     return
                 }
             }
-            val plan = engine.prepare(tool)
+            val plan = engine.prepare(effectiveTool)
             audit.propose(op, sessionId, ledgerId, origin, config.model, tool.name, plan.targetId, plan.fingerprint)
             if (RecordToolProtocol.requiresConfirmation(tool.name)) {
                 pending = plan
                 pendingReasoningContent = replayReasoning(responseReasoning)
+                pendingLocallyEdited = false
                 onPending(plan)
                 review() // Open the final preview directly: only one confirmation button is needed.
+            } else if (tool.name == "analyze_records") {
+                check(audit.transition(op, "proposed", "reading"))
+                aggregateQueryCount++
+                executeAnalysisOffMain(
+                    plan, op, responseReasoning,
+                    analysisCategoryPaths, analysisAccountNames
+                )
             } else {
                 val execution = engine.executeWithReceipt(plan, op)
                 recordToolResultIds(plan.call, execution.result)
@@ -401,27 +789,106 @@ internal class AiRecordAssistant(
         }
     }
 
+    private fun executeAnalysisOffMain(
+        plan: AiRecordEngine.Plan,
+        op: String,
+        responseReasoning: String?,
+        categoryPathsById: Map<Long, String>,
+        accountNamesById: Map<Long, String>
+    ) {
+        val signal = CancellationSignal()
+        analysisCancellationSignal = signal
+        analysisFuture = analysisExecutor.submit {
+            var execution: AiRecordEngine.Execution? = null
+            var failure: Exception? = null
+            var workerDb: DatabaseHelper? = null
+            try {
+                analysisWorkerTestHook?.invoke()
+                val helper = DatabaseHelper(context.applicationContext, ledgerId)
+                workerDb = helper
+                execution = AiRecordEngine(context.applicationContext, helper)
+                    .executeAnalysisReadOnly(plan, signal, categoryPathsById, accountNamesById)
+            } catch (error: Exception) {
+                failure = error
+            } finally {
+                try {
+                    workerDb?.close()
+                } catch (_: Exception) { }
+            }
+            val completed = execution
+            val error = failure
+            main.post {
+                analysisFuture = null
+                analysisCancellationSignal = null
+                if (!active) return@post
+                if (!validScope()) {
+                    cancel()
+                    return@post
+                }
+                if (engine.isExpired(plan)) {
+                    audit.finish(op, "expired")
+                    if (operationId == op) operationId = null
+                    finish(
+                        context.getString(R.string.ai_record_expired),
+                        isError = true,
+                        status = AiToolStatus.EXPIRED,
+                        collapseProcess = receipts.isNotEmpty()
+                    )
+                    return@post
+                }
+                if (error != null || completed == null) {
+                    audit.finish(op, "failed")
+                    if (operationId == op) operationId = null
+                    finish(
+                        context.getString(R.string.ai_aggregate_unavailable),
+                        isError = true,
+                        status = AiToolStatus.FAILED,
+                        followUpFailed = receipts.isNotEmpty(),
+                        collapseProcess = receipts.isNotEmpty()
+                    )
+                    return@post
+                }
+                if (!audit.finish(op, "success")) {
+                    if (operationId == op) operationId = null
+                    finish(
+                        context.getString(R.string.ai_aggregate_unavailable),
+                        isError = true,
+                        status = AiToolStatus.FAILED,
+                        followUpFailed = receipts.isNotEmpty(),
+                        collapseProcess = receipts.isNotEmpty()
+                    )
+                    return@post
+                }
+                if (operationId == op) operationId = null
+                aggregateQueryExecuted = true
+                aggregateQueryComplete =
+                    completed.result.optJSONObject("analysis")?.optBoolean("complete") == true
+                val receipt = engine.receipt(plan, completed.result, completed.card)
+                recordReceipt(receipt)
+                if (!active) return@post
+                messages.put(RecordToolProtocol.assistantCall(plan.call, replayReasoning(responseReasoning)))
+                messages.put(RecordToolProtocol.toolResult(plan.call, completed.result))
+                request()
+            }
+        }
+    }
+
     fun review() {
         val plan = pending ?: return
-        if (!validScope() || engine.isExpired(plan)) { expire(); return }
+        if (!validScope()) { cancel(); return }
+        if (engine.isExpired(plan)) { expire(); return }
         if (dialog?.isShowing == true) return
         if (plan.preview == null) { expire(); return }
         val sheet = BottomSheetDialog(context)
         val sheetView = LayoutInflater.from(context)
             .inflate(R.layout.bottom_sheet_ai_record_preview, null, false)
-        AiRecordPreviewRenderer.bind(sheetView, plan, origin, config.model)
         sheet.setContentView(sheetView)
         sheet.setOnCancelListener { if (dialog === sheet) reject() }
         sheet.setOnDismissListener {
-            if (dialog === sheet && active && pending === plan) reject()
-        }
-        sheetView.findViewById<View>(R.id.button_ai_record_cancel).setOnClickListener {
-            sheet.cancel()
-        }
-        sheetView.findViewById<View>(R.id.button_ai_record_confirm).setOnClickListener {
-            confirm(plan)
+            if (dialog === sheet && active && pending != null) reject()
         }
         dialog = sheet
+        bindPendingPreview(sheetView, plan)
         sheet.show()
         CategorySheetUi.configure(sheet, sheetView)
         val baseBottom = sheetView.paddingBottom
@@ -438,9 +905,118 @@ internal class AiRecordAssistant(
         ViewCompat.requestApplyInsets(sheetView)
     }
 
+    private fun bindPendingPreview(sheetView: View, plan: AiRecordEngine.Plan) {
+        AiRecordPreviewRenderer.bind(
+            sheetView, plan, origin, config.model,
+            sendResultToModel = !pendingLocallyEdited,
+            locallyEditedProposal = pendingLocallyEdited
+        )
+        sheetView.findViewById<View>(R.id.button_ai_record_edit).apply {
+            visibility = if (plan.call.name == "create_record") View.VISIBLE else View.GONE
+            setOnClickListener {
+                if (pending === plan && active && !validScope()) {
+                    cancel()
+                } else if (pending === plan && active && engine.isExpired(plan)) {
+                    expire()
+                } else if (pending === plan && active) {
+                    onEditCreateProposal(
+                        plan, sheetView,
+                        { pending === plan && active && validScope() && !engine.isExpired(plan) },
+                        { edited -> acceptEditedCreateProposal(plan, edited, sheetView) },
+                        {
+                            if (pending === plan && active) {
+                                if (engine.isExpired(plan)) expire() else cancel()
+                            }
+                        },
+                        { if (pending === plan && active) bindPendingPreview(sheetView, plan) }
+                    )
+                }
+            }
+        }
+        sheetView.findViewById<View>(R.id.button_ai_record_cancel).setOnClickListener {
+            dialog?.cancel()
+        }
+        sheetView.findViewById<View>(R.id.button_ai_record_confirm).setOnClickListener {
+            confirm(plan)
+        }
+        setPreviewMode(sheetView, editing = false)
+    }
+
+    private fun acceptEditedCreateProposal(
+        original: AiRecordEngine.Plan,
+        editedCall: RecordToolProtocol.Call,
+        sheetView: View
+    ): Boolean {
+        if (!active || pending !== original || editedCall.name != "create_record") return false
+        if (!validScope()) {
+            cancel()
+            return false
+        }
+        if (engine.isExpired(original)) {
+            expire()
+            return false
+        }
+        val call = editedCall.copy(id = original.call.id, name = "create_record")
+        val fresh = try {
+            engine.prepare(call)
+        } catch (_: Exception) {
+            return false
+        }
+        if (fresh.preview?.action != AiToolCardType.RECORD_CREATE) return false
+
+        val previousOperationId = operationId ?: return false
+        val nextOperationId = UUID.randomUUID().toString()
+        val sql = db.writableDatabase
+        val auditStore = AiRecordAuditStore(sql)
+        try {
+            sql.beginTransaction()
+        } catch (_: Exception) {
+            return false
+        }
+        try {
+            auditStore.propose(
+                nextOperationId, sessionId, ledgerId, origin, config.model,
+                call.name, fresh.targetId, fresh.fingerprint
+            )
+            check(auditStore.finish(previousOperationId, "rejected"))
+            sql.setTransactionSuccessful()
+        } catch (_: Exception) {
+            runCatching { auditStore.finish(nextOperationId, "rejected") }
+            return false
+        } finally {
+            runCatching { sql.endTransaction() }
+        }
+        pending = fresh
+        operationId = nextOperationId
+        pendingReasoningContent = null
+        pendingLocallyEdited = true
+        bindPendingPreview(sheetView, fresh)
+        onPending(fresh)
+        return true
+    }
+
+    internal fun setPreviewMode(root: View, editing: Boolean) {
+        root.findViewById<View>(R.id.scroll_ai_record_preview).visibility =
+            if (editing) View.GONE else View.VISIBLE
+        root.findViewById<View>(R.id.scroll_ai_record_edit).visibility =
+            if (editing) View.VISIBLE else View.GONE
+        root.findViewById<View>(R.id.button_ai_record_edit).visibility =
+            if (editing) View.GONE else View.VISIBLE
+        if (editing) {
+            root.findViewById<TextView>(R.id.button_ai_record_cancel)
+                .setText(R.string.ai_preview_edit_abandon)
+            root.findViewById<TextView>(R.id.button_ai_record_confirm)
+                .setText(R.string.ai_preview_edit_complete)
+        } else {
+            root.findViewById<TextView>(R.id.button_ai_record_cancel)
+                .setText(R.string.dialog_cancel)
+        }
+    }
+
     private fun confirm(plan: AiRecordEngine.Plan) {
         if (pending !== plan || !active) return
-        if (!validScope() || engine.isExpired(plan)) { expire(); return }
+        if (!validScope()) { cancel(); return }
+        if (engine.isExpired(plan)) { expire(); return }
         val op = operationId ?: return
         pending = null // Consume before any SQLite operation: double clicks cannot execute twice.
         val responseReasoning = pendingReasoningContent
@@ -452,7 +1028,14 @@ internal class AiRecordAssistant(
             check(audit.recordConfirmation(op))
             val execution = engine.executeWithReceipt(plan, op)
             writeCount++
-            continueAfterExecution(plan, execution.result, execution.card, responseReasoning)
+            if (pendingLocallyEdited) {
+                operationId = null
+                recordReceipt(engine.receipt(plan, execution.result, execution.card))
+                // Local edits are never appended to a provider tool round or sent back as a result.
+                finish("")
+            } else {
+                continueAfterExecution(plan, execution.result, execution.card, responseReasoning)
+            }
         } catch (error: Exception) {
             audit.finish(op, "failed")
             val message = when (error) {
@@ -545,6 +1128,11 @@ internal class AiRecordAssistant(
         active = false
         call?.cancel()
         call = null
+        analysisCancellationSignal?.cancel()
+        analysisCancellationSignal = null
+        analysisFuture?.cancel(true)
+        analysisFuture = null
+        analysisExecutor.shutdownNow()
         pending = null
         pendingReasoningContent = null
         dialog?.dismiss()
@@ -586,6 +1174,7 @@ internal class AiRecordAssistant(
                 context.getString(R.string.ai_record_analysis_incomplete) + "\n\n" + reply
             followUpFailed && receiptText.isNotEmpty() ->
                 context.getString(R.string.ai_record_followup_failed) + "\n\n" + reply
+            aggregateQueryExecuted && !adviceRequested && writeCount == 0 -> reply
             !isError && !adviceRequested && writeCount == 0 ->
                 context.getString(R.string.ai_record_no_writes) + "\n\n" + reply
             else -> reply

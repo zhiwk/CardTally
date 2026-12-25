@@ -43,6 +43,56 @@ class MiniMaxPayloadParserTest {
     }
 
     @Test
+    fun buildRequestBody_attachesSingleImageOnlyToCurrentUserMessage() {
+        val requestBody = MiniMaxPayloadParser.buildRequestBody(
+            model = "deepseek-flash",
+            messages = listOf(
+                AiChatMessage(role = AiChatRole.USER, content = "Earlier text"),
+                AiChatMessage(role = AiChatRole.ASSISTANT, content = "Earlier reply"),
+                AiChatMessage(role = AiChatRole.USER, content = "Read this receipt")
+            ),
+            requestUrl = "https://api.deepseek.com/v1/chat/completions",
+            imageDataUrl = "data:image/jpeg;base64,QUJD"
+        )
+
+        val messages = JSONObject(requestBody).getJSONArray("messages")
+        assertEquals("Earlier text", messages.getJSONObject(0).getString("content"))
+        assertEquals("Earlier reply", messages.getJSONObject(1).getString("content"))
+        val blocks = messages.getJSONObject(2).getJSONArray("content")
+        assertEquals("text", blocks.getJSONObject(0).getString("type"))
+        assertEquals("Read this receipt", blocks.getJSONObject(0).getString("text"))
+        assertEquals("image_url", blocks.getJSONObject(1).getString("type"))
+        assertEquals(
+            "data:image/jpeg;base64,QUJD",
+            blocks.getJSONObject(1).getJSONObject("image_url").getString("url")
+        )
+    }
+
+    @Test
+    fun buildRequestBody_prependsSystemPromptAndKeepsImageOnCurrentUser() {
+        val requestBody = MiniMaxPayloadParser.buildRequestBody(
+            model = "test-model",
+            messages = listOf(
+                AiChatMessage(role = AiChatRole.USER, content = "Prior question"),
+                AiChatMessage(role = AiChatRole.ASSISTANT, content = "Prior answer"),
+                AiChatMessage(role = AiChatRole.USER, content = "Current question")
+            ),
+            systemPrompt = "System persona rules",
+            imageDataUrl = "data:image/jpeg;base64,QUJD"
+        )
+        val messages = JSONObject(requestBody).getJSONArray("messages")
+        assertEquals(4, messages.length())
+        assertEquals("system", messages.getJSONObject(0).getString("role"))
+        assertEquals("System persona rules", messages.getJSONObject(0).getString("content"))
+        assertEquals("user", messages.getJSONObject(1).getString("role"))
+        assertEquals("Prior question", messages.getJSONObject(1).getString("content"))
+        val blocks = messages.getJSONObject(3).getJSONArray("content")
+        assertEquals("text", blocks.getJSONObject(0).getString("type"))
+        assertEquals("Current question", blocks.getJSONObject(0).getString("text"))
+        assertEquals("image_url", blocks.getJSONObject(1).getString("type"))
+    }
+
+    @Test
     fun parseAssistantReply_returnsAssistantMessage() {
         val responseBody = """
             {

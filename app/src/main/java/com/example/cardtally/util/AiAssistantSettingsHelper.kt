@@ -1,6 +1,9 @@
 package com.example.cardtally.util
 
 import android.content.Context
+import com.example.cardtally.ai.AiAssistantPrompt
+import com.example.cardtally.ai.AiContextPolicy
+import com.example.cardtally.ai.AiContextSettings
 import com.example.cardtally.network.AiThinkingEffort
 import com.example.cardtally.network.MiniMaxConfig
 
@@ -13,6 +16,12 @@ object AiAssistantSettingsHelper {
     private const val KEY_EXPLICIT_CONFIG = "explicit_api_config"
     private const val KEY_THINKING_EFFORT = "thinking_effort"
     private const val KEY_ACTIVE_SESSION_ID = "active_session_id"
+    private const val KEY_NEW_SESSION_ON_ENTRY = "new_session_on_entry"
+    private const val KEY_ASSISTANT_PROMPT = "assistant_prompt"
+    private const val KEY_CONTEXT_WINDOW_TOKENS = "context_window_tokens"
+    private const val KEY_COMPRESSION_TRIGGER_PERCENT = "compression_trigger_percent"
+    // Legacy editable target; ignored now, but retained in backup validation and cleared on save.
+    private const val KEY_COMPRESSION_TARGET_TOKENS = "compression_target_tokens"
 
     fun getRecordToolsEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("record_tools_enabled", false)
@@ -119,5 +128,58 @@ object AiAssistantSettingsHelper {
     fun getActiveSessionId(context: Context): Long {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getLong(KEY_ACTIVE_SESSION_ID, 0L)
+    }
+
+    fun getNewSessionOnEntry(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NEW_SESSION_ON_ENTRY, true)
+
+    fun saveNewSessionOnEntry(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_NEW_SESSION_ON_ENTRY, enabled).apply()
+    }
+
+    /** Custom prompt only; the built-in default stays in code and is never overwritten. */
+    fun getCustomAssistantPrompt(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ASSISTANT_PROMPT, "").orEmpty().trim()
+
+    fun hasCustomAssistantPrompt(context: Context): Boolean =
+        getCustomAssistantPrompt(context).isNotEmpty()
+
+    fun getEffectiveAssistantPrompt(context: Context): String =
+        AiAssistantPrompt.effectivePrompt(getCustomAssistantPrompt(context))
+
+    fun saveAssistantPrompt(context: Context, prompt: String) {
+        val normalized = AiAssistantPrompt.normalizeForSave(prompt) ?: return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_ASSISTANT_PROMPT, normalized).apply()
+    }
+
+    fun resetAssistantPrompt(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_ASSISTANT_PROMPT).apply()
+    }
+
+    fun getContextSettings(context: Context): AiContextSettings {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return AiContextPolicy.normalize(AiContextSettings(
+            windowTokens = prefs.getInt(
+                KEY_CONTEXT_WINDOW_TOKENS, AiContextPolicy.DEFAULT_WINDOW_TOKENS
+            ),
+            triggerPercent = prefs.getInt(
+                KEY_COMPRESSION_TRIGGER_PERCENT, AiContextPolicy.DEFAULT_TRIGGER_PERCENT
+            )
+        ))
+    }
+
+    fun saveContextSettings(context: Context, settings: AiContextSettings): Boolean {
+        if (AiContextPolicy.validate(settings) != null) return false
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_CONTEXT_WINDOW_TOKENS, settings.windowTokens)
+            .putInt(KEY_COMPRESSION_TRIGGER_PERCENT, settings.triggerPercent)
+            .remove(KEY_COMPRESSION_TARGET_TOKENS)
+            .apply()
+        return true
     }
 }

@@ -559,6 +559,9 @@ internal object AiToolCardRenderer {
             writeCards.forEach { card ->
                 renderCard(container, card, message, onOpenRecord, display)
             }
+            message.toolCards.filter { it.type == AiToolCardType.AGGREGATE }.forEach { card ->
+                renderCard(container, card, message, onOpenRecord, display)
+            }
             val intermediate = message.toolCards.filter {
                 it.type == AiToolCardType.OPTIONS ||
                     it.type == AiToolCardType.QUERY ||
@@ -723,6 +726,134 @@ internal object AiToolCardRenderer {
                 val view = inflater.inflate(R.layout.view_ai_query_card, container, false)
                 bindQueryCard(view, card, query)
                 container.addView(view)
+            }
+            AiToolCardType.AGGREGATE -> {
+                val aggregate = card.aggregate ?: return
+                val view = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 12))
+                    background = ContextCompat.getDrawable(context, R.drawable.bg_card_surface)
+                }
+                val title = TextView(context).apply {
+                    text = context.getString(R.string.ai_aggregate_title)
+                    textSize = 14f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                }
+                view.addView(title)
+                fun line(value: String, emphasis: Boolean = false): TextView {
+                    val text = TextView(context).apply {
+                        this.text = value
+                        textSize = if (emphasis) 18f else 14f
+                        if (emphasis) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(ThemeColorHelper.resolveColor(
+                            context, com.google.android.material.R.attr.colorOnSurface
+                        ))
+                        setPadding(0, dp(context, 4), 0, 0)
+                    }
+                    if (value.isNotBlank()) view.addView(text)
+                    return text
+                }
+                val operationLabel = when (aggregate.operation) {
+                    "highest" -> R.string.ai_aggregate_highest
+                    "lowest" -> R.string.ai_aggregate_lowest
+                    "top_n" -> R.string.ai_aggregate_top_n
+                    "sum" -> R.string.ai_aggregate_sum
+                    "average_per_record" -> R.string.ai_aggregate_average_per_record
+                    "average_per_calendar_day" -> R.string.ai_aggregate_average_per_day
+                    "count" -> R.string.ai_aggregate_count
+                    "category_ranking" -> R.string.ai_aggregate_category_ranking
+                    else -> R.string.ai_aggregate_compare_periods
+                }
+                line(if (aggregate.operation == "top_n") {
+                    context.getString(operationLabel, aggregate.requestedLimit)
+                } else context.getString(operationLabel))
+                line(context.getString(when (aggregate.measure) {
+                    "amount" -> R.string.ai_aggregate_measure_amount
+                    "transfer_fee" -> R.string.ai_aggregate_measure_transfer_fee
+                    else -> R.string.ai_aggregate_measure_spending
+                }))
+                line(context.getString(R.string.ai_aggregate_scope, aggregate.startDate, aggregate.endDate))
+                if (aggregate.categoryPaths.isNotEmpty()) {
+                    line(context.getString(R.string.ai_aggregate_category_filter, aggregate.categoryPaths.joinToString()))
+                    line(context.getString(R.string.ai_aggregate_category_scope_note))
+                }
+                if (aggregate.accountNames.isNotEmpty()) {
+                    line(context.getString(R.string.ai_aggregate_account_filter, aggregate.accountNames.joinToString()))
+                }
+                aggregate.keyword?.let { line(context.getString(R.string.ai_aggregate_keyword_filter, it)) }
+                if (aggregate.minAmount != null || aggregate.maxAmount != null) {
+                    line(context.getString(
+                        R.string.ai_aggregate_amount_filter,
+                        listOfNotNull(
+                            aggregate.minAmount?.let { "≥ ¥$it" },
+                            aggregate.maxAmount?.let { "≤ ¥$it" }
+                        ).joinToString(" · ")
+                    ))
+                }
+                if (aggregate.compareStartDate != null && aggregate.compareEndDate != null) {
+                    line(context.getString(
+                        R.string.ai_aggregate_scope, aggregate.compareStartDate, aggregate.compareEndDate
+                    ))
+                }
+                when {
+                    !aggregate.complete -> line(context.getString(R.string.ai_aggregate_incomplete))
+                    aggregate.matchedCount == 0 -> line(context.getString(R.string.ai_aggregate_empty))
+                }
+                if (aggregate.operation !in setOf("count", "compare_periods")) {
+                    line(context.getString(R.string.ai_aggregate_match_count, aggregate.matchedCount))
+                }
+                aggregate.totalYuan?.let { line("¥$it", emphasis = true) }
+                aggregate.averageYuan?.let { value ->
+                    val formatted = if (aggregate.operation == "average_per_calendar_day") {
+                        context.getString(R.string.ai_aggregate_average_day_value, value, aggregate.calendarDayCount ?: 0)
+                    } else {
+                        context.getString(R.string.ai_aggregate_average_record_value, value, aggregate.denominatorCount ?: 0)
+                    }
+                    line(formatted)
+                }
+                if (aggregate.operation == "count") {
+                    line(context.getString(R.string.ai_aggregate_count_value, aggregate.matchedCount), emphasis = true)
+                }
+                aggregate.rankedRecords.forEach { row ->
+                    val label = when (row.snapshot.type) {
+                        2 -> context.getString(R.string.ai_aggregate_result_row_transfer_fee, row.valueYuan)
+                        else -> context.getString(R.string.ai_aggregate_result_row_amount, row.valueYuan)
+                    }
+                    val detail = listOf(
+                        label, row.snapshot.date, row.snapshot.categoryPath,
+                        row.snapshot.description.orEmpty()
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    val rowView = line(
+                        detail,
+                        emphasis = aggregate.operation in setOf("highest", "lowest") &&
+                            aggregate.rankedRecords.size == 1
+                    )
+                    onOpenRecord?.let { callback ->
+                        rowView.isFocusable = true
+                        rowView.minHeight = dp(context, 48)
+                        rowView.gravity = Gravity.CENTER_VERTICAL
+                        rowView.setOnClickListener { callback(row.snapshot) }
+                        rowView.contentDescription = detail
+                    }
+                }
+                aggregate.rankedCategories.forEach { row ->
+                    line(context.getString(
+                        R.string.ai_aggregate_category_row, row.categoryPath, row.recordCount, row.totalYuan
+                    ))
+                }
+                aggregate.comparedPeriods.forEach { period ->
+                    line(context.getString(
+                        R.string.ai_aggregate_period_value,
+                        period.startDate, period.endDate, period.recordCount, period.totalYuan
+                    ))
+                }
+                aggregate.differenceYuan?.let { line(context.getString(R.string.ai_aggregate_difference, it)) }
+                aggregate.percentChange?.let { line(context.getString(R.string.ai_aggregate_percent_change, it)) }
+                if (aggregate.baseWasZero) line(context.getString(R.string.ai_aggregate_percent_undefined))
+                if (aggregate.tiesTruncated) line(context.getString(R.string.ai_aggregate_ties_truncated))
+                container.addView(view, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(context, 8) })
             }
             AiToolCardType.OPTIONS -> {
                 val options = card.options
@@ -953,7 +1084,8 @@ internal object AiRecordPreviewRenderer {
         plan: com.example.cardtally.ai.AiRecordEngine.Plan,
         origin: String,
         model: String,
-        sendResultToModel: Boolean = true
+        sendResultToModel: Boolean = true,
+        locallyEditedProposal: Boolean = false
     ) {
         val preview = plan.preview ?: return
         val context = root.context
@@ -963,6 +1095,10 @@ internal object AiRecordPreviewRenderer {
             preview.recordId?.let { recordId ->
                 context.getString(R.string.ai_preview_ledger_target, preview.ledgerName, recordId)
             } ?: context.getString(R.string.ai_card_ledger, preview.ledgerName)
+        root.findViewById<View>(R.id.button_ai_record_edit).apply {
+            visibility = if (preview.action == AiToolCardType.RECORD_CREATE) View.VISIBLE else View.GONE
+            contentDescription = context.getString(R.string.ai_preview_edit)
+        }
         val confirmButton = root.findViewById<TextView>(R.id.button_ai_record_confirm)
         confirmButton.setText(when (preview.action) {
             AiToolCardType.RECORD_UPDATE -> R.string.ai_preview_confirm_update
@@ -1056,8 +1192,11 @@ internal object AiRecordPreviewRenderer {
             context.getString(R.string.ai_clarification_preview_local_destination)
         root.findViewById<TextView>(R.id.text_ai_preview_disclosure_summary).text =
             context.getString(
-                if (sendResultToModel) R.string.ai_preview_share_summary
-                else R.string.ai_clarification_preview_local_summary
+                when {
+                    sendResultToModel -> R.string.ai_preview_share_summary
+                    locallyEditedProposal -> R.string.ai_preview_local_edit_summary
+                    else -> R.string.ai_clarification_preview_local_summary
+                }
             )
         root.findViewById<TextView>(R.id.text_ai_preview_share_destination).text =
             if (sendResultToModel) {
@@ -1066,7 +1205,10 @@ internal object AiRecordPreviewRenderer {
         root.findViewById<TextView>(R.id.text_ai_preview_disclosure).text =
             if (sendResultToModel) {
                 context.getString(R.string.ai_preview_disclosure_short, origin, model)
-            } else context.getString(R.string.ai_clarification_preview_local_disclosure)
+            } else context.getString(
+                if (locallyEditedProposal) R.string.ai_preview_local_edit_disclosure
+                else R.string.ai_clarification_preview_local_disclosure
+            )
         root.findViewById<TextView>(R.id.text_ai_preview_expiry).text =
             context.getString(R.string.ai_preview_expiry_short)
 

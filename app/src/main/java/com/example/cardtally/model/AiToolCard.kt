@@ -7,6 +7,7 @@ enum class AiToolCardType(val wire: String) {
     RECORD_DELETE("record_delete"),
     RECORD_READ("record_read"),
     QUERY("query"),
+    AGGREGATE("aggregate"),
     OPTIONS("options"),
     STATUS("status");
 
@@ -76,6 +77,57 @@ data class AiOptionsCard(
     val categoryCount: Int = 0
 )
 
+data class AiAggregateRecord(
+    val snapshot: AiRecordSnapshot,
+    /** The exact metric value that produced this ranking row, in formatted yuan. */
+    val valueYuan: String
+)
+
+data class AiAggregateCategory(
+    val categoryId: Long,
+    val categoryPath: String,
+    val recordCount: Int,
+    val totalYuan: String
+)
+
+data class AiAggregatePeriod(
+    val startDate: String,
+    val endDate: String,
+    val recordCount: Int,
+    val totalYuan: String
+)
+
+/** Local-only card for bounded, read-only statistics computed from this ledger's SQLite rows. */
+data class AiAggregateCard(
+    val operation: String,
+    val measure: String,
+    val ledgerName: String,
+    val startDate: String,
+    val endDate: String,
+    val requestedLimit: Int = 1,
+    val compareStartDate: String? = null,
+    val compareEndDate: String? = null,
+    val categoryPaths: List<String> = emptyList(),
+    val accountNames: List<String> = emptyList(),
+    val keyword: String? = null,
+    val minAmount: String? = null,
+    val maxAmount: String? = null,
+    val matchedCount: Int = 0,
+    val scannedCount: Int = 0,
+    val complete: Boolean = true,
+    val totalYuan: String? = null,
+    val averageYuan: String? = null,
+    val denominatorCount: Int? = null,
+    val calendarDayCount: Int? = null,
+    val differenceYuan: String? = null,
+    val percentChange: String? = null,
+    val baseWasZero: Boolean = false,
+    val rankedRecords: List<AiAggregateRecord> = emptyList(),
+    val rankedCategories: List<AiAggregateCategory> = emptyList(),
+    val comparedPeriods: List<AiAggregatePeriod> = emptyList(),
+    val tiesTruncated: Boolean = false
+)
+
 data class AiToolCard(
     val type: AiToolCardType,
     val status: AiToolStatus = AiToolStatus.SUCCESS,
@@ -83,7 +135,8 @@ data class AiToolCard(
     val after: AiRecordSnapshot? = null,
     val changedFields: List<String> = emptyList(),
     val query: AiQueryCard? = null,
-    val options: AiOptionsCard? = null
+    val options: AiOptionsCard? = null,
+    val aggregate: AiAggregateCard? = null
 )
 
 /** Stable field keys persisted with update cards so change summaries stay language-aware. */

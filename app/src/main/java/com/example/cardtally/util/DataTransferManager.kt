@@ -38,7 +38,13 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         val tables = JSONObject()
         db.beginTransaction()
         try {
-            TABLES.forEach { table -> tables.put(table, readRows(db, table)) }
+            TABLES.forEach { table ->
+                val rows = readRows(db, table)
+                tables.put(
+                    table,
+                    if (table == "ai_chat_messages") sanitizeChatMessageRows(rows) else rows
+                )
+            }
             if (includeRecurringProgress) {
                 tables.put(RecurringProgress.TABLE, readRows(db, RecurringProgress.TABLE))
             }
@@ -47,6 +53,13 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
             db.endTransaction()
         }
         return tables
+    }
+
+    private fun sanitizeChatMessageRows(rows: JSONArray): JSONArray = JSONArray().apply {
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            put(com.example.cardtally.database.AiChatRepository.sanitizeBackupChatMessageRow(row))
+        }
     }
 
     fun importJson(json: String): ImportResult = importLegacy(parseLegacyBackup(json))
@@ -217,7 +230,9 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 sessionMap[oldId] = id
                 if (existing == 0L) sessionCount++
             }
-            rows(tables, "ai_chat_messages").forEach { row ->
+            rows(tables, "ai_chat_messages").forEach { rawRow ->
+                val row = com.example.cardtally.database.AiChatRepository
+                    .sanitizeBackupChatMessageRow(rawRow)
                 val session = sessionMap[row.optLong("session_id", 0L)] ?: return@forEach
                 val duplicate = db.rawQuery("SELECT 1 FROM ai_chat_messages WHERE session_id = ? AND role = ? AND content = ? AND created_at = ? LIMIT 1", arrayOf(session.toString(), row.optString("role"), row.optString("content"), row.optLong("created_at").toString())).use { it.moveToFirst() }
                 if (!duplicate) {

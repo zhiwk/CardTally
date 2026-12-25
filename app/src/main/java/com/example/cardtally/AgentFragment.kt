@@ -2,8 +2,15 @@ package com.example.cardtally
 
 import android.app.AlertDialog
 import android.app.DatePickerDialog
+import android.app.Dialog
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -12,25 +19,37 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.example.cardtally.ai.AiAssistantPrompt
+import com.example.cardtally.ai.AiContextCommand
+import com.example.cardtally.ai.AiContextCommandParser
+import com.example.cardtally.ai.AiContextPolicy
+import com.example.cardtally.ai.AiContextSettings
+import com.example.cardtally.ai.AiContextSettingsError
+import com.example.cardtally.ai.AiHistoryCompression
 import com.example.cardtally.ai.AiRecordAssistant
 import com.example.cardtally.ai.AiRecordAuditStore
 import com.example.cardtally.ai.AiRecordClarificationFactory
 import com.example.cardtally.ai.AiRecordEngine
+import com.example.cardtally.ai.AiVisionImageProcessor
 import com.example.cardtally.ai.OkHttpRecordToolTransport
 import com.example.cardtally.ai.RecordClarificationProtocol
 import com.example.cardtally.ai.RecordToolTransport
 import com.example.cardtally.adapter.AgentChatAdapter
 import com.example.cardtally.adapter.AiRecordPreviewRenderer
+import com.example.cardtally.adapter.AiClarificationPickerSheets
 import com.example.cardtally.adapter.AiReplyPresentation
 import com.example.cardtally.adapter.AiToolCardRenderer
 import com.example.cardtally.adapter.AgentSessionAdapter
@@ -46,15 +65,20 @@ import com.example.cardtally.model.AiToolCard
 import com.example.cardtally.model.AiToolCardType
 import com.example.cardtally.model.AiToolStatus
 import com.example.cardtally.network.AiChatSender
+import com.example.cardtally.network.AiVisionCapabilities
 import com.example.cardtally.network.MiniMaxChatResult
 import com.example.cardtally.network.MiniMaxClient
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.network.MiniMaxErrorType
+import com.example.cardtally.network.MiniMaxRequestHandle
 import com.example.cardtally.state.AgentScreenState
 import com.example.cardtally.state.AiRequestIdentity
 import com.example.cardtally.state.InFlightAiLifecycle
 import com.example.cardtally.util.AgentSessionTitleHelper
 import com.example.cardtally.util.AiAssistantSettingsHelper
+import com.example.cardtally.util.AiChatThumbnailCoordinator
+import com.example.cardtally.util.AiChatThumbnailLoader
+import com.example.cardtally.util.AiChatThumbnailStore
 import com.example.cardtally.util.AiRecordAnchor
 import com.example.cardtally.util.CategorySheetUi
 import com.example.cardtally.util.RecordCategoryDisplay
@@ -67,6 +91,10 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicReference
 
 class AgentFragment : Fragment() {
 
@@ -87,11 +115,57 @@ class AgentFragment : Fragment() {
     private lateinit var imageSend: ImageView
     private lateinit var layoutComposerContainer: View
     private lateinit var imageStop: ImageView
+    private lateinit var imagePreview: ImageView
+    private lateinit var layoutImagePreview: View
+    private lateinit var buttonChooseImage: View
 
     private lateinit var databaseHelper: DatabaseHelper
     private var miniMaxClient: AiChatSender = createDefaultSender()
     private val requestLifecycle = InFlightAiLifecycle()
     private val chatMessages = mutableListOf<AiChatMessage>()
+    private var visionExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var selectedVisionImage: Uri? = null
+    private var selectedVisionPreview: Bitmap? = null
+    private val thumbnailListener = object : AiChatThumbnailCoordinator.Listener {
+        override fun onPendingChanged(sessionId: Long, messageId: Long) {
+            refreshUserThumbnail(sessionId, messageId)
+        }
+
+        override fun onTokenBound(sessionId: Long, messageId: Long, token: String) {
+            if (!isAdded || currentSessionId != sessionId) return
+            val index = chatMessages.indexOfFirst {
+                it.id == messageId && it.sessionId == sessionId && it.role == AiChatRole.USER
+            }
+            if (index < 0) return
+            val current = chatMessages[index]
+            if (!current.localThumbnail.isNullOrBlank() && current.localThumbnail != token) return
+            val updated = current.copy(localThumbnail = token)
+            chatMessages[index] = updated
+            chatAdapter.replaceMessageAt(index, updated)
+        }
+
+        override fun onPendingFailed(sessionId: Long, messageId: Long) {
+            refreshUserThumbnail(sessionId, messageId)
+        }
+    }
+
+    private fun refreshUserThumbnail(sessionId: Long, messageId: Long) {
+        if (!isAdded || currentSessionId != sessionId) return
+        val index = chatMessages.indexOfFirst {
+            it.id == messageId && it.sessionId == sessionId && it.role == AiChatRole.USER
+        }
+        if (index >= 0) chatAdapter.replaceMessageAt(index, chatMessages[index])
+    }
+    private var visionConsentGranted = false
+    private var consentedVisionUri: Uri? = null
+    private var consentedVisionConfig: MiniMaxConfig? = null
+    private var visionConsentDialog: AlertDialog? = null
+    private val chooseVisionImage = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && isAdded && view != null) selectVisionImage(uri)
+    }
     private lateinit var chatAdapter: AgentChatAdapter
     private lateinit var sessionAdapter: AgentSessionAdapter
     private lateinit var closeDrawerCallback: OnBackPressedCallback
@@ -110,6 +184,9 @@ class AgentFragment : Fragment() {
     private lateinit var recordActionPanel: View
     private lateinit var recordActionText: TextView
     private var currentSessionId = 0L
+    private var entryNewSessionPending = false
+    private var composerDraft: String? = null
+    private var composerDraftSessionId = 0L
     private var pageLedgerId = 0L
     private var legacySessionDialog: AlertDialog? = null
     private var isSessionDrawerOpen = false
@@ -124,7 +201,20 @@ class AgentFragment : Fragment() {
     private var pendingClarificationAssetCardId: String? = null
     private var clarificationDialog: AlertDialog? = null
     private var clarificationDateDialog: DatePickerDialog? = null
+    private var clarificationPickerDialog: BottomSheetDialog? = null
     private var localClarificationDialog: LocalClarificationDialog? = null
+    private var contextProposalDialog: AlertDialog? = null
+    private var contextProposalResolved = false
+    private var contextProposalAuditId: String? = null
+    private var contextProposalDraft: String? = null
+    private var contextProposalRestoreDraft = true
+    private var contextMissingDialog: AlertDialog? = null
+    private var createProposalEditSession: CreateProposalEditSession? = null
+    private var pendingCreateEditAsset: PendingCreateEditAsset? = null
+    private var proposalEditPickerDialog: BottomSheetDialog? = null
+    private var proposalEditDateDialog: DatePickerDialog? = null
+    private var proposalEditValueDialog: AlertDialog? = null
+    private var chatThumbnailDialog: Dialog? = null
     internal var clarificationNowForTest: (() -> Long)? = null
     internal var localClarificationUiRefreshForTest: (() -> Unit)? = null
 
@@ -132,22 +222,49 @@ class AgentFragment : Fragment() {
         clarificationNowForTest?.invoke() ?: System.currentTimeMillis()
 
     private data class LocalClarificationDialog(
-        val plan: AiRecordEngine.Plan,
-        val operationId: String,
+        var plan: AiRecordEngine.Plan,
+        var operationId: String,
         val cardId: String,
         val messagePosition: Int,
         val sessionId: Long,
         val ledgerId: Long,
         val config: MiniMaxConfig,
+        val origin: String,
         val dialog: BottomSheetDialog,
+        val sheetView: View,
         var resolved: Boolean = false
     )
+
+    private data class CreateProposalEditSession(
+        val root: View,
+        val originalPlan: AiRecordEngine.Plan,
+        val initialArguments: JSONObject,
+        var arguments: JSONObject,
+        val visionCandidate: Boolean,
+        val isStillValid: () -> Boolean,
+        val onApply: (com.example.cardtally.ai.RecordToolProtocol.Call) -> Boolean,
+        val onInvalid: () -> Unit,
+        val onRestore: () -> Unit
+    )
+
+    private data class PendingCreateEditAsset(
+        val session: CreateProposalEditSession,
+        val destination: Boolean
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        entryNewSessionPending = savedInstanceState == null &&
+            arguments?.getBoolean(ARG_NEW_SESSION_ON_ENTRY, false) == true
+        arguments?.remove(ARG_NEW_SESSION_ON_ENTRY)
+        super.onCreate(savedInstanceState)
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View? {
+        if (visionExecutor.isShutdown) visionExecutor = Executors.newSingleThreadExecutor()
         val view = inflater.inflate(R.layout.fragment_agent, container, false)
 
         pageLedgerId = DatabaseHelper(requireContext()).use { requireNotNull(it.getCurrentLedger()).id }
@@ -169,6 +286,13 @@ class AgentFragment : Fragment() {
         imageSend = view.findViewById(R.id.image_agent_send)
         imageStop = view.findViewById(R.id.image_agent_stop)
         layoutComposerContainer = view.findViewById(R.id.layout_agent_composer_container)
+        imagePreview = view.findViewById(R.id.image_agent_image_preview)
+        layoutImagePreview = view.findViewById(R.id.layout_agent_image_preview)
+        buttonChooseImage = view.findViewById(R.id.button_agent_image)
+        buttonChooseImage.setOnClickListener { openVisionImagePicker() }
+        view.findViewById<View>(R.id.button_agent_image_remove).setOnClickListener {
+            if (!isSending) clearSelectedVisionImage()
+        }
 
         recordActionPanel = view.findViewById(R.id.layout_ai_record_action)
         recordActionText = view.findViewById(R.id.text_ai_record_action)
@@ -179,14 +303,18 @@ class AgentFragment : Fragment() {
             onOpenRecord = { snapshot -> openReceiptRecordFromUi(snapshot) },
             onClarificationAction = { cardId, action -> handleClarificationAction(cardId, action) },
             isClarificationActive = { card -> isClarificationActive(card) },
-            nowMillis = { clarificationNow() }
+            nowMillis = { clarificationNow() },
+            onOpenImage = { token -> showChatThumbnail(token) },
+            onOpenPendingImage = { bitmap -> showPendingChatThumbnail(bitmap) }
         )
+        AiChatThumbnailCoordinator.addListener(thumbnailListener)
         recyclerMessages.layoutManager = LinearLayoutManager(requireContext())
         recyclerMessages.adapter = chatAdapter
         childFragmentManager.setFragmentResultListener(
             RecordAssetPickerBottomSheetFragment.RESULT_KEY, viewLifecycleOwner
         ) { _, result ->
-            handleClarificationAssetResult(result)
+            if (pendingCreateEditAsset != null) handleCreateProposalEditAssetResult(result)
+            else handleClarificationAssetResult(result)
         }
 
         sessionAdapter = AgentSessionAdapter(object : AgentSessionAdapter.SessionActionListener {
@@ -262,9 +390,16 @@ class AgentFragment : Fragment() {
         editMessage.clearFocus()
         val restoredState = AgentScreenState.readFrom(savedInstanceState)
         initializeChatState(restoredState)
-        editMessage.setText(restoredState.composerText.takeIf {
-            restoredState.activeSessionId == currentSessionId
-        }.orEmpty())
+        scheduleThumbnailOrphanCleanup()
+        val restoredComposer = when {
+            composerDraftSessionId == currentSessionId && composerDraft != null ->
+                composerDraft.orEmpty()
+            savedInstanceState != null && restoredState.activeSessionId == currentSessionId ->
+                restoredState.composerText
+            else -> ""
+        }
+        composerDraft = null
+        editMessage.setText(restoredComposer)
         updateHeaderTitle()
         refreshChatUi()
         // The first entry is already fully loaded by initializeChatState; never post a
@@ -326,7 +461,6 @@ class AgentFragment : Fragment() {
         // A later resume (for example returning from background) refreshes persisted
         // messages without overriding the position the user was already viewing.
         val previousScroll = recyclerScrollState(recyclerMessages)
-        ensureGreetingMessageIfNeeded(currentSessionId)
         loadCurrentSessionMessages(
             preserveScroll = previousScroll,
             scrollToBottomImmediately = previousScroll == null
@@ -337,16 +471,38 @@ class AgentFragment : Fragment() {
     }
 
     override fun onPause() {
+        dismissLocalContextDialogsForLifecycle()
+        if (::editMessage.isInitialized) {
+            composerDraft = editMessage.text.toString()
+            composerDraftSessionId = currentSessionId
+        }
         // Leaving the page invalidates every pending approval, including theme/config/session changes.
         if (recordTurn && isSending) stopActiveStreamByUser()
+        dismissChatThumbnailPreview()
+        clearSelectedVisionImage()
+        clearCreateProposalEditSession()
         clearActiveClarification()
         recordAssistant = null // Provider-private tool context never survives leaving the page.
         super.onPause()
     }
 
     override fun onDestroyView() {
+        dismissLocalContextDialogsForLifecycle()
+        if (::editMessage.isInitialized) {
+            composerDraft = editMessage.text.toString()
+            composerDraftSessionId = currentSessionId
+        }
+        AiChatThumbnailCoordinator.removeListener(thumbnailListener)
         legacySessionDialog?.dismiss()
         legacySessionDialog = null
+        visionConsentDialog?.dismiss()
+        visionConsentDialog = null
+        dismissChatThumbnailPreview()
+        AiChatThumbnailLoader.clear()
+        if (::chatAdapter.isInitialized) chatAdapter.clearPendingThumbnails()
+        clearSelectedVisionImage()
+        visionExecutor.shutdownNow()
+        clearCreateProposalEditSession()
         clearActiveClarification()
         if (isSending) {
             stopActiveStreamByUser()
@@ -431,6 +587,22 @@ class AgentFragment : Fragment() {
         editMessage.setText(text)
     }
 
+    internal fun setVisionImageForTest(uri: Uri) {
+        selectVisionImage(uri)
+    }
+
+    internal fun switchSessionForTest(sessionId: Long) {
+        switchToSession(sessionId)
+    }
+
+    internal fun contextSettingsProposalDialogForTest(): AlertDialog? = contextProposalDialog
+
+    internal fun contextSettingsMissingDialogForTest(): AlertDialog? = contextMissingDialog
+
+    internal fun visionConsentDialogForTest(): AlertDialog? = visionConsentDialog
+
+    internal fun hasSelectedVisionImageForTest(): Boolean = selectedVisionImage != null
+
     /** Rendered chat rows, for instrumentation assertions on the send lifecycle. */
     internal fun messageSnapshotForTest(): List<Pair<AiChatRole, String>> =
         chatAdapter.displayedTextSnapshot(requireContext())
@@ -443,6 +615,12 @@ class AgentFragment : Fragment() {
 
     internal fun clarificationSnapshotForTest(): AiClarificationCard? =
         chatAdapter.clarificationSnapshot()
+
+    internal fun clarificationPickerForTest(): BottomSheetDialog? = clarificationPickerDialog
+
+    internal fun clarificationDialogForTest(): AlertDialog? = clarificationDialog
+
+    internal fun proposalEditValueDialogForTest(): AlertDialog? = proposalEditValueDialog
 
     /** Cancels and clears any in-flight request without touching the user draft. */
     internal fun forceStopForTest() {
@@ -465,7 +643,40 @@ class AgentFragment : Fragment() {
             return
         }
 
-        val content = editMessage.text.toString().trim()
+        // Reject an unusable request URL before the request is registered as in
+        // flight: the client would otherwise report that failure synchronously.
+        val requestConfig = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
+        if (!requestConfig.hasValidRequestUrl()) {
+            editMessage.error = getString(R.string.agent_error_invalid_url)
+            openAiSettings()
+            return
+        }
+
+        val imageUri = selectedVisionImage
+        if (imageUri != null) {
+            if (!AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
+                !AiVisionCapabilities.supportsOfficialDeepSeekFlash(requestConfig)
+            ) {
+                Toast.makeText(
+                    requireContext(), R.string.agent_image_choose_unavailable, Toast.LENGTH_LONG
+                ).show()
+                clearSelectedVisionImage()
+                return
+            }
+            if (!visionConsentGranted || consentedVisionUri != imageUri ||
+                consentedVisionConfig != requestConfig
+            ) {
+                showVisionSendConsent()
+                return
+            }
+        }
+        visionConsentGranted = false
+        consentedVisionUri = null
+        consentedVisionConfig = null
+
+        val content = editMessage.text.toString().trim().ifBlank {
+            if (imageUri != null) getString(R.string.agent_image_user_message) else ""
+        }
         if (content.isBlank()) {
             editMessage.error = getString(R.string.agent_error_empty_message)
             return
@@ -475,12 +686,14 @@ class AgentFragment : Fragment() {
             return
         }
 
-        // Reject an unusable request URL before the request is registered as in
-        // flight: the client would otherwise report that failure synchronously.
-        if (!AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()).hasValidRequestUrl()) {
-            editMessage.error = getString(R.string.agent_error_invalid_url)
-            openAiSettings()
-            return
+        if (imageUri == null) {
+            val command = AiContextCommandParser.parse(content)
+            if (command != null) {
+                editMessage.error = null
+                editMessage.setText("")
+                handleLocalContextCommand(content, command)
+                return
+            }
         }
 
         val clarificationFollowUp =
@@ -502,14 +715,14 @@ class AgentFragment : Fragment() {
         persistedAssistantCreatedAt = 0L
         recordTurn = AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext())
         val createdAt = System.currentTimeMillis()
-        val userMessage = AiChatMessage(
+        var userMessage = AiChatMessage(
             sessionId = currentSessionId,
             role = AiChatRole.USER,
             content = content,
             createdAt = createdAt,
             isLocalOnly = recordTurn
         )
-        databaseHelper.addAiChatMessage(userMessage)
+        userMessage = userMessage.copy(id = databaseHelper.addAiChatMessage(userMessage))
         chatMessages.add(userMessage)
         chatAdapter.appendMessage(userMessage)
         refreshSessionList()
@@ -531,6 +744,14 @@ class AgentFragment : Fragment() {
         // predictable cases above), and the terminal handler must then be able to
         // clear the busy state instead of being overwritten by a late markStarted.
         requestLifecycle.registerPending()
+
+        if (imageUri != null) {
+            val handle = startVisionRequest(
+                requestId, requestSessionId, requestConfig, imageUri, content, userMessage
+            )
+            requestLifecycle.markStarted(handle)
+            return
+        }
 
         val handle = if (recordTurn) {
             val ledgerId = requireNotNull(databaseHelper.getCurrentLedger()).id
@@ -555,23 +776,388 @@ class AgentFragment : Fragment() {
                     // AiRecordAssistant delivers on main, including synchronous startup failures.
                     if (isAdded && isCurrentRequest(requestId, requestSessionId)) {
                         completeCurrentRequest(requestId, requestSessionId)
+                        clearCreateProposalEditSession()
                         recordAssistant = null
                         persistRecordCompletion(requestSessionId, result)
                         updateSendingState(isSending, hasActiveStream)
                     }
                 },
                 transport = recordTransportFactory.invoke(),
-                clarificationFollowUp = clarificationFollowUp && recordTurn
+                clarificationFollowUp = clarificationFollowUp && recordTurn,
+                onEditCreateProposal = { plan, root, isValid, apply, onInvalid, restore ->
+                    openCreateProposalEditor(
+                        root, plan, visionCandidate = false,
+                        isStillValid = isValid, onApply = apply,
+                        onInvalid = onInvalid, onRestore = restore
+                    )
+                }
             )
             recordAssistant!!.start(content, history = chatMessages.filter { it !== userMessage })
         } else {
-            miniMaxClient.sendChat(
+            val persona = AiAssistantSettingsHelper.getEffectiveAssistantPrompt(requireContext())
+            val systemPrompt = AiAssistantPrompt.chatSystemPrompt(persona)
+            val currentInputTokens = AiContextPolicy.estimateTokens(content)
+            val fixedOverhead = AiContextPolicy.estimateTokens(systemPrompt) +
+                AiContextPolicy.OVERHEAD_MARGIN_TOKENS
+            val contextPlan = AiContextPolicy.resolve(
+                AiAssistantSettingsHelper.getContextSettings(requireContext()),
+                fixedOverhead,
+                currentInputTokens
+            )
+            val history = com.example.cardtally.ai.AiSessionContext.history(
+                chatMessages.filter { it !== userMessage },
+                currentSessionId,
+                Int.MAX_VALUE,
+                Int.MAX_VALUE,
+                AiHistoryCompression(contextPlan, currentInputTokens)
+            )
+            miniMaxClient.sendPromptChat(
                 config = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()),
-                messages = com.example.cardtally.ai.AiSessionContext.history(chatMessages, currentSessionId)
+                systemPrompt = systemPrompt,
+                messages = history + userMessage.copy(isLocalOnly = false)
             ) { result -> deliverAiResult(requestId, requestSessionId, result) }
         }
         requestLifecycle.markStarted(handle)
     }
+
+    private fun openVisionImagePicker() {
+        if (isSending) return
+        val config = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
+        if (!AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
+            !AiVisionCapabilities.supportsOfficialDeepSeekFlash(config)
+        ) {
+            Toast.makeText(
+                requireContext(), R.string.agent_image_choose_unavailable, Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        chooseVisionImage.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    private fun selectVisionImage(uri: Uri) {
+        selectedVisionImage = uri
+        selectedVisionPreview = null
+        visionConsentGranted = false
+        consentedVisionUri = null
+        consentedVisionConfig = null
+        layoutImagePreview.visibility = View.VISIBLE
+        imagePreview.setImageDrawable(null)
+        val selected = uri
+        val resolver = requireContext().contentResolver
+        visionExecutor.execute {
+            val bitmap = try {
+                AiVisionImageProcessor.previewBitmap(resolver, selected)
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post {
+                if (!isAdded || selectedVisionImage != selected) {
+                    bitmap?.recycle()
+                    return@post
+                }
+                if (bitmap == null) {
+                    clearSelectedVisionImage()
+                    Toast.makeText(
+                        requireContext(), R.string.agent_image_processing_failed, Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    selectedVisionPreview = bitmap
+                    imagePreview.setImageBitmap(bitmap)
+                    imagePreview.contentDescription =
+                        getString(R.string.agent_image_preview_description)
+                }
+            }
+        }
+    }
+
+    private fun clearSelectedVisionImage() {
+        selectedVisionImage = null
+        selectedVisionPreview = null
+        visionConsentGranted = false
+        consentedVisionUri = null
+        consentedVisionConfig = null
+        visionConsentDialog?.dismiss()
+        visionConsentDialog = null
+        if (::layoutImagePreview.isInitialized) layoutImagePreview.visibility = View.GONE
+        if (::imagePreview.isInitialized) imagePreview.setImageDrawable(null)
+    }
+
+    private fun showChatImageDialog(show: (ImageView, Dialog) -> Unit) {
+        if (!isAdded) return
+        dismissChatThumbnailPreview()
+        val context = requireContext()
+        val padding = resources.getDimensionPixelSize(R.dimen.spacing_m)
+        val closeSize = (48 * resources.displayMetrics.density).toInt()
+        val container = FrameLayout(context).apply {
+            setBackgroundColor(Color.BLACK)
+            setPadding(padding, padding, padding, padding)
+        }
+        val image = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = getString(R.string.agent_image_viewer_description)
+            setOnClickListener { chatThumbnailDialog?.dismiss() }
+        }
+        container.addView(image, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        val close = ImageView(context).apply {
+            setImageResource(R.drawable.ic_close)
+            setColorFilter(Color.WHITE)
+            contentDescription = getString(R.string.agent_image_viewer_close)
+            minimumWidth = closeSize
+            minimumHeight = closeSize
+            setPadding(12, 12, 12, 12)
+            isClickable = true
+            isFocusable = true
+        }
+        container.addView(close, FrameLayout.LayoutParams(closeSize, closeSize, Gravity.TOP or Gravity.END))
+        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dialog.setContentView(container)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnDismissListener {
+            if (chatThumbnailDialog === dialog) chatThumbnailDialog = null
+        }
+        chatThumbnailDialog = dialog
+        close.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        show(image, dialog)
+    }
+
+    private fun showChatThumbnail(token: String) {
+        if (!isAdded || !AiChatThumbnailStore.isValidToken(token)) return
+        val context = requireContext()
+        if (AiChatThumbnailStore.file(context.applicationContext, token) == null) return
+        showChatImageDialog { image, dialog ->
+            AiChatThumbnailLoader.loadInto(
+                context.applicationContext, token, image,
+                maxDimension = AiChatThumbnailLoader.VIEWER_MAX_DIMENSION,
+                onUnavailable = {
+                    if (chatThumbnailDialog === dialog && dialog.isShowing) dialog.dismiss()
+                }
+            )
+        }
+    }
+
+    private fun showPendingChatThumbnail(bitmap: Bitmap) {
+        if (!isAdded || bitmap.isRecycled) return
+        showChatImageDialog { image, _ -> image.setImageBitmap(bitmap) }
+    }
+
+    private fun dismissChatThumbnailPreview() {
+        val dialog = chatThumbnailDialog ?: return
+        chatThumbnailDialog = null
+        dialog.setOnDismissListener(null)
+        if (dialog.isShowing) dialog.dismiss()
+    }
+
+    private fun scheduleThumbnailOrphanCleanup() {
+        AiChatThumbnailCoordinator.enqueueOrphanCleanup(requireContext().applicationContext)
+    }
+
+    private fun showVisionSendConsent() {
+        val consentUri = selectedVisionImage ?: return
+        if (!isAdded) return
+        if (visionConsentDialog?.isShowing == true) return
+        val consentConfig = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.agent_image_consent_title)
+            .setMessage(R.string.agent_image_consent_body)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .setPositiveButton(R.string.agent_send_content_description) { _, _ ->
+                if (selectedVisionImage != consentUri ||
+                    AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) != consentConfig ||
+                    !AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
+                    !AiVisionCapabilities.supportsOfficialDeepSeekFlash(consentConfig)
+                ) {
+                    visionConsentGranted = false
+                    consentedVisionUri = null
+                    consentedVisionConfig = null
+                    return@setPositiveButton
+                }
+                visionConsentGranted = true
+                consentedVisionUri = consentUri
+                consentedVisionConfig = consentConfig
+                sendCurrentMessage()
+            }
+            .create()
+        visionConsentDialog = dialog
+        dialog.setOnDismissListener {
+            if (visionConsentDialog === dialog) visionConsentDialog = null
+        }
+        dialog.show()
+    }
+
+    private fun startVisionRequest(
+        requestId: Long,
+        requestSessionId: Long,
+        config: MiniMaxConfig,
+        imageUri: Uri,
+        userText: String,
+        userMessage: AiChatMessage
+    ): MiniMaxRequestHandle {
+        val previewBitmap = selectedVisionPreview?.takeIf { !it.isRecycled }
+        clearSelectedVisionImage()
+        val taskRef = AtomicReference<Future<*>?>(null)
+        val networkRef = AtomicReference<MiniMaxRequestHandle?>(null)
+        val requestHandle = MiniMaxRequestHandle {
+            taskRef.get()?.cancel(true)
+            networkRef.get()?.cancel()
+        }
+        val executor = visionExecutor
+        val appContext = requireContext().applicationContext
+        val ledgerId = pageLedgerId
+        // A confirmed send owns one local display image, independent of response outcome. The
+        // same bounded metadata-free JPEG feeds both the private display copy and this request.
+        val processedJpeg = CompletableFuture<ByteArray?>()
+        AiChatThumbnailCoordinator.enqueueSentImage(
+            appContext, imageUri, userMessage,
+            requestSessionId, ledgerId, previewBitmap,
+            onProcessedJpeg = { jpeg -> processedJpeg.complete(jpeg) }
+        )
+        taskRef.set(executor.submit {
+            val dataUrl = try {
+                processedJpeg.get()?.let { AiVisionImageProcessor.toDataUrl(it) }
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post {
+                if (!isAdded || !isCurrentRequest(requestId, requestSessionId)) return@post
+                if (!visionRequestScopeValid(requestId, requestSessionId, config)) {
+                    finishVisionTurn(
+                        requestId, requestSessionId, config, userMessage,
+                        error = getString(R.string.agent_image_recognition_failed)
+                    )
+                    return@post
+                }
+                if (dataUrl == null) {
+                    finishVisionTurn(
+                        requestId, requestSessionId, config, userMessage,
+                        error = getString(R.string.agent_image_processing_failed)
+                    )
+                    return@post
+                }
+                val instruction = getString(R.string.agent_image_prompt)
+                val defaultUserText = getString(R.string.agent_image_user_message)
+                val requestText = if (userText == defaultUserText) instruction
+                    else getString(R.string.agent_image_user_context, instruction, userText)
+                val wireMessage = userMessage.copy(
+                    content = requestText,
+                    isLocalOnly = false
+                )
+                networkRef.set(
+                    miniMaxClient.sendVisionChat(
+                        config, listOf(wireMessage), dataUrl
+                    ) { result ->
+                        when (result) {
+                            is MiniMaxChatResult.StreamingChunk -> Unit
+                            is MiniMaxChatResult.StreamingDone ->
+                                finishVisionTurn(
+                                    requestId, requestSessionId, config, userMessage,
+                                    reply = result.finalContent
+                                )
+                            is MiniMaxChatResult.Success ->
+                                finishVisionTurn(
+                                    requestId, requestSessionId, config, userMessage,
+                                    reply = result.reply
+                                )
+                            is MiniMaxChatResult.Failure ->
+                                finishVisionTurn(
+                                    requestId, requestSessionId, config, userMessage,
+                                    error = getString(R.string.agent_image_recognition_failed)
+                                )
+                        }
+                    }
+                )
+            }
+        })
+        return requestHandle
+    }
+
+    private fun finishVisionTurn(
+        requestId: Long,
+        requestSessionId: Long,
+        config: MiniMaxConfig,
+        userMessage: AiChatMessage,
+        reply: String? = null,
+        error: String? = null
+    ) {
+        activity?.runOnUiThread {
+            if (!isAdded || !isCurrentRequest(requestId, requestSessionId)) return@runOnUiThread
+            val scopeValid = visionRequestScopeValid(requestId, requestSessionId, config)
+            completeCurrentRequest(requestId, requestSessionId)
+            val effectiveError = error ?: if (!scopeValid) {
+                getString(R.string.agent_image_recognition_failed)
+            } else null
+            val draft = if (effectiveError == null && reply != null) {
+                RecordClarificationProtocol.parseVisionSuggestion(reply)
+            } else null
+            val card = if (draft != null) {
+                runCatching {
+                    AiRecordClarificationFactory.createCard(
+                        databaseHelper, pageLedgerId, requestSessionId, draft,
+                        allowedCategoryIds = emptySet(),
+                        allowedAssetIds = emptySet(),
+                        forceApproximateAmount =
+                            RecordClarificationProtocol.hasApproximateWording(userMessage.content),
+                        rawUserText = userMessage.content,
+                        visionCandidate = true
+                    )
+                }.getOrNull()
+            } else null
+            val safeError = when {
+                effectiveError != null -> effectiveError
+                card == null -> getString(R.string.agent_image_result_invalid)
+                else -> null
+            }
+            val content = if (card != null) "" else requireNotNull(safeError)
+            val finalMessage = AiChatMessage(
+                sessionId = requestSessionId,
+                role = AiChatRole.ASSISTANT,
+                content = content,
+                isError = card == null,
+                createdAt = System.currentTimeMillis(),
+                isLocalOnly = true,
+                clarification = card
+            )
+            val storedId = runCatching { databaseHelper.addAiChatMessage(finalMessage) }.getOrDefault(0L)
+            val stored = finalMessage.copy(id = storedId)
+            if (chatMessages.isNotEmpty() && chatMessages.last().role == AiChatRole.ASSISTANT) {
+                chatMessages[chatMessages.lastIndex] = stored
+            } else {
+                chatMessages.add(stored)
+            }
+            chatAdapter.finalizeStreamingMessage(
+                finalMessage.content,
+                isError = finalMessage.isError,
+                clarification = finalMessage.clarification
+            )
+            if (card != null) {
+                activeClarificationId = card.id
+                activeClarificationFingerprint = AiRecordClarificationFactory.configFingerprint(
+                    AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
+                )
+            }
+            refreshSessionList()
+            scrollToBottom()
+            updateSendingState(isSending, hasActiveStream)
+        }
+    }
+
+    private fun visionRequestScopeValid(
+        requestId: Long,
+        requestSessionId: Long,
+        expectedConfig: MiniMaxConfig
+    ): Boolean = isCurrentRequest(requestId, requestSessionId) &&
+        AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) &&
+        AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) == expectedConfig &&
+        AiVisionCapabilities.supportsOfficialDeepSeekFlash(expectedConfig)
 
     private fun updateRecordTurnDraft(
         requestId: Long,
@@ -644,7 +1230,8 @@ class AgentFragment : Fragment() {
 
     private fun persistRecordCompletion(sessionId: Long, result: AiRecordAssistant.Completion) {
         val existingId = if (persistedAssistantSessionId == sessionId) persistedAssistantMessageId else 0L
-        val createdAt = if (existingId > 0L) persistedAssistantCreatedAt else System.currentTimeMillis()
+        // Completion is the received reply time even when an intermediate local-status row existed.
+        val createdAt = System.currentTimeMillis()
         var message = AiChatMessage(
             id = existingId,
             sessionId = sessionId,
@@ -736,6 +1323,7 @@ class AgentFragment : Fragment() {
         activeClarificationId = null
         activeClarificationFingerprint = null
         pendingClarificationAssetCardId = null
+        clearCreateProposalEditSession()
         clarificationDialog?.let { dialog ->
             dialog.setOnDismissListener(null)
             if (dialog.isShowing) dialog.dismiss()
@@ -746,6 +1334,11 @@ class AgentFragment : Fragment() {
             if (dialog.isShowing) dialog.dismiss()
         }
         clarificationDateDialog = null
+        clarificationPickerDialog?.let { dialog ->
+            dialog.setOnDismissListener(null)
+            if (dialog.isShowing) dialog.dismiss()
+        }
+        clarificationPickerDialog = null
         cancelLocalClarification("cancelled")
         if (isAdded) {
             (childFragmentManager.findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG) as? DialogFragment)
@@ -795,6 +1388,7 @@ class AgentFragment : Fragment() {
             return
         }
         when (action) {
+            AiClarificationAction.EDIT_RECOGNIZED_FIELDS -> showVisionEditFields(cardId)
             AiClarificationAction.CONFIRM_AMOUNT_HINT -> {
                 val normalized = RecordClarificationProtocol.normalizeMoney(card.amountHint) ?: return
                 updateClarificationCard(cardId) {
@@ -802,53 +1396,149 @@ class AgentFragment : Fragment() {
                 }
             }
             AiClarificationAction.EDIT_AMOUNT -> showClarificationAmountDialog(cardId)
+            AiClarificationAction.EDIT_DESCRIPTION -> showClarificationDescriptionDialog(cardId)
             AiClarificationAction.CHOOSE_ASSET -> showClarificationAssetPicker(cardId, destination = false)
             AiClarificationAction.CHOOSE_NO_ASSET -> updateClarificationCard(cardId) {
                 if (it.type == 0 || it.type == 1) {
                     it.copy(assetId = null, assetName = null, assetResolved = true)
                 } else it
             }
-            AiClarificationAction.CHOOSE_DESTINATION_ASSET ->
-                showClarificationAssetPicker(cardId, destination = true)
-            AiClarificationAction.CHOOSE_CATEGORY -> showClarificationCategoryPicker(cardId)
+            AiClarificationAction.CHOOSE_DESTINATION_ASSET -> {
+                if (card.type == 2 && card.assetId == null) {
+                    Toast.makeText(
+                        requireContext(), R.string.ai_clarification_choose_source_first, Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    showClarificationAssetPicker(cardId, destination = true)
+                }
+            }
+            AiClarificationAction.CHOOSE_CATEGORY -> {
+                if (card.type == null) {
+                    Toast.makeText(
+                        requireContext(), R.string.ai_clarification_choose_type_first, Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    showClarificationCategoryPicker(cardId)
+                }
+            }
             AiClarificationAction.CHOOSE_DATE -> showClarificationDatePicker(cardId)
             AiClarificationAction.CHOOSE_TYPE -> showClarificationTypePicker(cardId)
             AiClarificationAction.PREVIEW -> previewClarification(cardId)
         }
     }
 
+    private fun showVisionEditFields(cardId: String) {
+        val card = chatMessages.lastOrNull()?.clarification ?: return
+        if (card.id != cardId || !card.isVisionCandidate || !isClarificationActive(card)) return
+        val dialog = AiClarificationPickerSheets.showVisionEditFields(
+            requireContext(), card
+        ) { action ->
+            val latest = chatMessages.lastOrNull()?.clarification
+            if (!isClarificationActiveById(cardId) || latest?.isVisionCandidate != true) {
+                return@showVisionEditFields
+            }
+            clarificationPickerDialog?.let {
+                it.setOnDismissListener(null)
+                if (it.isShowing) it.dismiss()
+            }
+            clarificationPickerDialog = null
+            handleClarificationAction(cardId, action)
+        }
+        showClarificationPicker(dialog)
+    }
+
     private fun showClarificationTypePicker(cardId: String) {
         if (!isClarificationActiveById(cardId)) return
-        val values = listOf(0, 1, 2)
-        val labels = values.map { type ->
-            getString(when (type) {
-                1 -> R.string.record_type_income
-                2 -> R.string.record_type_transfer
-                else -> R.string.record_type_expense
-            })
-        }.toTypedArray()
-        showTrackedClarificationDialog(
-            AlertDialog.Builder(requireContext())
-                .setTitle(R.string.ai_clarification_type_title)
-                .setItems(labels) { _, which ->
-                    val type = values[which]
-                    updateClarificationCard(cardId) { card ->
-                        if (card.type == type) card else card.copy(
-                            type = type,
-                            categoryId = null,
-                            categoryPath = null,
-                            categoryIcon = null,
-                            destinationAssetId = null,
-                            destinationAssetName = null,
-                            fee = "0.00",
-                            assetResolved = if (type == 2) card.assetId != null else
-                                (card.assetId != null || card.assetResolved)
-                        )
+        val current = chatMessages.lastOrNull()?.clarification ?: return
+        showClarificationPicker(AiClarificationPickerSheets.showTypes(
+            requireContext(),
+            current.type,
+            allowTransfer = !current.isVisionCandidate
+        ) { type ->
+            if (!isClarificationActiveById(cardId)) return@showTypes
+            updateClarificationCard(cardId) { card ->
+                if (card.type == type) card else {
+                    // Vision candidates never auto-bind a category on type changes; switching back
+                    // requires an explicit local leaf choice and clears every stale suggestion.
+                    val localSuggestion = if (!card.isVisionCandidate && type == 0 &&
+                        card.categorySuggestionIds.size == 1
+                    ) {
+                        databaseHelper.getLeafCategoriesByType(0)
+                            .firstOrNull { it.id == card.categorySuggestionIds.single() }
+                    } else null
+                    val keepSuggestions = localSuggestion != null && !card.isVisionCandidate
+                    card.copy(
+                        type = type,
+                        categoryId = localSuggestion?.id,
+                        categoryPath = localSuggestion?.let {
+                            databaseHelper.buildCategoryPathLabel(it.id) ?: it.name
+                        },
+                        categoryHint = null,
+                        categoryIcon = localSuggestion?.icon,
+                        categorySuggested = localSuggestion != null,
+                        categorySuggestionIds = if (keepSuggestions) {
+                            card.categorySuggestionIds
+                        } else emptyList(),
+                        categorySuggestionPaths = if (keepSuggestions) {
+                            card.categorySuggestionPaths
+                        } else emptyList(),
+                        destinationAssetId = null,
+                        destinationAssetName = null,
+                        fee = "0.00",
+                        assetResolved = if (type == 2) card.assetId != null else
+                            (card.assetId != null || card.assetResolved)
+                    )
+                }
+            }
+        })
+    }
+
+    private fun showClarificationDescriptionDialog(cardId: String) {
+        val card = chatMessages.lastOrNull()?.clarification ?: return
+        if (card.id != cardId || !card.isVisionCandidate || !isClarificationActive(card)) return
+        val input = EditText(requireContext()).apply {
+            id = R.id.edit_ai_clarification_description
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            hint = getString(R.string.ai_clarification_description_hint)
+            setText(card.description.orEmpty())
+            setSelection(text.length)
+            minLines = 2
+            maxLines = 4
+        }
+        val horizontal = resources.getDimensionPixelSize(R.dimen.spacing_xl)
+        val vertical = resources.getDimensionPixelSize(R.dimen.spacing_m)
+        val container = FrameLayout(requireContext()).apply {
+            setPadding(horizontal, vertical, horizontal, 0)
+            addView(input, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.ai_clarification_edit_description)
+            .setView(container)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .setPositiveButton(R.string.dialog_confirm, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (!isClarificationActiveById(cardId)) {
+                    dialog.dismiss()
+                } else {
+                    val text = input.text.toString().trim()
+                    if (text.length > 160) {
+                        input.error = getString(R.string.ai_clarification_description_too_long)
+                    } else {
+                        updateClarificationCard(cardId) {
+                            it.copy(description = text.takeIf(String::isNotEmpty))
+                        }
+                        dialog.dismiss()
                     }
                 }
-                .setNegativeButton(R.string.dialog_cancel, null)
-                .show()
-        )
+            }
+        }
+        showTrackedClarificationDialog(dialog)
     }
 
     private fun showClarificationDatePicker(cardId: String) {
@@ -866,7 +1556,7 @@ class AgentFragment : Fragment() {
             requireContext(),
             { _, year, month, day ->
                 val date = String.format(Locale.ROOT, "%04d-%02d-%02d", year, month + 1, day)
-                if (AiRecordEngine.validDate(date)) {
+                if (isClarificationActiveById(cardId) && AiRecordEngine.validDate(date)) {
                     updateClarificationCard(cardId) { it.copy(date = date) }
                 }
             },
@@ -885,42 +1575,59 @@ class AgentFragment : Fragment() {
         val card = chatMessages.lastOrNull()?.clarification ?: return
         if (card.id != cardId || !isClarificationActive(card)) return
         val type = card.type
-        if (type == null || type !in 0..2 || type == 2) return
-        val categories = databaseHelper.getLeafCategoriesByType(type)
-        if (categories.isEmpty()) {
-            Toast.makeText(requireContext(), R.string.ai_clarification_unavailable, Toast.LENGTH_SHORT).show()
+        if (type == null || type !in 0..2 || type == 2) {
+            Toast.makeText(
+                requireContext(), R.string.ai_clarification_choose_type_first, Toast.LENGTH_SHORT
+            ).show()
             return
         }
         val all = databaseHelper.getCategoriesByType(0) + databaseHelper.getCategoriesByType(1)
-        val paths = RecordCategoryDisplay.paths(all)
-        val entries = categories
-            .map { it to (paths[it.id]?.takeIf { path -> path.isNotBlank() } ?: it.name) }
-            .sortedBy { it.second }
-        showTrackedClarificationDialog(
-            AlertDialog.Builder(requireContext())
-                .setTitle(R.string.ai_clarification_category_title)
-                .setItems(entries.map { it.second }.toTypedArray()) { _, which ->
-                    val (category, path) = entries[which]
-                    updateClarificationCard(cardId) {
-                        it.copy(
-                            categoryId = category.id,
-                            categoryPath = path,
-                            categoryIcon = category.icon
-                        )
-                    }
-                }
-                .setNegativeButton(R.string.dialog_cancel, null)
-                .show()
-        )
+        showClarificationPicker(AiClarificationPickerSheets.showCategories(
+            requireContext(), all, type, card.categoryId,
+            recommendedCategoryIds = card.categorySuggestionIds,
+            preferredSearchText = if (card.isVisionCandidate) {
+                null
+            } else {
+                card.categoryHint?.takeIf { it.isNotBlank() } ?: card.categoryPath
+            }
+        ) { category ->
+            if (!isClarificationActiveById(cardId) ||
+                chatMessages.lastOrNull()?.clarification?.type != type
+            ) return@showCategories
+            val path = databaseHelper.buildCategoryPathLabel(category.id) ?: category.name
+            updateClarificationCard(cardId) {
+                it.copy(
+                    categoryId = category.id,
+                    categoryPath = path,
+                    categoryHint = null,
+                    categoryIcon = category.icon,
+                    categorySuggested = false,
+                    categorySuggestionIds = emptyList(),
+                    categorySuggestionPaths = emptyList()
+                )
+            }
+        })
+    }
+
+    private fun showClarificationPicker(dialog: BottomSheetDialog) {
+        clarificationPickerDialog?.setOnDismissListener(null)
+        if (clarificationPickerDialog?.isShowing == true) clarificationPickerDialog?.dismiss()
+        clarificationPickerDialog = dialog
+        dialog.setOnDismissListener {
+            if (clarificationPickerDialog === dialog) clarificationPickerDialog = null
+        }
     }
 
     private fun showClarificationAmountDialog(cardId: String) {
         if (!isClarificationActiveById(cardId)) return
+        val currentAmount = chatMessages.lastOrNull()?.clarification?.amount
         val input = EditText(requireContext()).apply {
+            id = R.id.edit_ai_clarification_amount
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             hint = getString(R.string.ai_clarification_amount_hint)
             setSingleLine(true)
-            setText("")
+            setText(currentAmount.orEmpty())
+            setSelection(text.length)
         }
         val horizontal = resources.getDimensionPixelSize(R.dimen.spacing_xl)
         val vertical = resources.getDimensionPixelSize(R.dimen.spacing_m)
@@ -939,6 +1646,10 @@ class AgentFragment : Fragment() {
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (!isClarificationActiveById(cardId)) {
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
                 val normalized = RecordClarificationProtocol.normalizeMoney(input.text.toString())
                 if (normalized == null) {
                     input.error = getString(R.string.ai_clarification_invalid_amount)
@@ -966,7 +1677,13 @@ class AgentFragment : Fragment() {
     private fun showClarificationAssetPicker(cardId: String, destination: Boolean) {
         val card = chatMessages.lastOrNull()?.clarification ?: return
         if (card.id != cardId || !isClarificationActive(card)) return
-        if (destination && (card.type != 2 || card.assetId == null)) return
+        if (destination && card.type == 2 && card.assetId == null) {
+            Toast.makeText(
+                requireContext(), R.string.ai_clarification_choose_source_first, Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (destination && card.type != 2) return
         if (childFragmentManager.isStateSaved) return
         if (childFragmentManager.findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG) != null) {
             return
@@ -1074,6 +1791,517 @@ class AgentFragment : Fragment() {
         )
     }
 
+    private fun openCreateProposalEditor(
+        root: View,
+        plan: AiRecordEngine.Plan,
+        visionCandidate: Boolean,
+        isStillValid: () -> Boolean,
+        onApply: (com.example.cardtally.ai.RecordToolProtocol.Call) -> Boolean,
+        onInvalid: () -> Unit,
+        onRestore: () -> Unit
+    ) {
+        if (plan.call.name != "create_record" || plan.preview?.action != AiToolCardType.RECORD_CREATE ||
+            !isStillValid()
+        ) return
+        clearCreateProposalEditSession()
+        val initial = try {
+            JSONObject(plan.call.arguments)
+        } catch (_: Exception) {
+            return
+        }
+        val session = CreateProposalEditSession(
+            root = root,
+            originalPlan = plan,
+            initialArguments = JSONObject(initial.toString()),
+            arguments = JSONObject(initial.toString()),
+            visionCandidate = visionCandidate,
+            isStillValid = isStillValid,
+            onApply = onApply,
+            onInvalid = onInvalid,
+            onRestore = onRestore
+        )
+        createProposalEditSession = session
+        setCreateProposalEditMode(root, editing = true)
+        bindCreateProposalEditRows(session)
+        root.findViewById<View>(R.id.button_ai_record_cancel).setOnClickListener {
+            abandonCreateProposalEdits(session)
+        }
+        root.findViewById<View>(R.id.button_ai_record_confirm).setOnClickListener {
+            completeCreateProposalEdits(session)
+        }
+    }
+
+    private fun setCreateProposalEditMode(root: View, editing: Boolean) {
+        root.findViewById<View>(R.id.scroll_ai_record_preview).visibility =
+            if (editing) View.GONE else View.VISIBLE
+        root.findViewById<View>(R.id.scroll_ai_record_edit).visibility =
+            if (editing) View.VISIBLE else View.GONE
+        root.findViewById<View>(R.id.button_ai_record_edit).visibility =
+            if (editing) View.GONE else View.VISIBLE
+        root.findViewById<TextView>(R.id.button_ai_record_cancel).setText(
+            if (editing) R.string.ai_preview_edit_abandon else R.string.dialog_cancel
+        )
+        root.findViewById<TextView>(R.id.button_ai_record_confirm).setText(
+            if (editing) R.string.ai_preview_edit_complete else R.string.ai_preview_confirm_create
+        )
+        root.findViewById<View>(R.id.text_ai_record_edit_error).visibility = View.GONE
+    }
+
+    private fun bindCreateProposalEditRows(session: CreateProposalEditSession) {
+        val rows = session.root.findViewById<LinearLayout>(R.id.layout_ai_record_edit_rows)
+        rows.removeAllViews()
+        val args = session.arguments
+        val type = args.optInt("type", -1)
+        val unset = getString(R.string.ai_preview_edit_unset)
+        val values = mutableListOf<Triple<Int, String, String>>()
+        values += Triple(
+            R.id.ai_preview_edit_type_row,
+            getString(R.string.ai_preview_edit_type),
+            when (type) {
+                0 -> getString(R.string.record_type_expense)
+                1 -> getString(R.string.record_type_income)
+                2 -> getString(R.string.record_type_transfer)
+                else -> unset
+            }
+        )
+        values += Triple(
+            R.id.ai_preview_edit_date_row,
+            getString(R.string.ai_preview_edit_date),
+            args.optString("date").takeIf { it.isNotBlank() && !args.isNull("date") } ?: unset
+        )
+        values += Triple(
+            R.id.ai_preview_edit_amount_row,
+            getString(R.string.ai_preview_edit_amount),
+            args.optString("amount").takeIf { it.isNotBlank() && !args.isNull("amount") }
+                ?.let { "¥$it" } ?: unset
+        )
+        values += Triple(
+            R.id.ai_preview_edit_description_row,
+            getString(R.string.ai_preview_edit_description),
+            args.optString("description").takeIf { it.isNotBlank() && !args.isNull("description") }
+                ?: unset
+        )
+        if (type != 2) {
+            val categoryId = args.optLong("category_id", -1L).takeIf { it > 0L }
+            val categoryPath = categoryId?.let { databaseHelper.buildCategoryPathLabel(it) }
+            values += Triple(
+                R.id.ai_preview_edit_category_row,
+                getString(R.string.ai_preview_edit_category),
+                categoryPath ?: unset
+            )
+        }
+        val sourceId = args.optLong("asset_id", -1L).takeIf { it > 0L }
+        val sourceName = sourceId?.let { findSelectableAsset(it)?.name }
+        values += Triple(
+            R.id.ai_preview_edit_asset_row,
+            getString(
+                if (type == 1) R.string.ai_clarification_field_asset_income
+                else R.string.ai_preview_edit_asset
+            ),
+            sourceName ?: if (type == 2) unset else getString(R.string.ai_preview_edit_unlinked)
+        )
+        if (type == 2) {
+            val destinationId = args.optLong("destination_asset_id", -1L).takeIf { it > 0L }
+            values += Triple(
+                R.id.ai_preview_edit_destination_row,
+                getString(R.string.ai_preview_edit_destination),
+                destinationId?.let { findSelectableAsset(it)?.name } ?: unset
+            )
+            values += Triple(
+                R.id.ai_preview_edit_fee_row,
+                getString(R.string.ai_preview_edit_fee),
+                args.optString("fee").takeIf { it.isNotBlank() && !args.isNull("fee") }
+                    ?.let { "¥$it" } ?: "¥0.00"
+            )
+        }
+        values.forEachIndexed { index, (id, label, value) ->
+            val row = LinearLayout(requireContext()).apply {
+                this.id = id
+                gravity = Gravity.CENTER_VERTICAL
+                orientation = LinearLayout.HORIZONTAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = CategorySheetUi.dp(context, 56)
+                background = selectableEditBackground()
+                setPadding(
+                    CategorySheetUi.dp(context, 12), CategorySheetUi.dp(context, 8),
+                    CategorySheetUi.dp(context, 12), CategorySheetUi.dp(context, 8)
+                )
+                contentDescription = "$label · $value"
+            }
+            row.addView(CategorySheetUi.text(requireContext(), label, 14f), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            row.addView(CategorySheetUi.text(requireContext(), value, 14f).apply {
+                setTextColor(CategorySheetUi.color(
+                    requireContext(), com.google.android.material.R.attr.colorOnSurfaceVariant
+                ))
+                gravity = Gravity.END
+                maxLines = 2
+            }, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginStart = CategorySheetUi.dp(requireContext(), 12) })
+            row.addView(ImageView(requireContext()).apply {
+                setImageResource(R.drawable.tabler_chevron_right)
+                setColorFilter(CategorySheetUi.color(
+                    requireContext(), com.google.android.material.R.attr.colorOnSurfaceVariant
+                ))
+                contentDescription = null
+            }, LinearLayout.LayoutParams(
+                CategorySheetUi.dp(requireContext(), 20), CategorySheetUi.dp(requireContext(), 20)
+            ).apply { marginStart = CategorySheetUi.dp(requireContext(), 8) })
+            row.setOnClickListener {
+                if (!isCreateProposalEditCurrent(session)) return@setOnClickListener
+                when (id) {
+                    R.id.ai_preview_edit_type_row -> showCreateProposalTypePicker(session)
+                    R.id.ai_preview_edit_date_row -> showCreateProposalDatePicker(session)
+                    R.id.ai_preview_edit_amount_row -> showCreateProposalMoneyDialog(
+                        session, "amount", R.string.ai_preview_edit_amount, allowZero = false
+                    )
+                    R.id.ai_preview_edit_description_row -> showCreateProposalDescriptionDialog(session)
+                    R.id.ai_preview_edit_category_row -> showCreateProposalCategoryPicker(session)
+                    R.id.ai_preview_edit_asset_row -> showCreateProposalAssetPicker(session, destination = false)
+                    R.id.ai_preview_edit_destination_row -> showCreateProposalAssetPicker(session, destination = true)
+                    R.id.ai_preview_edit_fee_row -> showCreateProposalMoneyDialog(
+                        session, "fee", R.string.ai_preview_edit_fee, allowZero = true
+                    )
+                }
+            }
+            rows.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            if (index < values.lastIndex) {
+                rows.addView(View(requireContext()).apply {
+                    setBackgroundColor(CategorySheetUi.color(
+                        requireContext(), com.google.android.material.R.attr.colorOutlineVariant
+                    ))
+                }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, CategorySheetUi.dp(requireContext(), 1)
+                ).apply {
+                    marginStart = CategorySheetUi.dp(requireContext(), 12)
+                    marginEnd = CategorySheetUi.dp(requireContext(), 12)
+                })
+            }
+        }
+    }
+
+    private fun selectableEditBackground() =
+        requireContext().obtainStyledAttributes(
+            intArrayOf(android.R.attr.selectableItemBackground)
+        ).let { attributes -> attributes.getDrawable(0).also { attributes.recycle() } }
+
+    private fun isCreateProposalEditCurrent(session: CreateProposalEditSession): Boolean =
+        createProposalEditSession === session && session.root.isAttachedToWindow &&
+            session.isStillValid()
+
+    private fun updateCreateProposalEditArguments(
+        session: CreateProposalEditSession,
+        update: (JSONObject) -> Unit
+    ) {
+        if (!isCreateProposalEditCurrent(session)) return
+        update(session.arguments)
+        bindCreateProposalEditRows(session)
+        session.root.findViewById<View>(R.id.text_ai_record_edit_error).visibility = View.GONE
+    }
+
+    private fun showCreateProposalTypePicker(session: CreateProposalEditSession) {
+        val dialog = AiClarificationPickerSheets.showTypes(
+            requireContext(),
+            session.arguments.optInt("type", -1),
+            allowTransfer = !session.visionCandidate
+        ) { type ->
+            if (isCreateProposalEditCurrent(session)) {
+                updateCreateProposalEditArguments(session) { args ->
+                    val oldType = args.optInt("type", -1)
+                    if (oldType != type) {
+                        args.put("type", type)
+                        args.remove("category_id")
+                        args.remove("destination_asset_id")
+                        args.remove("fee")
+                        if (type == 2) args.put("fee", "0.00")
+                    }
+                }
+            }
+        }
+        trackProposalEditPicker(dialog)
+    }
+
+    private fun showCreateProposalDatePicker(session: CreateProposalEditSession) {
+        if (!isCreateProposalEditCurrent(session)) return
+        val calendar = Calendar.getInstance()
+        val oldDate = session.arguments.optString("date")
+        if (AiRecordEngine.validDate(oldDate)) {
+            runCatching {
+                SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(oldDate)?.let { calendar.time = it }
+            }
+        }
+        proposalEditDateDialog?.setOnDismissListener(null)
+        proposalEditDateDialog?.dismiss()
+        val dialog = DatePickerDialog(
+            requireContext(),
+            { _, year, month, day ->
+                val date = String.format(Locale.ROOT, "%04d-%02d-%02d", year, month + 1, day)
+                if (isCreateProposalEditCurrent(session) && AiRecordEngine.validDate(date)) {
+                    updateCreateProposalEditArguments(session) { it.put("date", date) }
+                }
+            },
+            calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH), calendar.get(Calendar.DAY_OF_MONTH)
+        )
+        proposalEditDateDialog = dialog
+        dialog.setOnDismissListener { if (proposalEditDateDialog === dialog) proposalEditDateDialog = null }
+        dialog.show()
+    }
+
+    private fun showCreateProposalMoneyDialog(
+        session: CreateProposalEditSession,
+        key: String,
+        titleRes: Int,
+        allowZero: Boolean
+    ) {
+        if (!isCreateProposalEditCurrent(session)) return
+        val input = EditText(requireContext()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine(true)
+            hint = getString(R.string.ai_clarification_amount_hint)
+            setText(session.arguments.optString(key).takeIf {
+                it.isNotBlank() && !session.arguments.isNull(key)
+            }.orEmpty())
+            setSelection(text.length)
+        }
+        val container = FrameLayout(requireContext()).apply {
+            val horizontal = resources.getDimensionPixelSize(R.dimen.spacing_xl)
+            val vertical = resources.getDimensionPixelSize(R.dimen.spacing_m)
+            setPadding(horizontal, vertical, horizontal, 0)
+            addView(input, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        proposalEditValueDialog?.setOnDismissListener(null)
+        proposalEditValueDialog?.dismiss()
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(titleRes)
+            .setView(container)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .setPositiveButton(R.string.dialog_confirm, null)
+            .create()
+        proposalEditValueDialog = dialog
+        dialog.setOnDismissListener { if (proposalEditValueDialog === dialog) proposalEditValueDialog = null }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (!isCreateProposalEditCurrent(session)) {
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
+                val normalized = if (allowZero) {
+                    RecordClarificationProtocol.normalizeMoneyAllowZero(input.text.toString())
+                } else RecordClarificationProtocol.normalizeMoney(input.text.toString())
+                if (normalized == null) {
+                    input.error = getString(R.string.ai_clarification_invalid_amount)
+                } else {
+                    updateCreateProposalEditArguments(session) { it.put(key, normalized) }
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showCreateProposalDescriptionDialog(session: CreateProposalEditSession) {
+        if (!isCreateProposalEditCurrent(session)) return
+        val input = EditText(requireContext()).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+            maxLines = 4
+            hint = getString(R.string.ai_clarification_description_hint)
+            setText(session.arguments.optString("description").takeIf {
+                it.isNotBlank() && !session.arguments.isNull("description")
+            }.orEmpty())
+            setSelection(text.length)
+        }
+        val container = FrameLayout(requireContext()).apply {
+            val horizontal = resources.getDimensionPixelSize(R.dimen.spacing_xl)
+            val vertical = resources.getDimensionPixelSize(R.dimen.spacing_m)
+            setPadding(horizontal, vertical, horizontal, 0)
+            addView(input, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        proposalEditValueDialog?.setOnDismissListener(null)
+        proposalEditValueDialog?.dismiss()
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.ai_preview_edit_description)
+            .setView(container)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .setPositiveButton(R.string.dialog_confirm, null)
+            .create()
+        proposalEditValueDialog = dialog
+        dialog.setOnDismissListener { if (proposalEditValueDialog === dialog) proposalEditValueDialog = null }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (!isCreateProposalEditCurrent(session)) {
+                    dialog.dismiss()
+                } else {
+                    val value = input.text.toString().trim()
+                    if (value.length > 2000) {
+                        input.error = getString(R.string.ai_preview_edit_invalid)
+                    } else {
+                        updateCreateProposalEditArguments(session) { args ->
+                            if (value.isEmpty()) args.remove("description")
+                            else args.put("description", value)
+                        }
+                        dialog.dismiss()
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showCreateProposalCategoryPicker(session: CreateProposalEditSession) {
+        if (!isCreateProposalEditCurrent(session)) return
+        val type = session.arguments.optInt("type", -1)
+        if (type !in 0..1) return
+        val all = databaseHelper.getCategoriesByType(0) + databaseHelper.getCategoriesByType(1)
+        val selectedId = session.arguments.optLong("category_id", -1L).takeIf { it > 0L }
+        val dialog = AiClarificationPickerSheets.showCategories(
+            requireContext(), all, type, selectedId
+        ) { category ->
+            if (isCreateProposalEditCurrent(session) &&
+                session.arguments.optInt("type", -1) == type
+            ) {
+                updateCreateProposalEditArguments(session) { it.put("category_id", category.id) }
+            }
+        }
+        trackProposalEditPicker(dialog)
+    }
+
+    private fun trackProposalEditPicker(dialog: BottomSheetDialog) {
+        proposalEditPickerDialog?.setOnDismissListener(null)
+        if (proposalEditPickerDialog?.isShowing == true) proposalEditPickerDialog?.dismiss()
+        proposalEditPickerDialog = dialog
+        dialog.setOnDismissListener {
+            if (proposalEditPickerDialog === dialog) proposalEditPickerDialog = null
+        }
+    }
+
+    private fun showCreateProposalAssetPicker(
+        session: CreateProposalEditSession,
+        destination: Boolean
+    ) {
+        if (!isCreateProposalEditCurrent(session) || childFragmentManager.isStateSaved) return
+        if (childFragmentManager.findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG) != null) return
+        val type = session.arguments.optInt("type", -1)
+        if (destination && type != 2) return
+        if (!destination && type !in 0..2) return
+        val sourceId = session.arguments.optLong("asset_id", -1L).takeIf { it > 0L }
+        val destinationId = session.arguments.optLong("destination_asset_id", -1L).takeIf { it > 0L }
+        pendingCreateEditAsset = PendingCreateEditAsset(session, destination)
+        val picker = RecordAssetPickerBottomSheetFragment.newInstance(
+            selectDestination = destination,
+            excludedAssetId = if (destination) sourceId else destinationId,
+            selectedAssetId = if (destination) destinationId else sourceId,
+            ledgerId = pageLedgerId,
+            allowNoAsset = !destination && type != 2
+        )
+        try {
+            picker.showNow(childFragmentManager, RecordAssetPickerBottomSheetFragment.TAG)
+        } catch (_: Exception) {
+            pendingCreateEditAsset = null
+        }
+    }
+
+    private fun handleCreateProposalEditAssetResult(result: Bundle) {
+        val request = pendingCreateEditAsset ?: return
+        pendingCreateEditAsset = null
+        val session = request.session
+        if (!isCreateProposalEditCurrent(session) ||
+            result.getBoolean(RecordAssetPickerBottomSheetFragment.RESULT_SELECT_DESTINATION) !=
+            request.destination
+        ) return
+        val assetId = result.getLong(RecordAssetPickerBottomSheetFragment.RESULT_ASSET_ID)
+        if (request.destination) {
+            if (assetId <= 0L || assetId == RecordAssetPickerBottomSheetFragment.NO_ASSET_ID) return
+            val asset = findSelectableAsset(assetId) ?: return
+            if (assetId == session.arguments.optLong("asset_id", -1L)) return
+            updateCreateProposalEditArguments(session) {
+                it.put("destination_asset_id", asset.id)
+            }
+        } else if (assetId == RecordAssetPickerBottomSheetFragment.NO_ASSET_ID) {
+            if (session.arguments.optInt("type", -1) == 2) return
+            updateCreateProposalEditArguments(session) { it.put("asset_id", JSONObject.NULL) }
+        } else {
+            val asset = findSelectableAsset(assetId) ?: return
+            updateCreateProposalEditArguments(session) { it.put("asset_id", asset.id) }
+        }
+    }
+
+    private fun buildEditedCreateCall(session: CreateProposalEditSession): com.example.cardtally.ai.RecordToolProtocol.Call? {
+        if (!isCreateProposalEditCurrent(session)) return null
+        val type = session.arguments.optInt("type", -1)
+        if (type !in 0..2 || (session.visionCandidate && type == 2)) return null
+        return com.example.cardtally.ai.RecordToolProtocol.Call(
+            id = session.originalPlan.call.id,
+            name = "create_record",
+            arguments = session.arguments.toString()
+        )
+    }
+
+    private fun completeCreateProposalEdits(session: CreateProposalEditSession) {
+        if (createProposalEditSession !== session) return
+        if (!session.isStillValid()) {
+            createProposalEditSession = null
+            session.onInvalid()
+            return
+        }
+        if (!isCreateProposalEditCurrent(session)) {
+            clearCreateProposalEditSession()
+            return
+        }
+        val call = buildEditedCreateCall(session)
+        if (call == null || !session.onApply(call)) {
+            if (session.root.isAttachedToWindow) {
+                session.root.findViewById<TextView>(R.id.text_ai_record_edit_error).apply {
+                    text = getString(R.string.ai_preview_edit_invalid)
+                    visibility = View.VISIBLE
+                }
+            }
+            return
+        }
+        createProposalEditSession = null
+        setCreateProposalEditMode(session.root, editing = false)
+    }
+
+    private fun abandonCreateProposalEdits(session: CreateProposalEditSession) {
+        if (createProposalEditSession !== session) return
+        clearCreateProposalEditSession()
+        session.onRestore()
+        setCreateProposalEditMode(session.root, editing = false)
+    }
+
+    private fun clearCreateProposalEditSession() {
+        val session = createProposalEditSession
+        val dismissAssetPicker = pendingCreateEditAsset != null
+        createProposalEditSession = null
+        pendingCreateEditAsset = null
+        proposalEditPickerDialog?.setOnDismissListener(null)
+        proposalEditPickerDialog?.dismiss()
+        proposalEditPickerDialog = null
+        proposalEditDateDialog?.setOnDismissListener(null)
+        proposalEditDateDialog?.dismiss()
+        proposalEditDateDialog = null
+        proposalEditValueDialog?.setOnDismissListener(null)
+        proposalEditValueDialog?.dismiss()
+        proposalEditValueDialog = null
+        if (dismissAssetPicker && isAdded) {
+            (childFragmentManager.findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG) as? DialogFragment)
+                ?.dismissAllowingStateLoss()
+        }
+        if (session != null && session.root.isAttachedToWindow) {
+            setCreateProposalEditMode(session.root, editing = false)
+        }
+    }
+
     private fun showLocalClarificationSheet(
         plan: AiRecordEngine.Plan,
         operationId: String,
@@ -1093,7 +2321,8 @@ class AgentFragment : Fragment() {
         )
         sheet.setContentView(sheetView)
         val confirmation = LocalClarificationDialog(
-            plan, operationId, cardId, messagePosition, sessionId, ledgerId, config, sheet
+            plan, operationId, cardId, messagePosition, sessionId, ledgerId, config, origin,
+            sheet, sheetView
         )
         localClarificationDialog = confirmation
         sheet.setOnCancelListener {
@@ -1102,12 +2331,7 @@ class AgentFragment : Fragment() {
         sheet.setOnDismissListener {
             if (localClarificationDialog === confirmation) cancelLocalClarification("rejected")
         }
-        sheetView.findViewById<View>(R.id.button_ai_record_cancel).setOnClickListener {
-            sheet.cancel()
-        }
-        sheetView.findViewById<View>(R.id.button_ai_record_confirm).setOnClickListener {
-            confirmLocalClarification(confirmation, engine)
-        }
+        bindLocalClarificationPreview(confirmation, engine)
         sheet.show()
         CategorySheetUi.configure(sheet, sheetView)
         val baseBottom = sheetView.paddingBottom
@@ -1124,10 +2348,147 @@ class AgentFragment : Fragment() {
         ViewCompat.requestApplyInsets(sheetView)
     }
 
+    private fun bindLocalClarificationPreview(
+        confirmation: LocalClarificationDialog,
+        engine: AiRecordEngine
+    ) {
+        AiRecordPreviewRenderer.bind(
+            confirmation.sheetView, confirmation.plan, confirmation.origin,
+            confirmation.config.model, sendResultToModel = false
+        )
+        confirmation.sheetView.findViewById<View>(R.id.button_ai_record_edit).setOnClickListener {
+            val card = chatMessages.getOrNull(confirmation.messagePosition)?.clarification
+            if (card == null || card.id != confirmation.cardId ||
+                confirmation.resolved || !isClarificationActive(card) ||
+                engine.isExpired(confirmation.plan)
+            ) {
+                cancelLocalClarification("expired")
+                return@setOnClickListener
+            }
+            openCreateProposalEditor(
+                confirmation.sheetView,
+                confirmation.plan,
+                visionCandidate = card.isVisionCandidate,
+                isStillValid = {
+                    val current = chatMessages.getOrNull(confirmation.messagePosition)?.clarification
+                    !confirmation.resolved &&
+                        localClarificationDialog === confirmation &&
+                        current?.id == confirmation.cardId &&
+                        isClarificationActive(current) &&
+                        !engine.isExpired(confirmation.plan)
+                },
+                onApply = { edited -> applyLocalEditedProposal(confirmation, engine, edited) },
+                onInvalid = {
+                    val current = chatMessages.getOrNull(confirmation.messagePosition)?.clarification
+                    if (!confirmation.resolved && localClarificationDialog === confirmation) {
+                        cancelLocalClarification(
+                            if (current?.isExpiredAt(clarificationNow()) == true ||
+                                engine.isExpired(confirmation.plan)
+                            ) "expired" else "cancelled"
+                        )
+                    }
+                },
+                onRestore = { bindLocalClarificationPreview(confirmation, engine) }
+            )
+        }
+        confirmation.sheetView.findViewById<View>(R.id.button_ai_record_cancel).setOnClickListener {
+            confirmation.dialog.cancel()
+        }
+        confirmation.sheetView.findViewById<View>(R.id.button_ai_record_confirm).setOnClickListener {
+            confirmLocalClarification(confirmation, engine)
+        }
+    }
+
+    private fun applyLocalEditedProposal(
+        confirmation: LocalClarificationDialog,
+        engine: AiRecordEngine,
+        editedCall: com.example.cardtally.ai.RecordToolProtocol.Call
+    ): Boolean {
+        val card = chatMessages.getOrNull(confirmation.messagePosition)?.clarification
+        if (confirmation.resolved || localClarificationDialog !== confirmation ||
+            card?.id != confirmation.cardId || !isClarificationActive(card) ||
+            card.isExpiredAt(clarificationNow()) || engine.isExpired(confirmation.plan) ||
+            editedCall.name != "create_record"
+        ) {
+            if (!confirmation.resolved && engine.isExpired(confirmation.plan)) {
+                cancelLocalClarification("expired")
+            }
+            return false
+        }
+        val fresh = try {
+            engine.prepare(editedCall.copy(id = confirmation.plan.call.id, name = "create_record"))
+        } catch (_: Exception) {
+            return false
+        }
+        if (fresh.preview?.action != AiToolCardType.RECORD_CREATE) return false
+        val newOperationId = UUID.randomUUID().toString()
+        if (!rebaseLocalCreateAudit(confirmation, newOperationId, fresh)) return false
+
+        confirmation.plan = fresh
+        confirmation.operationId = newOperationId
+        val after = requireNotNull(fresh.preview?.after)
+        updateClarificationCard(confirmation.cardId) { current ->
+            current.copy(
+                type = after.type,
+                date = after.date,
+                categoryId = after.categoryId,
+                categoryPath = after.categoryPath,
+                categoryHint = null,
+                categoryIcon = after.categoryIcon,
+                categorySuggested = false,
+                categorySuggestionIds = emptyList(),
+                categorySuggestionPaths = emptyList(),
+                description = after.description,
+                amount = after.amount,
+                amountHint = null,
+                assetId = after.assetId,
+                assetName = after.assetName,
+                assetResolved = after.type != 2 && after.assetId == null,
+                destinationAssetId = after.destinationAssetId,
+                destinationAssetName = after.destinationAssetName,
+                fee = after.fee,
+                paymentHint = null
+            )
+        }
+        bindLocalClarificationPreview(confirmation, engine)
+        return true
+    }
+
+    private fun rebaseLocalCreateAudit(
+        confirmation: LocalClarificationDialog,
+        newOperationId: String,
+        plan: AiRecordEngine.Plan
+    ): Boolean {
+        val database = databaseHelper.writableDatabase
+        val audit = AiRecordAuditStore(database)
+        try {
+            database.beginTransaction()
+        } catch (_: Exception) {
+            return false
+        }
+        return try {
+            audit.propose(
+                newOperationId, confirmation.sessionId, confirmation.ledgerId,
+                confirmation.origin, confirmation.config.model,
+                plan.call.name, plan.targetId, plan.fingerprint
+            )
+            check(audit.finish(confirmation.operationId, "rejected"))
+            database.setTransactionSuccessful()
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { database.endTransaction() }
+        }
+    }
+
     private fun cancelLocalClarification(state: String) {
         val pending = localClarificationDialog ?: return
         if (pending.resolved) return
         pending.resolved = true
+        if (createProposalEditSession?.root === pending.sheetView) {
+            clearCreateProposalEditSession()
+        }
         localClarificationDialog = null
         pending.dialog.setOnCancelListener(null)
         pending.dialog.setOnDismissListener(null)
@@ -1483,18 +2844,28 @@ class AgentFragment : Fragment() {
     private fun initializeChatState(restoredState: AgentScreenState) {
         val sessions = databaseHelper.getAiChatSessions().filter { it.ledgerId == pageLedgerId }
         val savedSessionId = AiAssistantSettingsHelper.getActiveSessionId(requireContext())
-        currentSessionId = sessions.firstOrNull { it.id == restoredState.activeSessionId }?.id
-            ?: sessions.firstOrNull { it.id == savedSessionId }?.id
-            ?: sessions.firstOrNull()?.id
-            ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
+        val pendingNewSession = entryNewSessionPending
+        entryNewSessionPending = false
+        currentSessionId = if (pendingNewSession) {
+            val current = sessions.firstOrNull { it.id == savedSessionId }
+            val reusableEmpty = current?.takeIf { !sessionHasRealContent(it.id) }
+                ?: sessions.firstOrNull { !sessionHasRealContent(it.id) }
+            reusableEmpty?.id ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
+        } else {
+            sessions.firstOrNull { it.id == restoredState.activeSessionId }?.id
+                ?: sessions.firstOrNull { it.id == savedSessionId }?.id
+                ?: sessions.firstOrNull()?.id
+                ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
+        }
 
         AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
-        databaseHelper.touchAiChatSession(currentSessionId)
-        ensureGreetingMessageIfNeeded(currentSessionId)
         loadCurrentSessionMessages()
         refreshSessionList()
         closeSessionDrawer(immediate = true)
     }
+
+    private fun sessionHasRealContent(sessionId: Long): Boolean =
+        getSessionMessagesWithoutLegacyGreeting(sessionId).any { it.content.isNotBlank() }
 
     private fun loadCurrentSessionMessages(
         preserveScroll: Pair<Int, Int>? = null,
@@ -1502,7 +2873,7 @@ class AgentFragment : Fragment() {
     ) {
         chatMessages.clear()
         if (currentSessionId > 0L) {
-            chatMessages.addAll(getSessionMessagesWithCurrentGreeting(currentSessionId))
+            chatMessages.addAll(getSessionMessagesWithoutLegacyGreeting(currentSessionId))
         }
         renderMessages()
         if (chatMessages.isEmpty()) return
@@ -1515,43 +2886,14 @@ class AgentFragment : Fragment() {
         }
     }
 
-    private fun getSessionMessagesWithCurrentGreeting(sessionId: Long): List<AiChatMessage> {
-        val messages = databaseHelper.getAiChatMessages(sessionId)
-        val first = messages.firstOrNull() ?: return messages
-        // Older app-generated greetings were persisted as assistant messages.
-        // Refresh only the exact opening greeting, without rewriting chat history.
-        if (first.role != AiChatRole.ASSISTANT || first.isError || first.isLocalOnly ||
-            !first.reasoning.isNullOrBlank() || first.content !in legacyGreetings) {
-            return messages
-        }
-        return messages.toMutableList().apply {
-            this[0] = first.copy(content = getString(R.string.agent_greeting))
-        }
-    }
-
-    private fun ensureGreetingMessageIfNeeded(sessionId: Long) {
-        if (sessionId <= 0L || !AiAssistantSettingsHelper.isMiniMaxConfigComplete(requireContext())) {
-            return
-        }
-
-        val existingMessages = databaseHelper.getAiChatMessages(sessionId)
-        if (existingMessages.isNotEmpty()) {
-            return
-        }
-
-        databaseHelper.addAiChatMessage(
-            AiChatMessage(
-                sessionId = sessionId,
-                role = AiChatRole.ASSISTANT,
-                content = getString(R.string.agent_greeting),
-                createdAt = System.currentTimeMillis()
-            )
+    private fun getSessionMessagesWithoutLegacyGreeting(sessionId: Long): List<AiChatMessage> =
+        com.example.cardtally.ai.AgentLegacyGreeting.withoutLeadingPlaceholder(
+            databaseHelper.getAiChatMessages(sessionId)
         )
-    }
 
     private fun refreshSessionList() {
         val items = databaseHelper.getAiChatSessions().map { session ->
-            val sessionMessages = getSessionMessagesWithCurrentGreeting(session.id)
+            val sessionMessages = getSessionMessagesWithoutLegacyGreeting(session.id)
             AgentSessionListItem(
                 sessionId = session.id,
                 title = if (session.ledgerId == null) getString(R.string.agent_session_unassigned, session.title) else session.title,
@@ -1565,7 +2907,11 @@ class AgentFragment : Fragment() {
                 }?.replace("\n", " ")
                     ?.takeIf { it.isNotBlank() }
                     ?: getString(R.string.agent_session_empty_state),
-                timestamp = formatSessionTimestamp(session.updatedAt),
+                timestamp = if (session.updatedAt > 0L) {
+                    formatSessionTimestamp(session.updatedAt)
+                } else {
+                    ""
+                },
                 isCurrent = session.id == currentSessionId
             )
         }
@@ -1596,11 +2942,11 @@ class AgentFragment : Fragment() {
         }
 
         forceStopStreamingIfNeeded()
+        dismissChatThumbnailPreview()
         clearActiveClarification()
+        clearSelectedVisionImage()
         currentSessionId = sessionId
-        databaseHelper.touchAiChatSession(sessionId)
         AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
-        ensureGreetingMessageIfNeeded(currentSessionId)
         loadCurrentSessionMessages(scrollToBottomImmediately = true)
         refreshSessionList()
         updateHeaderTitle()
@@ -1615,10 +2961,11 @@ class AgentFragment : Fragment() {
             initialValue = AgentSessionTitleHelper.createDefaultTitle(),
             onConfirm = { sessionTitle ->
                 forceStopStreamingIfNeeded()
+                dismissChatThumbnailPreview()
                 clearActiveClarification()
+                clearSelectedVisionImage()
                 currentSessionId = createSessionInternal(sessionTitle)
                 AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
-                ensureGreetingMessageIfNeeded(currentSessionId)
                 loadCurrentSessionMessages(scrollToBottomImmediately = true)
                 refreshSessionList()
                 updateHeaderTitle()
@@ -1695,7 +3042,7 @@ class AgentFragment : Fragment() {
         return databaseHelper.addAiChatSession(
             title = sessionTitle.ifBlank { fallbackTitle },
             createdAt = System.currentTimeMillis(),
-            updatedAt = System.currentTimeMillis()
+            updatedAt = 0L
         )
     }
 
@@ -1732,6 +3079,7 @@ class AgentFragment : Fragment() {
         hasActiveStream = false
         isSending = false
         requestLifecycle.cancelAndReset()
+        recordAssistant?.cancel()
         recordAssistant = null
         updateSendingState(sending = false, streaming = false)
     }
@@ -1852,6 +3200,7 @@ class AgentFragment : Fragment() {
             AiToolCardType.RECORD_DELETE -> getString(R.string.ai_record_delete)
             AiToolCardType.QUERY, AiToolCardType.RECORD_READ, AiToolCardType.OPTIONS ->
                 getString(R.string.ai_record_query)
+            AiToolCardType.AGGREGATE -> getString(R.string.ai_aggregate_title)
             AiToolCardType.STATUS -> card.status.let {
                 AiToolCardRenderer.statusTitle(requireContext(), it)
             }
@@ -1941,6 +3290,200 @@ class AgentFragment : Fragment() {
         }
     }
 
+    private fun handleLocalContextCommand(content: String, command: AiContextCommand) {
+        when (command) {
+            is AiContextCommand.Set -> showContextProposalDialog(content, command.proposal)
+            AiContextCommand.MissingValues -> showContextMissingDialog(content)
+        }
+    }
+
+    private fun restoreContextCommandDraft(content: String) {
+        if (!isAdded || !::editMessage.isInitialized) return
+        if (editMessage.text.isNullOrEmpty()) editMessage.setText(content)
+    }
+
+    private fun finishContextAudit(id: String?, state: String) {
+        if (id.isNullOrEmpty() || !::databaseHelper.isInitialized) return
+        runCatching { AiRecordAuditStore(databaseHelper.writableDatabase).finish(id, state) }
+    }
+
+    private fun dismissLocalContextDialogsForLifecycle() {
+        contextMissingDialog?.let { dialog ->
+            contextMissingDialog = null
+            dialog.setOnDismissListener(null)
+            if (dialog.isShowing) dialog.dismiss()
+        }
+        val dialog = contextProposalDialog ?: return
+        contextProposalDialog = null
+        if (!contextProposalResolved) {
+            contextProposalResolved = true
+            finishContextAudit(contextProposalAuditId, "cancelled")
+        }
+        contextProposalAuditId = null
+        contextProposalDraft = null
+        dialog.setOnDismissListener(null)
+        if (dialog.isShowing) dialog.dismiss()
+    }
+
+    private fun showContextMissingDialog(content: String) {
+        if (contextMissingDialog?.isShowing == true) return
+        var openedSettings = false
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.ai_context_command_missing_title)
+            .setMessage(R.string.ai_context_command_missing_message)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .setPositiveButton(R.string.ai_context_command_open_settings) { _, _ ->
+                openedSettings = true
+                openAiContextSettings()
+            }
+            .create()
+        contextMissingDialog = dialog
+        dialog.setOnDismissListener {
+            if (contextMissingDialog === dialog) contextMissingDialog = null
+            if (!openedSettings) restoreContextCommandDraft(content)
+        }
+        dialog.show()
+    }
+
+    private fun showContextProposalDialog(content: String, proposal: com.example.cardtally.ai.AiContextProposal) {
+        if (contextProposalDialog?.isShowing == true) return
+        val context = requireContext()
+        val current = AiAssistantSettingsHelper.getContextSettings(context)
+        val config = AiAssistantSettingsHelper.getMiniMaxConfig(context).normalized()
+        val origin = config.requestUrl.toHttpUrlOrNull()
+            ?.let { "${it.scheme}://${it.host}:${it.port}" }.orEmpty()
+        val operationId = UUID.randomUUID().toString()
+        val fingerprint = JSONObject()
+            .put("current_window", current.windowTokens)
+            .put("current_trigger", current.triggerPercent)
+            .put("proposed_window", proposal.windowTokens ?: JSONObject.NULL)
+            .put("proposed_trigger", proposal.triggerPercent ?: JSONObject.NULL)
+            .toString()
+        try {
+            AiRecordAuditStore(databaseHelper.writableDatabase).propose(
+                operationId, currentSessionId, pageLedgerId, origin, config.model,
+                "context_settings", null, fingerprint
+            )
+        } catch (_: Exception) {
+            restoreContextCommandDraft(content)
+            Toast.makeText(context, R.string.ai_context_command_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val view = layoutInflater.inflate(R.layout.dialog_ai_context_settings_proposal, null)
+        val textWindow = view.findViewById<TextView>(R.id.text_ai_context_proposal_window)
+        val textTrigger = view.findViewById<TextView>(R.id.text_ai_context_proposal_trigger)
+        val editWindow = view.findViewById<EditText>(R.id.edit_ai_context_proposal_window)
+        val editTrigger = view.findViewById<EditText>(R.id.edit_ai_context_proposal_trigger)
+        textWindow.text = context.getString(R.string.ai_context_command_window_current, current.windowTokens)
+        textTrigger.text = context.getString(R.string.ai_context_command_trigger_current, current.triggerPercent)
+        editWindow.setText((proposal.windowTokens ?: current.windowTokens).toString())
+        editTrigger.setText((proposal.triggerPercent ?: current.triggerPercent).toString())
+
+        val dialog = AlertDialog.Builder(context)
+            .setTitle(R.string.ai_context_command_title)
+            .setView(view)
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .setNeutralButton(R.string.ai_context_command_open_settings, null)
+            .setPositiveButton(R.string.ai_context_command_confirm, null)
+            .create()
+        contextProposalDialog = dialog
+        contextProposalResolved = false
+        contextProposalAuditId = operationId
+        contextProposalDraft = content
+        contextProposalRestoreDraft = true
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val proposed = validateContextProposalInputs(
+                    editWindow, editTrigger
+                ) ?: return@setOnClickListener
+                val auditId = contextProposalAuditId ?: return@setOnClickListener
+                try {
+                    val audit = AiRecordAuditStore(databaseHelper.writableDatabase)
+                    check(audit.recordConfirmation(auditId))
+                    check(AiAssistantSettingsHelper.saveContextSettings(requireContext(), proposed))
+                    check(audit.finish(auditId, "success"))
+                } catch (_: Exception) {
+                    finishContextAudit(auditId, "failed")
+                    contextProposalResolved = true
+                    contextProposalAuditId = null
+                    dialog.dismiss()
+                    Toast.makeText(context, R.string.ai_context_command_unavailable, Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                contextProposalResolved = true
+                contextProposalAuditId = null
+                dialog.dismiss()
+                editMessage.error = null
+                editMessage.setText("")
+                Toast.makeText(context, R.string.ai_context_command_saved, Toast.LENGTH_SHORT).show()
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                contextProposalRestoreDraft = false
+                dialog.dismiss()
+                openAiContextSettings()
+            }
+        }
+        dialog.setOnDismissListener {
+            if (contextProposalDialog === dialog) contextProposalDialog = null
+            if (!contextProposalResolved) {
+                contextProposalResolved = true
+                finishContextAudit(contextProposalAuditId, "cancelled")
+                if (contextProposalRestoreDraft) restoreContextCommandDraft(contextProposalDraft.orEmpty())
+            }
+            contextProposalAuditId = null
+            contextProposalDraft = null
+        }
+        dialog.show()
+    }
+
+    private fun validateContextProposalInputs(
+        editWindow: EditText,
+        editTrigger: EditText
+    ): AiContextSettings? {
+        val window = editWindow.text.toString().trim().toIntOrNull()
+        if (window == null) {
+            editWindow.error = getString(
+                R.string.ai_context_error_window,
+                AiContextPolicy.MIN_WINDOW_TOKENS, AiContextPolicy.MAX_WINDOW_TOKENS
+            )
+            return null
+        }
+        val trigger = editTrigger.text.toString().trim().toIntOrNull()
+        if (trigger == null) {
+            editTrigger.error = getString(
+                R.string.ai_context_error_trigger,
+                AiContextPolicy.MIN_TRIGGER_PERCENT, AiContextPolicy.MAX_TRIGGER_PERCENT
+            )
+            return null
+        }
+        val proposed = AiContextSettings(window, trigger)
+        when (AiContextPolicy.validate(proposed)) {
+            AiContextSettingsError.WINDOW_RANGE -> {
+                editWindow.error = getString(
+                    R.string.ai_context_error_window,
+                    AiContextPolicy.MIN_WINDOW_TOKENS, AiContextPolicy.MAX_WINDOW_TOKENS
+                )
+                return null
+            }
+            AiContextSettingsError.TRIGGER_RANGE -> {
+                editTrigger.error = getString(
+                    R.string.ai_context_error_trigger,
+                    AiContextPolicy.MIN_TRIGGER_PERCENT, AiContextPolicy.MAX_TRIGGER_PERCENT
+                )
+                return null
+            }
+            null -> Unit
+        }
+        return proposed
+    }
+
+    private fun openAiContextSettings() {
+        parentFragmentManager.beginTransaction()
+            .replace(R.id.fragment_container, AiContextSettingsFragment())
+            .addToBackStack(null)
+            .commit()
+    }
+
     private fun openAiSettings() {
         parentFragmentManager.beginTransaction()
             .replace(R.id.fragment_container, AiAssistantSettingsFragment())
@@ -1949,10 +3492,11 @@ class AgentFragment : Fragment() {
     }
 
     companion object {
-        private val legacyGreetings = setOf(
-            "你好，我已接入 MiniMax 文本对话。你可以先问我预算思路、消费复盘，或让我们一起梳理一段财务想法。",
-            "Hello. MiniMax text chat is ready here. Ask for budget thinking, spending reflections, or help structuring a financial thought."
-        )
+        private const val ARG_NEW_SESSION_ON_ENTRY = "new_session_on_entry_arg"
+
+        fun newEntryInstance(): AgentFragment = AgentFragment().apply {
+            arguments = Bundle().apply { putBoolean(ARG_NEW_SESSION_ON_ENTRY, true) }
+        }
 
         // Injectable seam so a fake AiChatSender can drive stop/restart/late-callback
         // orchestration deterministically in tests. Production uses MiniMaxClient.

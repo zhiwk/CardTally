@@ -18,12 +18,11 @@ class AiRecordAuditStore(private val db: SQLiteDatabase) {
     fun recordConfirmation(id: String): Boolean = db.update(TABLE,
         ContentValues().apply { put("confirmed_at", System.currentTimeMillis()) },
         "operation_id = ? AND state = 'proposed'", arrayOf(id)) == 1
-    fun finish(id: String, state: String, result: String? = null) {
+    fun finish(id: String, state: String, result: String? = null): Boolean =
         db.update(TABLE, ContentValues().apply {
             put("state", state); put("result", result); put("finished_at", System.currentTimeMillis())
             if (state == "success" && result != null) put("target_id", org.json.JSONObject(result).getLong("record_id"))
-        }, "operation_id = ? AND state NOT IN ('success','rejected','cancelled','expired','failed')", arrayOf(id))
-    }
+        }, "operation_id = ? AND state NOT IN ('success','rejected','cancelled','expired','failed')", arrayOf(id)) == 1
     fun state(id: String): String? = db.rawQuery("SELECT state FROM $TABLE WHERE operation_id = ?", arrayOf(id))
         .use { if (it.moveToFirst()) it.getString(0) else null }
     data class Entry(val createdAt: Long, val tool: String, val target: Long?, val state: String)

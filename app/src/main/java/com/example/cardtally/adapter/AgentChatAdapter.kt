@@ -1,5 +1,6 @@
 package com.example.cardtally.adapter
 
+import android.graphics.Bitmap
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -20,6 +21,9 @@ import com.example.cardtally.model.AiLocalNotice
 import com.example.cardtally.model.AiRecordSnapshot
 import com.example.cardtally.model.AiToolCard
 import com.example.cardtally.model.AiToolCardType
+import com.example.cardtally.util.AiChatThumbnailCoordinator
+import com.example.cardtally.util.AiChatThumbnailLoader
+import com.example.cardtally.util.AiChatThumbnailStore
 import com.example.cardtally.util.AiReplyMarkdown
 import com.example.cardtally.util.ThemeColorHelper
 import kotlin.math.roundToInt
@@ -28,10 +32,13 @@ class AgentChatAdapter(
     private val onClarificationAction: ((String, AiClarificationAction) -> Unit)? = null,
     private val isClarificationActive: (AiClarificationCard) -> Boolean = { false },
     private val nowMillis: () -> Long = System::currentTimeMillis,
-    private val onOpenRecord: ((AiRecordSnapshot) -> Unit)? = null
+    private val onOpenRecord: ((AiRecordSnapshot) -> Unit)? = null,
+    private val onOpenImage: ((String) -> Unit)? = null,
+    private val onOpenPendingImage: ((Bitmap) -> Unit)? = null
 ) : RecyclerView.Adapter<AgentChatAdapter.AgentChatViewHolder>() {
 
     private val messages = mutableListOf<AiChatMessage>()
+    private val pendingUserThumbnails = mutableMapOf<Long, Bitmap>()
     private var streamingMessageIndex: Int = -1
     // This list only appends and removes its last draft. Positions survive streaming replacements,
     // while new sessions (including their unsaved, id=0 rows) always start with fresh state.
@@ -45,6 +52,11 @@ class AgentChatAdapter(
     fun submitMessages(newMessages: List<AiChatMessage>) {
         messages.clear()
         messages.addAll(newMessages)
+        val retainedPendingIds = newMessages.asSequence()
+            .filter { it.role == AiChatRole.USER && it.id > 0L }
+            .map { it.id }
+            .toSet()
+        pendingUserThumbnails.keys.retainAll(retainedPendingIds)
         streamingMessageIndex = -1
         expandedProcesses.clear()
         expandedToolProcesses.clear()
@@ -58,6 +70,19 @@ class AgentChatAdapter(
     fun appendMessage(message: AiChatMessage) {
         messages.add(message)
         notifyItemInserted(messages.size - 1)
+    }
+
+    /** Shows an already-sent user image from memory until its private thumbnail file is bound. */
+    fun setPendingUserThumbnail(messageId: Long, bitmap: Bitmap?) {
+        if (messageId <= 0L) return
+        if (bitmap == null || bitmap.isRecycled) pendingUserThumbnails.remove(messageId)
+        else pendingUserThumbnails[messageId] = bitmap
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index >= 0) notifyItemChanged(index)
+    }
+
+    fun clearPendingThumbnails() {
+        pendingUserThumbnails.clear()
     }
 
     /**
@@ -175,6 +200,8 @@ class AgentChatAdapter(
         val message = messages[position]
         val context = holder.itemView.context
         val bubbleLayoutParams = holder.textMessage.layoutParams as LinearLayout.LayoutParams
+        val thumbnailLayoutParams =
+            holder.layoutUserThumbnail.layoutParams as LinearLayout.LayoutParams
         val roleLayoutParams = holder.textRole.layoutParams as LinearLayout.LayoutParams
         val roleOffset = 12.dp(context)
         val display = AiReplyPresentation.display(context, message)
@@ -275,6 +302,8 @@ class AgentChatAdapter(
             roleLayoutParams.marginEnd = roleOffset
             bubbleLayoutParams.marginStart = 72.dp(context)
             bubbleLayoutParams.marginEnd = 0
+            thumbnailLayoutParams.marginStart = 16.dp(context)
+            thumbnailLayoutParams.marginEnd = 0
             holder.textMessage.setBackgroundResource(R.drawable.bg_agent_bubble_user)
             holder.textMessage.backgroundTintList = null
             holder.textMessage.setTextColor(
@@ -287,6 +316,8 @@ class AgentChatAdapter(
             roleLayoutParams.marginEnd = 0
             bubbleLayoutParams.marginStart = 0
             bubbleLayoutParams.marginEnd = 44.dp(context)
+            thumbnailLayoutParams.marginStart = 0
+            thumbnailLayoutParams.marginEnd = 44.dp(context)
             holder.textMessage.setBackgroundResource(R.drawable.bg_agent_bubble_assistant)
             holder.textMessage.backgroundTintList = null
             holder.textMessage.setTextColor(
@@ -300,6 +331,8 @@ class AgentChatAdapter(
 
         holder.textRole.layoutParams = roleLayoutParams
         holder.textMessage.layoutParams = bubbleLayoutParams
+        holder.layoutUserThumbnail.layoutParams = thumbnailLayoutParams
+        bindUserThumbnail(holder, message, context)
 
         holder.layoutRecordCards.visibility = if (showCards) View.VISIBLE else View.GONE
         if (showCards) {
@@ -348,21 +381,128 @@ class AgentChatAdapter(
         val desiredOrder = if (message.role == AiChatRole.ASSISTANT && message.analysis != null) {
             listOf(
                 holder.textRole, holder.textMessage, holder.textCoverageNotice,
-                holder.layoutRecordCards, holder.layoutReasoning, holder.textLocalStatus
+                holder.layoutRecordCards, holder.layoutReasoning, holder.layoutUserThumbnail,
+                holder.textLocalStatus
             )
         } else if (mixedCollapsed) {
             listOf(
                 holder.textRole, holder.layoutReasoning, holder.textCoverageNotice,
-                holder.textMessage, holder.layoutRecordCards, holder.textLocalStatus
+                holder.textMessage, holder.layoutRecordCards, holder.layoutUserThumbnail,
+                holder.textLocalStatus
             )
         } else {
             listOf(
                 holder.textRole, holder.layoutReasoning, holder.textCoverageNotice,
-                holder.layoutRecordCards, holder.textMessage, holder.textLocalStatus
+                holder.layoutRecordCards, holder.layoutUserThumbnail,
+                holder.textMessage, holder.textLocalStatus
             )
         }
         ensureChildOrder(holder.container, desiredOrder)
         bindProcess(holder, message, position)
+    }
+
+    private fun bindUserThumbnail(
+        holder: AgentChatViewHolder,
+        message: AiChatMessage,
+        context: android.content.Context
+    ) {
+        val container = holder.layoutUserThumbnail
+        val card = holder.cardUserThumbnail
+        val image = holder.imageUserThumbnail
+        val token = message.localThumbnail?.takeIf {
+            message.role == AiChatRole.USER && AiChatThumbnailStore.file(context, it) != null
+        }
+        val pending = if (message.role == AiChatRole.USER) {
+            pendingUserThumbnails[message.id]?.takeIf { !it.isRecycled }
+                ?: AiChatThumbnailCoordinator.pendingBitmap(
+                    message.sessionId, message.id, token
+                )
+        } else null
+        if (token == null && pending == null) {
+            container.visibility = View.GONE
+            image.tag = null
+            image.setImageDrawable(null)
+            card.setOnClickListener(null)
+            card.contentDescription = null
+            card.isEnabled = false
+            return
+        }
+        val metrics = context.resources.displayMetrics
+        val maxWidth = minOf(
+            300.dp(context),
+            (metrics.widthPixels - 32.dp(context) - 16.dp(context))
+                .coerceAtLeast(144.dp(context))
+        )
+        val maxHeight = minOf(
+            520.dp(context),
+            (metrics.heightPixels * 0.72f).toInt().coerceAtLeast(240.dp(context))
+        )
+        fun applySize(bitmap: Bitmap, tag: String) {
+            if (image.tag != tag) return
+            val scale = minOf(
+                maxWidth.toFloat() / bitmap.width.coerceAtLeast(1),
+                maxHeight.toFloat() / bitmap.height.coerceAtLeast(1)
+            )
+            val params = image.layoutParams
+            params.width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+            params.height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+            image.layoutParams = params
+        }
+        container.visibility = View.VISIBLE
+        card.isEnabled = true
+        card.isClickable = true
+        card.isFocusable = true
+        card.contentDescription = context.getString(R.string.agent_image_sent_description)
+        val activeToken = token
+        if (activeToken != null) {
+            card.setOnClickListener { onOpenImage?.invoke(activeToken) }
+            if (pending != null) {
+                image.tag = activeToken
+                image.setImageBitmap(pending)
+                applySize(pending, activeToken)
+            } else if (image.tag != activeToken) {
+                image.setImageDrawable(null)
+                image.layoutParams?.let { params ->
+                    params.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                    params.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    image.layoutParams = params
+                }
+            }
+            AiChatThumbnailLoader.loadInto(
+                context, activeToken, image,
+                onUnavailable = {
+                    if (image.tag == activeToken) {
+                        pendingUserThumbnails.remove(message.id)
+                        AiChatThumbnailCoordinator.releasePending(
+                            message.sessionId, message.id, activeToken
+                        )
+                        container.visibility = View.GONE
+                        image.setImageDrawable(null)
+                    }
+                },
+                onLoaded = { bitmap ->
+                    pendingUserThumbnails.remove(message.id)
+                    AiChatThumbnailCoordinator.releasePending(
+                        message.sessionId, message.id, activeToken
+                    )
+                    applySize(bitmap, activeToken)
+                }
+            )
+            return
+        }
+        val pendingBitmap = pending ?: return
+        val pendingTag = "pending:${message.id}"
+        image.tag = pendingTag
+        if (image.layoutParams?.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
+            image.layoutParams?.let { params ->
+                params.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                params.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                image.layoutParams = params
+            }
+        }
+        image.setImageBitmap(pendingBitmap)
+        applySize(pendingBitmap, pendingTag)
+        card.setOnClickListener { onOpenPendingImage?.invoke(pendingBitmap) }
     }
 
     private fun ensureChildOrder(container: LinearLayout, desired: List<View>) {
@@ -486,6 +626,9 @@ class AgentChatAdapter(
         val textReasoningBody: TextView = itemView.findViewById(R.id.text_agent_reasoning_body)
         val imageReasoningChevron: ImageView = itemView.findViewById(R.id.image_agent_reasoning_chevron)
         val layoutRecordCards: LinearLayout = itemView.findViewById(R.id.layout_agent_record_cards)
+        val layoutUserThumbnail: View = itemView.findViewById(R.id.layout_agent_user_thumbnail_container)
+        val cardUserThumbnail: View = itemView.findViewById(R.id.card_agent_user_thumbnail)
+        val imageUserThumbnail: ImageView = itemView.findViewById(R.id.image_agent_user_thumbnail)
         val textMessage: TextView = itemView.findViewById(R.id.text_agent_message_body)
         val textCoverageNotice: TextView = itemView.findViewById(R.id.text_agent_coverage_notice)
         val textLocalStatus: TextView = itemView.findViewById(R.id.text_agent_local_status)

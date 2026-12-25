@@ -12,6 +12,9 @@ internal interface RecordToolTransport {
         config: MiniMaxConfig,
         messages: JSONArray,
         allowWrites: Boolean,
+        allowRecordRows: Boolean,
+        allowAggregate: Boolean,
+        allowRecordOptions: Boolean,
         callback: (RecordToolClient.Result) -> Unit
     ): RecordToolCallHandle
 }
@@ -23,9 +26,14 @@ internal class OkHttpRecordToolTransport : RecordToolTransport {
         config: MiniMaxConfig,
         messages: JSONArray,
         allowWrites: Boolean,
+        allowRecordRows: Boolean,
+        allowAggregate: Boolean,
+        allowRecordOptions: Boolean,
         callback: (RecordToolClient.Result) -> Unit
     ): RecordToolCallHandle {
-        val call = client.send(config, messages, allowWrites, callback)
+        val call = client.send(
+            config, messages, allowWrites, allowRecordRows, allowAggregate, allowRecordOptions, callback
+        )
         return RecordToolCallHandle { call.cancel() }
     }
 }

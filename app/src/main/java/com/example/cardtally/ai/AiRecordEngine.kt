@@ -6,6 +6,10 @@ import com.example.cardtally.R
 import com.example.cardtally.database.AssetAvailability
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.database.RecordDeletionRules
+import com.example.cardtally.model.AiAggregateCard
+import com.example.cardtally.model.AiAggregateCategory
+import com.example.cardtally.model.AiAggregatePeriod
+import com.example.cardtally.model.AiAggregateRecord
 import com.example.cardtally.model.AiOptionsCard
 import com.example.cardtally.model.AiQueryCard
 import com.example.cardtally.model.AiRecordChangeFields
@@ -86,11 +90,13 @@ class AiRecordEngine(
     private val writeFields = setOf("date", "amount", "type", "category_id", "asset_id", "destination_asset_id", "fee", "description")
     private fun text(id: Int, vararg args: Any) = context.getString(id, *args)
 
-    private fun snapshotContext(ledger: Ledger): SnapshotContext {
+    private fun snapshotContext(ledger: Ledger, includeAssets: Boolean = true): SnapshotContext {
         // Use read-only category queries that never close the shared SQLiteDatabase;
         // this can run inside executeWithReceipt's open transaction on the same helper.
         val categories = db.getCategoriesByType(0) + db.getCategoriesByType(1)
-        val assets = (db.getAllAssets() + db.getArchivedAssets()).associateBy { it.id }
+        val assets = if (includeAssets) {
+            (db.getAllAssets() + db.getArchivedAssets()).associateBy { it.id }
+        } else emptyMap()
         return SnapshotContext(
             ledger = ledger,
             assets = assets,
@@ -181,6 +187,7 @@ class AiRecordEngine(
         val allowed = when (call.name) {
             "record_options" -> setOf("keyword")
             "query_records" -> setOf("start_date", "end_date", "keyword", "category_id", "after")
+            "analyze_records" -> AiRecordAnalysis.allowedFields
             "get_record", "delete_record" -> setOf("record_id")
             "update_record" -> writeFields + "record_id"
             else -> writeFields
@@ -194,11 +201,17 @@ class AiRecordEngine(
             "update_record" -> R.string.ai_record_update
             "delete_record" -> R.string.ai_record_delete
             "record_options" -> R.string.ai_record_options
+            "analyze_records" -> R.string.ai_aggregate_title
             else -> R.string.ai_record_query
         })
         val scope = text(R.string.ai_record_scope, ledger.name, ledger.id)
-        if (call.name in setOf("record_options", "query_records", "get_record")) {
-            validateQuery(call.name, args)
+        if (call.name in RecordToolProtocol.readNames) {
+            val aggregateRequest = if (call.name == "analyze_records") {
+                AiRecordAnalysis.parse(args)
+            } else {
+                validateQuery(call.name, args)
+                null
+            }
             val query = if (call.name == "query_records") queryKey(args) else null
             val filters = buildList {
                 add(scope)
@@ -210,6 +223,21 @@ class AiRecordEngine(
                     query.categoryId?.let { add(text(R.string.ai_record_category_id, it)) }
                     query.after?.let {
                         add(text(R.string.ai_record_page_after, it.date, it.sortOrder, it.recordId))
+                    }
+                }
+                aggregateRequest?.let {
+                    add(text(R.string.ai_aggregate_scope, it.startDate, it.endDate))
+                    if (it.categoryIds.isNotEmpty()) {
+                        add(text(R.string.ai_record_category_id, it.categoryIds.joinToString()))
+                    }
+                    it.keyword?.let { keyword -> add(text(R.string.ai_record_keyword, keyword)) }
+                    it.recordType?.let { recordType ->
+                        val type = when (recordType) {
+                            0 -> R.string.record_type_expense
+                            1 -> R.string.record_type_income
+                            else -> R.string.record_type_transfer
+                        }
+                        add(text(R.string.record_detail_type) + ": " + text(type))
                     }
                 }
             }.joinToString("\n")
@@ -307,6 +335,9 @@ class AiRecordEngine(
         operationId: String,
         onExecuted: ((Execution) -> Unit)? = null
     ): Execution {
+        require(plan.call.name != "analyze_records") {
+            "analyze_records must use executeAnalysisReadOnly off the main thread"
+        }
         val sql = db.writableDatabase
         val audit = AiRecordAuditStore(sql)
         sql.beginTransaction()
@@ -421,6 +452,35 @@ class AiRecordEngine(
         }
     }
 
+    /** Bounded aggregate read only; caller runs this on a cancellable background worker. */
+    internal fun executeAnalysisReadOnly(
+        plan: Plan,
+        cancellationSignal: android.os.CancellationSignal,
+        categoryPathsById: Map<Long, String> = emptyMap(),
+        accountNamesById: Map<Long, String> = emptyMap()
+    ): Execution {
+        require(plan.call.name == "analyze_records")
+        require(!isExpired(plan))
+        val fresh = prepare(plan.call)
+        require(fresh.fingerprint == plan.fingerprint)
+        val ledger = requireNotNull(db.getCurrentLedger())
+        val analysis = AiRecordAnalysis.run(db, AiRecordAnalysis.parse(JSONObject(plan.call.arguments)), cancellationSignal)
+        val localSnapshot = snapshotContext(ledger, includeAssets = false)
+        val snapshotData = localSnapshot.copy(
+            categoryPaths = localSnapshot.categoryPaths + categoryPathsById
+        )
+        val card = AiToolCard(
+            type = AiToolCardType.AGGREGATE,
+            status = when {
+                !analysis.complete -> AiToolStatus.INFO
+                analysis.matchedCount == 0 -> AiToolStatus.EMPTY
+                else -> AiToolStatus.SUCCESS
+            },
+            aggregate = aggregateCard(analysis, snapshotData, accountNamesById)
+        )
+        return Execution(aggregateResult(analysis, snapshotData), card)
+    }
+
     private fun validateQuery(name: String, args: JSONObject) {
         if (args.has("keyword")) require(args.get("keyword") is String && args.getString("keyword").length <= 256)
         val start = args.opt("start_date") as? String
@@ -471,6 +531,137 @@ class AiRecordEngine(
             .put("returned_count", page.records.size)
             .put("page_complete", page.nextCursor == null)
             .put("effective_query", effective)
+    }
+
+    private fun aggregateCard(
+        result: AiRecordAnalysis.Result,
+        snapshotData: SnapshotContext,
+        accountNamesById: Map<Long, String> = emptyMap()
+    ): AiAggregateCard {
+        val request = result.request
+        return AiAggregateCard(
+            operation = request.operation,
+            measure = request.measure,
+            ledgerName = snapshotData.ledger.name,
+            startDate = request.startDate,
+            endDate = request.endDate,
+            requestedLimit = request.limit,
+            compareStartDate = request.compareStartDate,
+            compareEndDate = request.compareEndDate,
+            categoryPaths = request.categoryIds.mapNotNull { id ->
+                snapshotData.categoryPaths[id]
+                    ?: snapshotData.categories[id]?.name
+            }.distinct(),
+            accountNames = request.assetIds.mapNotNull { id ->
+                accountNamesById[id] ?: snapshotData.assets[id]?.name
+            }.distinct(),
+            keyword = request.keyword,
+            minAmount = request.minAmountMinor?.let { Money.formatYuan(it) },
+            maxAmount = request.maxAmountMinor?.let { Money.formatYuan(it) },
+            matchedCount = result.matchedCount,
+            scannedCount = result.scannedCount,
+            complete = result.complete,
+            totalYuan = result.totalMinor?.let { Money.formatYuan(it) },
+            averageYuan = result.averageMinor?.let { Money.formatYuan(it) },
+            denominatorCount = result.denominatorCount,
+            calendarDayCount = result.calendarDayCount,
+            differenceYuan = result.differenceMinor?.let { Money.formatYuan(it) },
+            percentChange = result.percentChange,
+            baseWasZero = result.baseWasZero,
+            rankedRecords = result.rankedRecords.map { row ->
+                AiAggregateRecord(snapshot(row.record, snapshotData), Money.formatYuan(row.valueMinor))
+            },
+            rankedCategories = result.rankedCategories.map { row ->
+                AiAggregateCategory(
+                    categoryId = row.categoryId,
+                    categoryPath = snapshotData.categoryPaths[row.categoryId]
+                        ?: snapshotData.categories[row.categoryId]?.name.orEmpty(),
+                    recordCount = row.count,
+                    totalYuan = Money.formatYuan(row.totalMinor)
+                )
+            },
+            comparedPeriods = result.periods.map { period ->
+                AiAggregatePeriod(
+                    period.startDate, period.endDate, period.count, Money.formatYuan(period.totalMinor)
+                )
+            },
+            tiesTruncated = result.tiesTruncated
+        )
+    }
+
+    /** Minimal provider result: metrics, scope and capped hit fields only; never the candidate rows. */
+    private fun aggregateResult(result: AiRecordAnalysis.Result, snapshotData: SnapshotContext): JSONObject {
+        val request = result.request
+        val scope = JSONObject()
+            .put("start_date", request.startDate)
+            .put("end_date", request.endDate)
+            .put("compare_start_date", request.compareStartDate ?: JSONObject.NULL)
+            .put("compare_end_date", request.compareEndDate ?: JSONObject.NULL)
+            .put("measure", request.measure)
+            .put("record_type", request.recordType ?: JSONObject.NULL)
+            .put("category_paths", JSONArray(request.categoryIds.mapNotNull { snapshotData.categoryPaths[it] }))
+            .put("asset_ids", JSONArray(request.assetIds))
+            .put("keyword", request.keyword ?: JSONObject.NULL)
+            .put("amount_min", request.minAmountMinor?.let { Money.formatYuan(it) } ?: JSONObject.NULL)
+            .put("amount_max", request.maxAmountMinor?.let { Money.formatYuan(it) } ?: JSONObject.NULL)
+        val resultJson = JSONObject()
+        when (request.operation) {
+            "highest", "lowest", "top_n" -> {
+                resultJson.put("hits", JSONArray().apply {
+                    result.rankedRecords.forEach { row ->
+                        put(
+                            JSONObject()
+                                .put("date", row.record.date)
+                                .put("value_yuan", Money.formatYuan(row.valueMinor))
+                                .put("type", row.record.type)
+                                .put("category", row.record.categoryPathSnapshot ?: row.record.category)
+                        )
+                    }
+                })
+                resultJson.put("result_count", result.rankedRecords.size)
+                resultJson.put("ties_truncated", result.tiesTruncated)
+            }
+            "sum", "average_per_record", "average_per_calendar_day", "count" -> {
+                if (request.operation == "count") resultJson.put("count", result.matchedCount)
+                result.totalMinor?.let { resultJson.put("total_yuan", Money.formatYuan(it)) }
+                result.averageMinor?.let { resultJson.put("average_yuan", Money.formatYuan(it)) }
+                result.denominatorCount?.let { resultJson.put("denominator_count", it) }
+                result.calendarDayCount?.let { resultJson.put("calendar_day_count", it) }
+            }
+            "category_ranking" -> resultJson.put("categories", JSONArray().apply {
+                result.rankedCategories.forEach { row ->
+                    put(
+                        JSONObject().put("category", snapshotData.categoryPaths[row.categoryId]
+                            ?: snapshotData.categories[row.categoryId]?.name.orEmpty())
+                            .put("record_count", row.count)
+                            .put("total_yuan", Money.formatYuan(row.totalMinor))
+                    )
+                }
+            })
+            "compare_periods" -> {
+                resultJson.put("periods", JSONArray().apply {
+                    result.periods.forEach { period ->
+                        put(
+                            JSONObject().put("start_date", period.startDate)
+                                .put("end_date", period.endDate)
+                                .put("record_count", period.count)
+                                .put("total_yuan", Money.formatYuan(period.totalMinor))
+                        )
+                    }
+                })
+                result.differenceMinor?.let { resultJson.put("difference_yuan", Money.formatYuan(it)) }
+                result.percentChange?.let { resultJson.put("percent_change", it) }
+                resultJson.put("base_was_zero", result.baseWasZero)
+            }
+        }
+        return JSONObject()
+            .put("analysis", JSONObject()
+                .put("operation", request.operation)
+                .put("complete", result.complete)
+                .put("matched_count", result.matchedCount)
+                .put("effective_query", scope)
+                .put("result", resultJson))
+            .put("success", true)
     }
 
     private fun queryKey(args: JSONObject): QueryKey {
@@ -567,6 +758,7 @@ class AiRecordEngine(
         val summary = text(R.string.ai_record_done, plan.title)
         val records = result.optJSONArray("records")
         return when {
+            result.has("analysis") -> summary + "\n" + text(R.string.ai_aggregate_receipt)
             records != null -> summary + "\n" + (0 until records.length()).joinToString("\n\n") {
                 val row = records.getJSONObject(it)
                 text(R.string.ai_record_result_row, row.getLong("id"), row.getString("date"),

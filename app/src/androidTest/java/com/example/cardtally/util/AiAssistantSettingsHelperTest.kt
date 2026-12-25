@@ -3,6 +3,9 @@ package com.example.cardtally.util
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.cardtally.ai.AiAssistantPrompt
+import com.example.cardtally.ai.AiContextPolicy
+import com.example.cardtally.ai.AiContextSettings
 import com.example.cardtally.network.AiThinkingEffort
 import com.example.cardtally.network.MiniMaxConfig
 import org.junit.Assert.assertFalse
@@ -31,6 +34,50 @@ class AiAssistantSettingsHelperTest {
         assertEquals("", AiAssistantSettingsHelper.getModel(context))
         assertEquals("", AiAssistantSettingsHelper.getRequestUrl(context))
         assertFalse(AiAssistantSettingsHelper.isMiniMaxConfigComplete(context))
+        assertEquals(true, AiAssistantSettingsHelper.getNewSessionOnEntry(context))
+        assertEquals(AiAssistantPrompt.DEFAULT_PROMPT, AiAssistantSettingsHelper.getEffectiveAssistantPrompt(context))
+        assertFalse(AiAssistantSettingsHelper.hasCustomAssistantPrompt(context))
+        val defaults = AiAssistantSettingsHelper.getContextSettings(context)
+        assertEquals(AiContextPolicy.DEFAULT_WINDOW_TOKENS, defaults.windowTokens)
+        assertEquals(AiContextPolicy.DEFAULT_TRIGGER_PERCENT, defaults.triggerPercent)
+        assertEquals(16_384L, AiContextPolicy.targetTokens(defaults))
+    }
+
+    @Test
+    fun promptAndSessionPreferences_keepDefaultIndependentAndPersistReset() {
+        AiAssistantSettingsHelper.saveNewSessionOnEntry(context, false)
+        assertEquals(false, AiAssistantSettingsHelper.getNewSessionOnEntry(context))
+
+        AiAssistantSettingsHelper.saveAssistantPrompt(context, "自定义角色：严谨的侦探")
+        assertEquals("自定义角色：严谨的侦探", AiAssistantSettingsHelper.getCustomAssistantPrompt(context))
+        assertEquals("自定义角色：严谨的侦探", AiAssistantSettingsHelper.getEffectiveAssistantPrompt(context))
+        AiAssistantSettingsHelper.saveAssistantPrompt(context, "   ")
+        assertEquals("自定义角色：严谨的侦探", AiAssistantSettingsHelper.getCustomAssistantPrompt(context))
+        AiAssistantSettingsHelper.resetAssistantPrompt(context)
+        assertFalse(AiAssistantSettingsHelper.hasCustomAssistantPrompt(context))
+        assertEquals(AiAssistantPrompt.DEFAULT_PROMPT,
+            AiAssistantSettingsHelper.getEffectiveAssistantPrompt(context))
+    }
+
+    @Test
+    fun contextSettings_validateAndSaveWindowAndTriggerAndIgnoreLegacyTarget() {
+        val custom = AiContextSettings(windowTokens = 64_000, triggerPercent = 70)
+        assertEquals(true, AiAssistantSettingsHelper.saveContextSettings(context, custom))
+        assertEquals(custom, AiAssistantSettingsHelper.getContextSettings(context))
+        assertFalse(AiAssistantSettingsHelper.saveContextSettings(
+            context, custom.copy(triggerPercent = 100)
+        ))
+        assertEquals(custom, AiAssistantSettingsHelper.getContextSettings(context))
+
+        val prefs = context.getSharedPreferences("ai_assistant_settings_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putInt("compression_target_tokens", 50_000).commit()
+        assertEquals(custom, AiAssistantSettingsHelper.getContextSettings(context))
+
+        // Small windows with low trigger ratios stay savable; a later save clears the legacy key.
+        val lowThreshold = AiContextSettings(windowTokens = 1_024, triggerPercent = 10)
+        assertEquals(true, AiAssistantSettingsHelper.saveContextSettings(context, lowThreshold))
+        assertEquals(lowThreshold, AiAssistantSettingsHelper.getContextSettings(context))
+        assertFalse(prefs.contains("compression_target_tokens"))
     }
 
     @Test

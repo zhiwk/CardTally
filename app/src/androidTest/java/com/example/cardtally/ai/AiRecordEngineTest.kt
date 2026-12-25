@@ -1,5 +1,6 @@
 package com.example.cardtally.ai
 
+import android.os.CancellationSignal
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.database.DatabaseHelper
@@ -147,6 +148,120 @@ class AiRecordEngineTest {
         assertThrows(IllegalArgumentException::class.java) { engine.execute(stale, staleOp) }
         assertTrue(db.getRecordsPage().records.isEmpty())
         assertEquals(90.0, balance(), 0.0)
+    }
+
+    @Test fun aggregateRanking_returnsExactTiesAndNeverSerializesCandidateRows() {
+        listOf(10.05, 10.05, 1.00).forEachIndexed { index, amount ->
+            assertTrue(db.addRecord(Record(
+                date = "2026-10-0${index + 1}",
+                amount = amount,
+                category = db.getCategoryById(categoryId)?.name.orEmpty(),
+                categoryId = categoryId,
+                categoryNameSnapshot = db.getCategoryById(categoryId)?.name,
+                categoryPathSnapshot = db.getCategoryById(categoryId)?.name,
+                type = 0,
+                description = "private candidate note $index"
+            )) > 0L)
+        }
+        val args = JSONObject()
+            .put("operation", "highest")
+            .put("measure", "amount")
+            .put("record_type", 0)
+            .put("start_date", "2026-10-01")
+            .put("end_date", "2026-10-31")
+        val plan = plan("analyze_records", args)
+        val execution = engine.executeAnalysisReadOnly(plan, CancellationSignal())
+
+        val analysis = execution.result.getJSONObject("analysis")
+        assertTrue(analysis.getBoolean("complete"))
+        assertEquals(3, analysis.getInt("matched_count"))
+        val hits = analysis.getJSONObject("result").getJSONArray("hits")
+        assertEquals(2, hits.length())
+        assertEquals("10.05", hits.getJSONObject(0).getString("value_yuan"))
+        assertFalse(execution.result.toString().contains("private candidate note"))
+        assertFalse(execution.result.has("records"))
+        assertEquals(AiToolCardType.AGGREGATE, execution.card?.type)
+        assertEquals(2, execution.card?.aggregate?.rankedRecords?.size)
+        assertTrue(execution.card?.aggregate?.rankedRecords?.first()?.snapshot?.description
+            ?.contains("private candidate note") == true)
+    }
+
+    @Test fun aggregateSumAverageAndCount_followExpenseFeeAndCalendarDenominators() {
+        val food = db.getCategoryById(categoryId)?.name.orEmpty()
+        val incomeCategory = db.getLeafCategoriesByType(1).first()
+        listOf(
+            Record(date = "2026-10-01", amount = 10.00, category = food, categoryId = categoryId,
+                categoryPathSnapshot = food, type = 0),
+            Record(date = "2026-10-02", amount = 20.00, category = food, categoryId = categoryId,
+                categoryPathSnapshot = food, type = 0),
+            Record(date = "2026-10-02", amount = 9.00, category = incomeCategory.name,
+                categoryId = incomeCategory.id, categoryNameSnapshot = incomeCategory.name,
+                categoryPathSnapshot = incomeCategory.name, type = 1),
+            Record(date = "2026-10-03", amount = 1.00, category = "", type = 2,
+                fee = 2.00, assetId = assetId,
+                destinationAssetId = db.addAsset(Asset(name = "Fee target", amount = 0.0)))
+        ).forEach { assertTrue(db.addRecord(it) > 0L) }
+
+        fun analyze(operation: String) = AiRecordAnalysis.run(
+            db,
+            AiRecordAnalysis.parse(JSONObject()
+                .put("operation", operation)
+                .put("measure", "spending_total")
+                .put("start_date", "2026-10-01")
+                .put("end_date", "2026-10-03"))
+        )
+        assertEquals(3_200L, analyze("sum").totalMinor)
+        assertEquals(3, analyze("count").matchedCount)
+        assertEquals(1_067L, analyze("average_per_record").averageMinor)
+        val daily = analyze("average_per_calendar_day")
+        assertEquals(3, daily.calendarDayCount)
+        assertEquals(1_067L, daily.averageMinor)
+    }
+
+    @Test fun aggregateComparisonAndSafetyCap_areExplicitAndDoNotClaimCompleteCoverage() {
+        val food = db.getCategoryById(categoryId)?.name.orEmpty()
+        listOf(10.00, 20.00).forEachIndexed { index, amount ->
+            assertTrue(db.addRecord(Record(
+                date = "2026-10-0${index + 1}", amount = amount, category = food,
+                categoryId = categoryId, categoryPathSnapshot = food, type = 0
+            )) > 0L)
+        }
+        val compare = AiRecordAnalysis.run(
+            db,
+            AiRecordAnalysis.parse(JSONObject()
+                .put("operation", "compare_periods")
+                .put("measure", "spending_total")
+                .put("start_date", "2026-10-01")
+                .put("end_date", "2026-10-01")
+                .put("compare_start_date", "2026-10-02")
+                .put("compare_end_date", "2026-10-02"))
+        )
+        assertEquals(listOf(1_000L, 2_000L), compare.periods.map { it.totalMinor })
+        assertEquals(1_000L, compare.differenceMinor)
+        assertEquals("100.00", compare.percentChange)
+
+        val capped = AiRecordAnalysis.run(
+            db,
+            AiRecordAnalysis.parse(JSONObject()
+                .put("operation", "highest")
+                .put("measure", "amount")
+                .put("record_type", 0)
+                .put("start_date", "2026-10-01")
+                .put("end_date", "2026-10-31")),
+            scanLimit = 1
+        )
+        assertFalse(capped.complete)
+        assertEquals(2, capped.scannedCount)
+
+        val cancellation = CancellationSignal().apply { cancel() }
+        assertThrows(android.os.OperationCanceledException::class.java) {
+            AiRecordAnalysis.run(db, AiRecordAnalysis.parse(JSONObject()
+                .put("operation", "count")
+                .put("measure", "amount")
+                .put("record_type", 0)
+                .put("start_date", "2026-10-01")
+                .put("end_date", "2026-10-31")), cancellation)
+        }
     }
 
     @Test fun repeatedConfirmation_cannotCreateADuplicate() {

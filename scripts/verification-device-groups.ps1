@@ -1,10 +1,11 @@
 # Every androidTest class must appear exactly once. The runner executes these
 # groups serially against the isolated verification application.
 $deviceTestGroups = @(
-    @{ Name = 'agent'; Expected = 62; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'agent'; Expected = 88; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.AgentLayoutIsolationTest',
         'com.example.cardtally.AgentReasoningMessageTest',
-        'com.example.cardtally.AgentSendLifecycleTest'
+        'com.example.cardtally.AgentSendLifecycleTest',
+        'com.example.cardtally.AiSessionEntryTest'
     ) },
     @{ Name = 'amount-render'; Expected = 10; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.AmountKeypadRenderTest',
@@ -52,7 +53,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.database.DatabaseHelperTransferFeeTest',
         'com.example.cardtally.ai.AiRecordEngineTest'
     ) },
-    @{ Name = 'session-recurring-db'; Expected = 30; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'session-recurring-db'; Expected = 31; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.database.DatabaseHelperAgentChatSessionTest',
         'com.example.cardtally.database.DataTransferManagerTest',
         'com.example.cardtally.database.DatabaseHelperRecurringRecordTest'
@@ -65,7 +66,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.util.BackupArchiveManagerTest',
         'com.example.cardtally.util.BackupRecordBalanceMergeTest'
     ) },
-    @{ Name = 'preferences'; Expected = 16; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'preferences'; Expected = 18; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.util.AiAssistantSettingsHelperTest',
         'com.example.cardtally.util.CategoryHierarchySettingsHelperTest',
         'com.example.cardtally.util.LedgerUxPreferencesTest',

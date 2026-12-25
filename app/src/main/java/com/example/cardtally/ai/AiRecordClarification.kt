@@ -15,6 +15,7 @@ internal object RecordClarificationProtocol {
         val type: Int? = null,
         val date: String? = null,
         val categoryId: Long? = null,
+        val categoryHint: String? = null,
         val description: String? = null,
         val amount: String? = null,
         val amountHint: String? = null,
@@ -109,6 +110,42 @@ internal object RecordClarificationProtocol {
         return Parsed(visible, draft, true, false)
     }
 
+    /** Strict one-record vision contract: no surrounding prose, local IDs, fees or extra keys. */
+    fun parseVisionSuggestion(content: String): Draft? {
+        val extraction = extractExplicit(content)
+        if (!extraction.hadMarker || extraction.unclosed || extraction.bodies.size != 1 ||
+            extraction.keptLines.any { it.isNotBlank() }
+        ) return null
+        val obj = try {
+            JSONObject(extraction.bodies.single().trim())
+        } catch (_: Exception) {
+            return null
+        }
+        val allowedKeys = setOf(
+            "version", "action", "type", "date", "category_hint", "description", "amount",
+            "amount_hint", "amount_approximate", "payment_hint"
+        )
+        if (obj.keys().asSequence().any { it !in allowedKeys }) return null
+        val type = jsonInt(obj, "type")?.takeIf { it == 0 || it == 1 } ?: return null
+        for (key in setOf(
+            "date", "category_hint", "description", "amount", "amount_hint", "payment_hint"
+        )) {
+            if (obj.has(key) && !obj.isNull(key) && obj.opt(key) !is String) return null
+        }
+        val description = obj.opt("description") as? String
+        val categoryHint = obj.opt("category_hint") as? String
+        val paymentHint = obj.opt("payment_hint") as? String
+        if (description != null && description.length > 160) return null
+        if (categoryHint != null && categoryHint.length > 64) return null
+        if (paymentHint != null && paymentHint.length > 24) return null
+        if (obj.has("amount_approximate") && obj.opt("amount_approximate") !is Boolean) return null
+        val draft = parseDraft(obj.toString()) ?: return null
+        if (draft.type != type) return null
+        val rawDate = (obj.opt("date") as? String)?.trim().orEmpty()
+        if (rawDate.isNotEmpty() && draft.date == null) return null
+        return draft
+    }
+
     /** Removes only the unique explicit clarification fence without parsing JSON. */
     fun stripExplicitMarkerIfPresent(content: String): String? {
         val extraction = extractExplicit(content)
@@ -190,6 +227,37 @@ internal object RecordClarificationProtocol {
         return dateSupplement.matches(text)
     }
 
+    private data class ParsedMoneyFields(val amount: String?, val amountHint: String?)
+
+    private fun isUnfilledMoneyValue(obj: JSONObject, key: String): Boolean {
+        if (!obj.has(key)) return true
+        val value = obj.opt(key)
+        if (value == null || value === JSONObject.NULL) return true
+        return value is String && value.trim().isEmpty()
+    }
+
+    /** Shared by generic and vision clarification parsing so both paths enforce one contract. */
+    private fun parseMoneyFields(obj: JSONObject): ParsedMoneyFields? {
+        val amountUnfilled = isUnfilledMoneyValue(obj, "amount")
+        val hintUnfilled = isUnfilledMoneyValue(obj, "amount_hint")
+        val amount = if (amountUnfilled) null else normalizeMoney(obj.opt("amount"))
+        val hint = if (hintUnfilled) null else normalizeMoney(obj.opt("amount_hint"))
+        if (!amountUnfilled && amount == null) return null
+        if (!hintUnfilled && hint == null) return null
+        val approxValue = obj.opt("amount_approximate")
+        val approxText = approxValue?.toString()?.lowercase(Locale.ROOT).orEmpty()
+        val explicitTrue = approxValue == true || approxText in setOf("true", "1")
+        val explicitFalse = approxValue == false || approxText in setOf("false", "0")
+        val hasValidHint = hint != null
+        if (explicitFalse && hasValidHint) return null
+        if (amount != null && hint != null && amount != hint) return null
+        val approximate = explicitTrue || hasValidHint
+        return ParsedMoneyFields(
+            amount = if (approximate) null else amount,
+            amountHint = hint ?: if (approximate) amount else null
+        )
+    }
+
     private fun parseDraft(raw: String): Draft? {
         val obj = try {
             JSONObject(raw.trim())
@@ -203,14 +271,11 @@ internal object RecordClarificationProtocol {
         val categoryId = jsonId(obj, "category_id")
         val description = (obj.opt("description") as? String)?.trim()
             ?.takeIf { it.isNotEmpty() && it.length <= 2000 }
-        val rawAmount = normalizeMoney(obj.opt("amount"))
-        val rawHint = normalizeMoney(obj.opt("amount_hint"))
-        val approxValue = obj.opt("amount_approximate")
-        val approximate = approxValue == true ||
-            (approxValue?.toString()?.lowercase(Locale.ROOT) ?: "") in setOf("true", "1") ||
-            obj.has("amount_hint")
-        val amount = if (approximate) null else rawAmount
-        val amountHint = rawHint ?: if (approximate) rawAmount else null
+        val categoryHint = (obj.opt("category_hint") as? String)?.trim()?.replace(whitespace, " ")
+            ?.takeIf { it.isNotEmpty() && it.length <= 64 }
+        val money = parseMoneyFields(obj) ?: return null
+        val amount = money.amount
+        val amountHint = money.amountHint
         val assetId = jsonId(obj, "asset_id")
         val destinationAssetId = jsonId(obj, "destination_asset_id")
         val fee = if (obj.has("fee")) {
@@ -224,6 +289,7 @@ internal object RecordClarificationProtocol {
             type = type,
             date = date,
             categoryId = categoryId,
+            categoryHint = categoryHint,
             description = description,
             amount = amount,
             amountHint = amountHint,
@@ -319,6 +385,7 @@ internal object RecordClarificationProtocol {
             type = type,
             date = date,
             categoryId = categoryId,
+            categoryHint = null,
             description = description,
             amount = amount,
             amountHint = null,
@@ -328,6 +395,37 @@ internal object RecordClarificationProtocol {
             paymentHint = null,
             question = null
         )
+    }
+}
+
+/** Conservative local semantic hint, based on the user's raw request rather than model prose. */
+internal object AiRecordLocalCategoryRecommendation {
+    fun isEligible(type: Int?, rawUserText: String): Boolean {
+        if (type != null && type != 0) return false
+        if (rawUserText.isBlank()) return false
+        if (!RecordClarificationProtocol.isSingleCreateIntent(rawUserText)) return false
+        if (Regex(
+                """(?:分类|类别|归到|记到|记在|放到|分类为|归类到|categorize as|category is|put it under)""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(rawUserText)
+        ) return false
+        if (Regex(
+                """(?:不要|别|不想|不记|取消|not|don't|do not|never).{0,16}(?:餐饮|沙县小吃|分类|category|dining|restaurant)""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(rawUserText)
+        ) return false
+        if (Regex(
+                """收入|报销|退款|退货|转账|转入|转出|还款|income|reimburs\w*|refund|return(?:ed)?|transfer|repay""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(rawUserText)
+        ) return false
+        val explicitExpenseCue = Regex(
+            """买|购买|花了|花费|消费|支出|吃|喝|点了|付了|付款|支付|bought|buy|paid|spent|purchase|expense|lunch|dinner|breakfast""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(rawUserText)
+        return explicitExpenseCue &&
+            (AiRecordAnalysis.hasHighConfidenceDiningMerchant(rawUserText) ||
+                AiRecordAnalysis.requiresMealScope(rawUserText))
     }
 }
 
@@ -353,12 +451,17 @@ internal object AiRecordClarificationFactory {
         allowedAssetIds: Set<Long> = emptySet(),
         paymentChannelHint: String? = null,
         forceApproximateAmount: Boolean = false,
-        nowMillis: Long = System.currentTimeMillis()
+        rawUserText: String = "",
+        nowMillis: Long = System.currentTimeMillis(),
+        visionCandidate: Boolean = false
     ): AiClarificationCard {
         val type = draft.type?.takeIf { it in 0..2 }
         var categoryId: Long? = null
         var categoryPath: String? = null
         var categoryIcon: String? = null
+        var categorySuggested = false
+        var categorySuggestionIds = emptyList<Long>()
+        var categorySuggestionPaths = emptyList<String>()
         if (type != null && type != 2 && draft.categoryId != null &&
             draft.categoryId in allowedCategoryIds
         ) {
@@ -367,6 +470,37 @@ internal object AiRecordClarificationFactory {
                 categoryId = category.id
                 categoryPath = db.buildCategoryPathLabel(category.id) ?: category.name
                 categoryIcon = category.icon
+            }
+        }
+        if (categoryId == null && visionCandidate && type == 0) {
+            val visionScope = runCatching {
+                AiRecordAnalysis.localVisionCategoryRecommendationScope(
+                    db, draft.description, draft.categoryHint
+                )
+            }.getOrNull()
+            if (visionScope != null && visionScope.ids.isNotEmpty()) {
+                categorySuggestionIds = visionScope.ids.take(5)
+                categorySuggestionPaths = visionScope.ids.take(5).mapNotNull(visionScope.pathsById::get)
+            }
+        }
+        if (categoryId == null && categorySuggestionIds.isEmpty() &&
+            AiRecordLocalCategoryRecommendation.isEligible(type, rawUserText)
+        ) {
+            val scope = runCatching {
+                AiRecordAnalysis.localCategoryRecommendationScope(db, rawUserText)
+            }.getOrNull()
+            if (scope != null) {
+                categorySuggestionIds = scope.ids.take(5)
+                categorySuggestionPaths = scope.ids.take(5).mapNotNull(scope.pathsById::get)
+                if (!visionCandidate && type == 0 && scope.ids.size == 1) {
+                    val candidate = db.getLeafCategoriesByType(0).firstOrNull { it.id == scope.ids.single() }
+                    if (candidate != null) {
+                        categoryId = candidate.id
+                        categoryPath = scope.pathsById[candidate.id] ?: candidate.name
+                        categoryIcon = candidate.icon
+                        categorySuggested = true
+                    }
+                }
             }
         }
         // Validate against the same active-asset scope used by the local picker/pool.
@@ -394,8 +528,12 @@ internal object AiRecordClarificationFactory {
             type = type,
             date = draft.date,
             categoryId = categoryId,
+            categoryHint = draft.categoryHint,
             categoryPath = categoryPath,
             categoryIcon = categoryIcon,
+            categorySuggested = categorySuggested,
+            categorySuggestionIds = categorySuggestionIds,
+            categorySuggestionPaths = categorySuggestionPaths,
             description = draft.description,
             amount = amount,
             amountHint = amountHint,
@@ -406,9 +544,15 @@ internal object AiRecordClarificationFactory {
             destinationAssetName = destination?.name,
             fee = if (type == 2) draft.fee ?: "0.00" else "0.00",
             paymentHint = paymentHint,
-            question = draft.question
+            question = draft.question,
+            isVisionCandidate = visionCandidate
         )
     }
+
+    /**
+     * Merchant/category semantics are derived only from the original user text and the local
+     * expense-leaf catalog. The resulting local suggestion is never a model source or write grant.
+     */
 
     /** Builds the existing single create_record proposal only from explicit local card state. */
     fun buildCreateCall(card: AiClarificationCard): RecordToolProtocol.Call? {

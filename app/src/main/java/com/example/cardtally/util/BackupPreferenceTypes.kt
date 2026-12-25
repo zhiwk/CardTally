@@ -3,9 +3,13 @@ package com.example.cardtally.util
 /** Shared by typed archives and untyped legacy JSON, including on a fresh installation. */
 internal fun expectedPreferenceType(name: String, key: String): String? = when (name) {
     "ai_assistant_settings_prefs" -> when (key) {
-        "ai_assistant_enabled", "explicit_api_config", "record_tools_enabled" -> "boolean"
+        "ai_assistant_enabled", "explicit_api_config", "record_tools_enabled",
+        "new_session_on_entry" -> "boolean"
         "active_session_id" -> "long"
-        "ai_api_key", "minimax_model", "minimax_base_url", "thinking_effort" -> "string"
+        // compression_target_tokens is a legacy editable setting kept restorable but ignored.
+        "context_window_tokens", "compression_trigger_percent", "compression_target_tokens" -> "int"
+        "ai_api_key", "minimax_model", "minimax_base_url", "thinking_effort",
+        "assistant_prompt" -> "string"
         else -> null
     }
     "quick_add_prefs" -> when (key) {

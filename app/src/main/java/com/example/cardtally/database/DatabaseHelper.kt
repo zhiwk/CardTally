@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.CancellationSignal
 import com.example.cardtally.BuildConfig
 import com.example.cardtally.diagnostics.AppDiagnostics
 import com.example.cardtally.diagnostics.DiagnosticEvent
@@ -16,6 +17,8 @@ import com.example.cardtally.model.AssetHistoryEntry
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
 import com.example.cardtally.model.RecurringRecord
+import com.example.cardtally.util.AiChatThumbnailCoordinator
+import com.example.cardtally.util.AiChatThumbnailStore
 import com.example.cardtally.util.CategoryHierarchySettingsHelper
 import com.example.cardtally.util.LedgerSession
 import com.example.cardtally.util.Money
@@ -1453,6 +1456,29 @@ class DatabaseHelper(
         startDate, endDate, keyword, categoryId, after, descendingWithinDate, limit
     )
 
+    internal fun analyzeRecords(
+        operation: String,
+        measure: String,
+        recordType: Int?,
+        direction: String,
+        startDate: String,
+        endDate: String,
+        compareStartDate: String?,
+        compareEndDate: String?,
+        categoryIds: List<Long>,
+        assetIds: List<Long>,
+        keyword: String?,
+        minAmountMinor: Long?,
+        maxAmountMinor: Long?,
+        scanLimit: Int,
+        resultLimit: Int,
+        cancellationSignal: CancellationSignal
+    ): RecordReadRepository.AnalysisOutput = recordReadRepository.analyze(
+        operation, measure, recordType, direction, startDate, endDate,
+        compareStartDate, compareEndDate, categoryIds, assetIds, keyword,
+        minAmountMinor, maxAmountMinor, scanLimit, resultLimit, cancellationSignal
+    )
+
     fun getSearchTotals(
         startDate: String?, endDate: String?, keyword: String?, categoryId: Long?
     ): RecordSearchTotals = recordReadRepository.searchTotals(startDate, endDate, keyword, categoryId)
@@ -1686,7 +1712,7 @@ class DatabaseHelper(
     fun addAiChatSession(
         title: String,
         createdAt: Long = System.currentTimeMillis(),
-        updatedAt: Long = createdAt
+        updatedAt: Long = 0L
     ): Long = aiChatRepository.addSession(title, createdAt, updatedAt, currentLedgerId())
 
     fun getAiChatSessions(): List<AiChatSession> = aiChatRepository.getSessions()
@@ -1704,12 +1730,8 @@ class DatabaseHelper(
 
     fun updateAiChatSessionTitle(
         id: Long,
-        title: String,
-        updatedAt: Long = System.currentTimeMillis()
-    ): Int = if (getAiChatSessionById(id) != null) aiChatRepository.updateSessionTitle(id, title, updatedAt) else 0
-
-    fun touchAiChatSession(id: Long, updatedAt: Long = System.currentTimeMillis()): Int =
-        if (getAiChatSessionById(id) != null) aiChatRepository.touchSession(id, updatedAt) else 0
+        title: String
+    ): Int = if (getAiChatSessionById(id) != null) aiChatRepository.updateSessionTitle(id, title) else 0
 
     fun addAiChatMessage(message: AiChatMessage): Long {
         require(getAiChatSessionById(message.sessionId)?.ledgerId == currentLedgerId())
@@ -1736,4 +1758,24 @@ class DatabaseHelper(
 
     fun getAiChatMessages(sessionId: Long): List<AiChatMessage> =
         if (getAiChatSessionById(sessionId) != null) aiChatRepository.getMessages(sessionId) else emptyList()
+
+    /** Deletes a session and its local-only sent-image thumbnails. */
+    fun deleteAiChatSession(sessionId: Long): Boolean {
+        if (getAiChatSessionById(sessionId) == null) return false
+        // Wait out any in-flight DB bind under the coordinator lock, then cancel unbound writes
+        // and read the final committed token set before deleting files.
+        AiChatThumbnailCoordinator.cancelPendingForSession(sessionId)
+        val tokens = aiChatRepository.getMessages(sessionId)
+            .mapNotNull { it.localThumbnail }.distinct()
+        val deleted = aiChatRepository.deleteSession(sessionId)
+        if (deleted) tokens.forEach { AiChatThumbnailStore.delete(appContext, it) }
+        return deleted
+    }
+
+    fun getAllAiChatLocalThumbnailTokens(): Set<String> =
+        aiChatRepository.getLocalThumbnailTokens()
+
+    fun cleanupAiChatThumbnailOrphans() {
+        AiChatThumbnailStore.cleanupOrphans(appContext, aiChatRepository.getLocalThumbnailTokens())
+    }
 }

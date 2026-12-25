@@ -96,4 +96,33 @@ class AiRecordAdviceTest {
             "show me the breakdown"
         ).forEach { assertTrue(it, AiRecordAdvice.requestsExplicitReply(it)) }
     }
+
+    @Test
+    fun structuredAnalytics_areLocalUnlessTheUserExplicitlyRequestsItemizedRows() {
+        listOf(
+            "这个月吃得最贵的一顿饭",
+            "本月消费总额是多少",
+            "平均每笔支出",
+            "比较本月和上月总支出",
+            "top 5 expenses this month",
+            "priciest lunch this month",
+            "biggest spend this month",
+            "花钱最多的一次",
+            "Which bill was the biggest?",
+            "Which transaction was the smallest?",
+            "哪张账单花费最多？",
+            "哪笔交易金额最小？"
+        ).forEach {
+            assertTrue(it, AiRecordAdvice.requiresStructuredQuery(it))
+            assertFalse(it, AiRecordAdvice.requestsRecordRows(it))
+        }
+        listOf(
+            "列出本月最贵的十笔消费",
+            "show the top 5 records"
+        ).forEach {
+            assertTrue(it, AiRecordAdvice.requiresStructuredQuery(it))
+            assertTrue(it, AiRecordAdvice.requestsRecordRows(it))
+        }
+        assertTrue(AiRecordAdvice.requiresMealCategoryScope("这个月吃得最贵的一顿饭"))
+    }
 }

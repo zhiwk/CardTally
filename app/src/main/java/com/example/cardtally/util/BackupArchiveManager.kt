@@ -778,7 +778,9 @@ class BackupArchiveManager(private val context: Context) {
                             } else content.putNull("ledger_id")
                         }) sessions++
                 }
-                rows(tables, "ai_chat_messages").forEach { row ->
+                rows(tables, "ai_chat_messages").forEach { rawRow ->
+                    val row = com.example.cardtally.database.AiChatRepository
+                        .sanitizeBackupChatMessageRow(rawRow)
                     if (insert("ai_chat_messages", row) {
                             it.put("session_id", requiredId(mapped("ai_chat_sessions", row.getLong("session_id"))))
                         }) messages++

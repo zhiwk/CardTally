@@ -251,6 +251,7 @@ class AiAssistantSettingsFragment : Fragment() {
                 "update_record" -> R.string.ai_record_update
                 "delete_record" -> R.string.ai_record_delete
                 "record_options" -> R.string.ai_record_options
+                "context_settings" -> R.string.ai_context_command_audit_action
                 else -> R.string.ai_record_query
             })
             val state = getString(when (entry.state) {

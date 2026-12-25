@@ -41,7 +41,9 @@ data class AiChatMessage(
     /** Local-only flag keeping clarification-turn intermediate cards behind one process toggle. */
     val foldProcessCards: Boolean = false,
     /** Local-only flag for explicit analysis/detail/composite requests or user-initiated continuations. */
-    val explicitReplyRequest: Boolean = false
+    val explicitReplyRequest: Boolean = false,
+    /** Opaque local-only thumbnail token for a user-sent single image; never sent or backed up. */
+    val localThumbnail: String? = null
 ) {
     /** Keep the existing transcript for session context; the chat renders the answer first. */
     val visibleContent: String

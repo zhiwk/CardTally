@@ -131,6 +131,8 @@ class MainActivity : AppCompatActivity() {
             is StatisticsFragment -> R.id.nav_statistics
             is SettingsFragment, is AppearanceSettingsFragment, is AboutFragment,
             is BottomNavigationSettingsFragment, is StartupDestinationSettingsFragment,
+            is AiAssistantSettingsFragment, is AiAssistantPromptFragment,
+            is AiContextSettingsFragment,
             is com.example.cardtally.cloud.CloudBackupFragment -> R.id.nav_settings
             else -> R.id.nav_ledger
         }
@@ -149,7 +151,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 StartupDestination.AGENT -> {
                     setNavigationShellVisible(false)
-                    AgentFragment()
+                    newAgentEntryFragment()
                 }
                 StartupDestination.LEDGER -> LedgerFragment()
             }
@@ -208,12 +210,20 @@ class MainActivity : AppCompatActivity() {
         // onFragmentResumed: runOnCommit cannot be combined with addToBackStack.
         setNavigationShellVisible(false)
         refreshBottomNavigationStyle()
+        val fragment = newAgentEntryFragment()
         supportFragmentManager.beginTransaction()
-            .replace(R.id.fragment_container, AgentFragment())
+            .replace(R.id.fragment_container, fragment)
             .addToBackStack(AI_BACK_STACK_NAME)
             .commit()
         return true
     }
+
+    private fun newAgentEntryFragment(): AgentFragment =
+        if (AiAssistantSettingsHelper.getNewSessionOnEntry(this)) {
+            AgentFragment.newEntryInstance()
+        } else {
+            AgentFragment()
+        }
 
     private fun openDestinationWithoutHistory(destination: Int) {
         if (pendingPrimaryDestination != null || backNavigationPending) return

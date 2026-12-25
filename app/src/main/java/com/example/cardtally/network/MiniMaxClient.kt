@@ -4,6 +4,8 @@ import com.example.cardtally.diagnostics.AppDiagnostics
 import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiChatRole
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,7 +13,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import okio.BufferedSource
@@ -26,16 +31,24 @@ class MiniMaxRequestHandle internal constructor(
 ) {
     internal val cancelled = AtomicBoolean(false)
     private val call = AtomicReference<okhttp3.Call?>(null)
+    private val stateLock = Any()
 
-    internal fun attachCall(newCall: okhttp3.Call) {
-        call.set(newCall)
-    }
+    /** Atomically attaches and enqueues only if cancellation has not already won. */
+    internal fun enqueueIfActive(newCall: okhttp3.Call, enqueue: () -> Unit): Boolean =
+        synchronized(stateLock) {
+            if (cancelled.get()) return@synchronized false
+            call.set(newCall)
+            enqueue()
+            true
+        }
 
     fun cancel() {
-        if (cancelled.compareAndSet(false, true)) {
+        val owned = synchronized(stateLock) {
+            if (!cancelled.compareAndSet(false, true)) return@synchronized null
             cancelAction()
-            call.getAndSet(null)?.cancel()
+            call.getAndSet(null)
         }
+        owned?.cancel()
     }
 
     fun isCancelled(): Boolean = cancelled.get()
@@ -52,6 +65,43 @@ fun interface AiChatSender {
         messages: List<AiChatMessage>,
         callback: (MiniMaxChatResult) -> Unit
     ): MiniMaxRequestHandle
+
+    /** Multimodal requests are opt-in; other senders fail rather than dropping the image. */
+    fun sendVisionChat(
+        config: MiniMaxConfig,
+        messages: List<AiChatMessage>,
+        imageDataUrl: String,
+        callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle {
+        callback(MiniMaxChatResult.Failure(MiniMaxErrorType.INVALID_REQUEST))
+        return MiniMaxRequestHandle {}
+    }
+
+    /** Ordinary chat with an optional system/persona prompt; fakes may keep overriding sendChat. */
+    fun sendPromptChat(
+        config: MiniMaxConfig,
+        systemPrompt: String,
+        messages: List<AiChatMessage>,
+        callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle = sendChat(config, messages, callback)
+}
+
+object AiVisionCapabilities {
+    fun supportsOfficialDeepSeekFlash(config: MiniMaxConfig): Boolean {
+        val normalized = config.normalized()
+        val url = normalized.requestUrl.toHttpUrlOrNull() ?: return false
+        return normalized.model == "deepseek-flash" &&
+            url.scheme == "https" &&
+            url.host.equals("api.deepseek.com", ignoreCase = true) &&
+            url.port == 443 &&
+            url.encodedPath.trimEnd('/') in setOf("/chat/completions", "/v1/chat/completions") &&
+            url.querySize == 0 &&
+            url.username.isEmpty() && url.password.isEmpty() &&
+            url.fragment == null
+    }
+
+    fun withoutRedirects(client: OkHttpClient): OkHttpClient =
+        client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 }
 
 class MiniMaxClient(
@@ -62,14 +112,66 @@ class MiniMaxClient(
     // can be routed to the current request if needed. Each handle owns its own
     // cancellation flag and call reference.
     private val activeCall = AtomicReference<okhttp3.Call?>(null)
+    private val visionClient = AiVisionCapabilities.withoutRedirects(okHttpClient)
 
     override fun sendChat(
         config: MiniMaxConfig,
         messages: List<AiChatMessage>,
         callback: (MiniMaxChatResult) -> Unit
     ): MiniMaxRequestHandle {
+        return sendConfigured(
+            config, messages, null, okHttpClient, prepareBodyOffMain = false, callback = callback
+        )
+    }
+
+    override fun sendPromptChat(
+        config: MiniMaxConfig,
+        systemPrompt: String,
+        messages: List<AiChatMessage>,
+        callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle {
+        return sendConfigured(
+            config, messages, null, okHttpClient, prepareBodyOffMain = false,
+            systemPrompt = systemPrompt, callback = callback
+        )
+    }
+
+    override fun sendVisionChat(
+        config: MiniMaxConfig,
+        messages: List<AiChatMessage>,
+        imageDataUrl: String,
+        callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle {
+        val normalized = config.normalized()
+        if (!AiVisionCapabilities.supportsOfficialDeepSeekFlash(normalized) ||
+            !imageDataUrl.startsWith("data:image/jpeg;base64,") ||
+            imageDataUrl.length > 12 * 1024 * 1024 ||
+            messages.size != 1 ||
+            messages.singleOrNull()?.role != AiChatRole.USER ||
+            messages.singleOrNull()?.isLocalOnly != false ||
+            messages.singleOrNull()?.content?.isBlank() != false ||
+            messages.singleOrNull()?.isError != false
+        ) {
+            callback(MiniMaxChatResult.Failure(MiniMaxErrorType.INVALID_REQUEST))
+            return MiniMaxRequestHandle {}
+        }
+        return sendConfigured(
+            normalized, messages, imageDataUrl, visionClient, prepareBodyOffMain = true,
+            callback = callback
+        )
+    }
+
+    private fun sendConfigured(
+        config: MiniMaxConfig,
+        messages: List<AiChatMessage>,
+        imageDataUrl: String?,
+        requestClient: OkHttpClient,
+        prepareBodyOffMain: Boolean,
+        systemPrompt: String? = null,
+        callback: (MiniMaxChatResult) -> Unit
+    ): MiniMaxRequestHandle {
         AppDiagnostics.event(DiagnosticEvent.AI_CHAT, DiagnosticOutcome.STARTED)
-        return send(config, messages) { result ->
+        return send(config, messages, imageDataUrl, requestClient, prepareBodyOffMain, systemPrompt) { result ->
             val outcome = when (result) {
                 is MiniMaxChatResult.Failure -> if (result.type == MiniMaxErrorType.CANCELLED)
                     DiagnosticOutcome.CANCELLED else DiagnosticOutcome.FAILED
@@ -85,9 +187,18 @@ class MiniMaxClient(
     private fun send(
         config: MiniMaxConfig,
         messages: List<AiChatMessage>,
+        imageDataUrl: String?,
+        requestClient: OkHttpClient,
+        prepareBodyOffMain: Boolean,
+        systemPrompt: String?,
         callback: (MiniMaxChatResult) -> Unit
     ): MiniMaxRequestHandle {
-        val handle = MiniMaxRequestHandle(cancelAction = { activeCall.compareAndSet(activeCall.get(), null) })
+        val ownedCall = AtomicReference<okhttp3.Call?>(null)
+        val preparationTask = AtomicReference<Future<*>?>(null)
+        val handle = MiniMaxRequestHandle(cancelAction = {
+            preparationTask.get()?.cancel(true)
+            ownedCall.get()?.let { activeCall.compareAndSet(it, null) }
+        })
 
         val normalizedConfig = config.normalized()
         if (!normalizedConfig.isComplete()) {
@@ -95,82 +206,121 @@ class MiniMaxClient(
             return handle
         }
 
-        val requestBody = MiniMaxPayloadParser.buildRequestBody(
-            model = normalizedConfig.model,
-            messages = messages,
-            requestUrl = normalizedConfig.requestUrl,
-            thinkingEffort = normalizedConfig.thinkingEffort
-        ).toRequestBody(JSON_MEDIA_TYPE)
-
-        val request = try {
-            Request.Builder()
-                .url(normalizedConfig.requestUrl)
-                .addHeader("Authorization", "Bearer ${normalizedConfig.apiKey}")
-                .addHeader("Accept", "text/event-stream, application/json")
-                .post(requestBody)
-                .build()
-        } catch (_: IllegalArgumentException) {
-            callback(MiniMaxChatResult.Failure(MiniMaxErrorType.INVALID_URL))
-            return handle
-        }
-
-        val call = okHttpClient.newCall(request)
-        handle.attachCall(call)
-        activeCall.set(call)
-
-        call.enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                activeCall.compareAndSet(call, null)
-
-                if (handle.isCancelled()) {
-                    callback(MiniMaxChatResult.Failure(MiniMaxErrorType.CANCELLED))
-                    return
-                }
-
-                val errorType = when (e) {
-                    is SocketTimeoutException -> MiniMaxErrorType.TIMEOUT
-                    is InterruptedIOException -> {
-                        if (handle.isCancelled()) MiniMaxErrorType.CANCELLED else MiniMaxErrorType.INTERRUPTED
-                    }
-                    else -> MiniMaxErrorType.NETWORK
-                }
-
-                AppDiagnostics.event(DiagnosticEvent.AI_CHAT, DiagnosticOutcome.FAILED, error = e, httpMethod = "POST")
-                callback(
-                    MiniMaxChatResult.Failure(
-                        type = errorType,
-                        detail = e.localizedMessage
-                    )
+        val prepare = {
+            if (!handle.isCancelled()) {
+                prepareAndEnqueue(
+                    handle = handle,
+                    config = normalizedConfig,
+                    messages = messages,
+                    imageDataUrl = imageDataUrl,
+                    requestClient = requestClient,
+                    ownedCall = ownedCall,
+                    systemPrompt = systemPrompt,
+                    callback = callback
                 )
             }
-
-            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                activeCall.compareAndSet(call, null)
-
-                if (handle.isCancelled()) {
-                    callback(MiniMaxChatResult.Failure(MiniMaxErrorType.CANCELLED))
-                    response.close()
-                    return
-                }
-
-                response.use { resp ->
-                    if (!resp.isSuccessful) {
-                        handleHttpError(resp, callback)
-                        return
-                    }
-
-                    val body = resp.body
-                    if (body == null) {
-                        callback(MiniMaxChatResult.Failure(MiniMaxErrorType.EMPTY_REPLY))
-                        return
-                    }
-
-                    handleSuccessBody(body.source(), callback, handle)
-                }
-            }
-        })
-
+        }
+        if (prepareBodyOffMain) {
+            preparationTask.set(VISION_BODY_EXECUTOR.submit { prepare() })
+        } else prepare()
         return handle
+    }
+
+    private fun prepareAndEnqueue(
+        handle: MiniMaxRequestHandle,
+        config: MiniMaxConfig,
+        messages: List<AiChatMessage>,
+        imageDataUrl: String?,
+        requestClient: OkHttpClient,
+        ownedCall: AtomicReference<okhttp3.Call?>,
+        systemPrompt: String?,
+        callback: (MiniMaxChatResult) -> Unit
+    ) {
+        if (handle.isCancelled()) return
+        val request = try {
+            MiniMaxPayloadParser.buildRequestBody(
+                model = config.model,
+                messages = messages,
+                requestUrl = config.requestUrl,
+                thinkingEffort = config.thinkingEffort,
+                imageDataUrl = imageDataUrl,
+                systemPrompt = systemPrompt
+            ).toRequestBody(JSON_MEDIA_TYPE).let { requestBody ->
+                Request.Builder()
+                    .url(config.requestUrl)
+                    .addHeader("Authorization", "Bearer ${config.apiKey}")
+                    .addHeader("Accept", "text/event-stream, application/json")
+                    .post(requestBody)
+                    .build()
+            }
+        } catch (_: IllegalArgumentException) {
+            if (!handle.isCancelled()) callback(MiniMaxChatResult.Failure(MiniMaxErrorType.INVALID_URL))
+            return
+        } catch (_: Exception) {
+            if (!handle.isCancelled()) callback(MiniMaxChatResult.Failure(MiniMaxErrorType.INVALID_REQUEST))
+            return
+        }
+        if (handle.isCancelled()) return
+        val call = requestClient.newCall(request)
+        ownedCall.set(call)
+        activeCall.set(call)
+        val enqueued = handle.enqueueIfActive(call) {
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: IOException) {
+                    activeCall.compareAndSet(call, null)
+
+                    if (handle.isCancelled()) {
+                        callback(MiniMaxChatResult.Failure(MiniMaxErrorType.CANCELLED))
+                        return
+                    }
+
+                    val errorType = when (e) {
+                        is SocketTimeoutException -> MiniMaxErrorType.TIMEOUT
+                        is InterruptedIOException -> {
+                            if (handle.isCancelled()) MiniMaxErrorType.CANCELLED else MiniMaxErrorType.INTERRUPTED
+                        }
+                        else -> MiniMaxErrorType.NETWORK
+                    }
+
+                    AppDiagnostics.event(DiagnosticEvent.AI_CHAT, DiagnosticOutcome.FAILED, error = e, httpMethod = "POST")
+                    callback(
+                        MiniMaxChatResult.Failure(
+                            type = errorType,
+                            detail = e.localizedMessage
+                        )
+                    )
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    activeCall.compareAndSet(call, null)
+
+                    if (handle.isCancelled()) {
+                        callback(MiniMaxChatResult.Failure(MiniMaxErrorType.CANCELLED))
+                        response.close()
+                        return
+                    }
+
+                    response.use { resp ->
+                        if (!resp.isSuccessful) {
+                            handleHttpError(resp, callback)
+                            return
+                        }
+
+                        val body = resp.body
+                        if (body == null) {
+                            callback(MiniMaxChatResult.Failure(MiniMaxErrorType.EMPTY_REPLY))
+                            return
+                        }
+
+                        handleSuccessBody(body.source(), callback, handle)
+                    }
+                }
+            })
+        }
+        if (!enqueued) {
+            activeCall.compareAndSet(call, null)
+            call.cancel()
+        }
     }
 
     fun cancel() {
@@ -373,6 +523,7 @@ class MiniMaxClient(
 
     private companion object {
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        val VISION_BODY_EXECUTOR: ExecutorService = Executors.newSingleThreadExecutor()
 
         val DEFAULT_CLIENT = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

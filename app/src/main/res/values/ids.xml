@@ -8,4 +8,32 @@
     <item name="navigation_preview_shell" type="id" />
     <item name="navigation_preview_dock" type="id" />
     <item name="navigation_preview_ai" type="id" />
+    <item name="recycler_ai_clarification_categories" type="id" />
+    <item name="edit_ai_clarification_category_search" type="id" />
+    <item name="button_ai_clarification_category_clear_search" type="id" />
+    <item name="text_ai_clarification_category_empty" type="id" />
+    <item name="ai_clarification_type_expense" type="id" />
+    <item name="ai_clarification_type_income" type="id" />
+    <item name="ai_clarification_type_transfer" type="id" />
+    <item name="button_ai_clarification_edit_recognized" type="id" />
+    <item name="ai_clarification_edit_amount" type="id" />
+    <item name="ai_clarification_edit_date" type="id" />
+    <item name="ai_clarification_edit_type" type="id" />
+    <item name="ai_clarification_edit_description" type="id" />
+    <item name="ai_clarification_edit_category" type="id" />
+    <item name="ai_clarification_edit_asset" type="id" />
+    <item name="edit_ai_clarification_amount" type="id" />
+    <item name="edit_ai_clarification_description" type="id" />
+    <item name="button_ai_record_edit" type="id" />
+    <item name="scroll_ai_record_edit" type="id" />
+    <item name="layout_ai_record_edit_rows" type="id" />
+    <item name="text_ai_record_edit_error" type="id" />
+    <item name="ai_preview_edit_type_row" type="id" />
+    <item name="ai_preview_edit_date_row" type="id" />
+    <item name="ai_preview_edit_amount_row" type="id" />
+    <item name="ai_preview_edit_description_row" type="id" />
+    <item name="ai_preview_edit_category_row" type="id" />
+    <item name="ai_preview_edit_asset_row" type="id" />
+    <item name="ai_preview_edit_destination_row" type="id" />
+    <item name="ai_preview_edit_fee_row" type="id" />
 </resources>

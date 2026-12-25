@@ -16,3 +16,6 @@
 - 不新增 Provider 选择、AI 财务工具、数据库迁移或自动对话测试。默认仅修改及静态复核；构建、测试、安装须另行明确要求。
 
 接口参考：[OpenAI 模型列表](https://developers.openai.com/api/reference/resources/models/methods/list)、[MiniMax OpenAI 兼容模型列表](https://platform.minimax.cn/docs/api-reference/models/openai/list-models)。
+
+
+2026-12-25 补充（设置窗口上限的只读复用）：模型列表响应 `data[]` 可带可选 `context_window` 与 `max_output_tokens`。仍只由用户点击显式触发、只发送到已配置服务端点与现行授权 Key，不新增第三方、不读取网页、不携带聊天/财务数据；不硬编码型号表。`context_window` 仅作为上下文设置页“窗口上限”的手动填写辅助，需精确模型匹配、正数且在合理范围（1,024–10,000,000 tokens），缺失/非法/失败保留手动值；`max_output_tokens` 仅作为参考说明，不能当作压缩后保留目标或实际预留量。非官方兼容端点来源显示为所配置服务，不能宣称官方；压缩后保留目标由本机按触发值自动计算，不手填也不从接口获取。真实服务响应、应用内按钮与窗口估算仍待授权测试验证。

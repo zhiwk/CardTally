@@ -2,8 +2,10 @@ package com.example.cardtally.model
 
 /** Local-only presentation/state for a new-record clarification (never an execution grant). */
 enum class AiClarificationAction {
+    EDIT_RECOGNIZED_FIELDS,
     CONFIRM_AMOUNT_HINT,
     EDIT_AMOUNT,
+    EDIT_DESCRIPTION,
     CHOOSE_ASSET,
     CHOOSE_NO_ASSET,
     CHOOSE_DESTINATION_ASSET,
@@ -31,7 +33,14 @@ data class AiClarificationCard(
     val date: String? = null,
     val categoryId: Long? = null,
     val categoryPath: String? = null,
+    /** Unbound, model-read category label; never accepted as a local category ID. */
+    val categoryHint: String? = null,
     val categoryIcon: String? = null,
+    /** Local semantic recommendation; never a model-provided or execution-authorizing ID. */
+    val categorySuggested: Boolean = false,
+    /** Local-only candidate ordering for an ambiguous but relevant category choice. */
+    val categorySuggestionIds: List<Long> = emptyList(),
+    val categorySuggestionPaths: List<String> = emptyList(),
     val description: String? = null,
     val amount: String? = null,
     val amountHint: String? = null,
@@ -42,7 +51,9 @@ data class AiClarificationCard(
     val destinationAssetName: String? = null,
     val fee: String = "0.00",
     val paymentHint: String? = null,
-    val question: String? = null
+    val question: String? = null,
+    /** Identifies a validated single-image candidate; no image or URI is retained. */
+    val isVisionCandidate: Boolean = false
 ) {
     fun missingFields(): List<AiClarificationField> {
         val result = mutableListOf<AiClarificationField>()

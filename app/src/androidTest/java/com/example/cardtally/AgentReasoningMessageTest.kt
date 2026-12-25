@@ -1,5 +1,6 @@
 package com.example.cardtally
 
+import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Spanned
@@ -33,6 +34,8 @@ import com.example.cardtally.model.AiRecordSnapshot
 import com.example.cardtally.model.AiToolCard
 import com.example.cardtally.model.AiToolCardType
 import com.example.cardtally.model.AiToolStatus
+import com.example.cardtally.util.AiChatThumbnailCoordinator
+import com.example.cardtally.util.AiChatThumbnailStore
 import com.example.cardtally.util.ThemeColorHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -783,7 +786,7 @@ class AgentReasoningMessageTest {
             )
             assertDirect(AiChatMessage(
                 role = AiChatRole.ASSISTANT, content = "$receipt\n\n建议 **少花钱**",
-                analysis = AiChatAnalysis(receipt.length, "范围：2026-12-01 至 2026-12-10"),
+                analysis = AiChatAnalysis(receipt.length, "范围：2026-12-01 至 2026-12-10", partial = true),
                 isLocalOnly = true,
                 toolCards = listOf(AiToolCard(
                     AiToolCardType.QUERY, AiToolStatus.SUCCESS, query = partialQuery
@@ -2155,6 +2158,241 @@ class AgentReasoningMessageTest {
             assertTrue(rendered.contains("• 单独；一行"))
             assertTrue("fenced code keeps literal pipe text", rendered.contains("a | b"))
             assertFalse(rendered.contains("```"))
+        }
+    }
+
+    @Test
+    fun userThumbnailAndClarificationRows_areDiscoverableClickableAndFailClosed() {
+        instrumentation.runOnMainSync {
+            val target = instrumentation.targetContext
+            val token = requireNotNull(AiChatThumbnailStore.save(target, byteArrayOf(1, 2, 3)))
+            try {
+                var openedToken: String? = null
+                val thumbnailAdapter = AgentChatAdapter(onOpenImage = { openedToken = it })
+                val holder = bindWithAdapter(
+                    themedContext(), thumbnailAdapter,
+                    AiChatMessage(
+                        id = 901L, role = AiChatRole.USER, content = "看图",
+                        localThumbnail = token
+                    )
+                )
+                assertEquals(View.VISIBLE, holder.layoutUserThumbnail.visibility)
+                assertTrue(holder.cardUserThumbnail.isClickable)
+                assertTrue(holder.cardUserThumbnail.isFocusable)
+                assertTrue(holder.cardUserThumbnail.contentDescription.toString().isNotBlank())
+                holder.cardUserThumbnail.performClick()
+                assertEquals(token, openedToken)
+
+                AiChatThumbnailStore.delete(target, token)
+                val missingHolder = bindWithAdapter(
+                    themedContext(), thumbnailAdapter,
+                    AiChatMessage(
+                        id = 902L, role = AiChatRole.USER, content = "看图",
+                        localThumbnail = token
+                    )
+                )
+                assertEquals(View.GONE, missingHolder.layoutUserThumbnail.visibility)
+
+                val pendingBitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+                var openedPending: Bitmap? = null
+                val pendingAdapter = AgentChatAdapter(
+                    onOpenPendingImage = { openedPending = it }
+                )
+                val pendingMessage = AiChatMessage(
+                    id = 904L, role = AiChatRole.USER, content = "刚发送的图"
+                )
+                pendingAdapter.submitMessages(listOf(pendingMessage))
+                pendingAdapter.setPendingUserThumbnail(904L, pendingBitmap)
+                val pendingParent = FrameLayout(themedContext())
+                val pendingHolder = pendingAdapter.onCreateViewHolder(pendingParent, 0)
+                pendingAdapter.onBindViewHolder(pendingHolder, 0)
+                assertEquals(View.VISIBLE, pendingHolder.layoutUserThumbnail.visibility)
+                assertTrue(pendingHolder.cardUserThumbnail.isClickable)
+                pendingHolder.cardUserThumbnail.performClick()
+                assertTrue("pending memory thumbnail opens locally",
+                    openedPending === pendingBitmap)
+                pendingAdapter.clearPendingThumbnails()
+
+                val coordinatorBitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+                var openedCoordinator: Bitmap? = null
+                AiChatThumbnailCoordinator.rememberPendingPreview(77L, 907L, coordinatorBitmap)
+                try {
+                    val coordinatorAdapter = AgentChatAdapter(
+                        onOpenPendingImage = { openedCoordinator = it }
+                    )
+                    val coordinatorHolder = bindWithAdapter(
+                        themedContext(), coordinatorAdapter,
+                        AiChatMessage(
+                            id = 907L, sessionId = 77L, role = AiChatRole.USER,
+                            content = "重进会话后的待绑定图"
+                        )
+                    )
+                    assertEquals("new view sees a global pending preview immediately",
+                        View.VISIBLE, coordinatorHolder.layoutUserThumbnail.visibility)
+                    coordinatorHolder.cardUserThumbnail.performClick()
+                    assertTrue(openedCoordinator === coordinatorBitmap)
+                } finally {
+                    AiChatThumbnailCoordinator.cancelPendingForSession(77L)
+                }
+
+                val existingToken = requireNotNull(
+                    AiChatThumbnailStore.save(target, byteArrayOf(3, 3, 3))
+                )
+                try {
+                    var openedExistingToken: String? = null
+                    val existingAdapter = AgentChatAdapter(onOpenImage = { openedExistingToken = it })
+                    AiChatThumbnailCoordinator.rememberPendingPreview(78L, 909L, coordinatorBitmap)
+                    AiChatThumbnailCoordinator.cancelPendingForSession(78L)
+                    val existingHolder = bindWithAdapter(
+                        themedContext(), existingAdapter,
+                        AiChatMessage(
+                            id = 909L, sessionId = 78L, role = AiChatRole.USER,
+                            content = "已有图片", localThumbnail = existingToken
+                        )
+                    )
+                    assertEquals(View.VISIBLE, existingHolder.layoutUserThumbnail.visibility)
+                    existingHolder.cardUserThumbnail.performClick()
+                    assertEquals(existingToken, openedExistingToken)
+                    assertNotNull("cancelling pending leaves the existing thumbnail untouched",
+                        AiChatThumbnailStore.file(target, existingToken))
+                } finally {
+                    AiChatThumbnailCoordinator.cancelPendingForSession(78L)
+                    AiChatThumbnailStore.delete(target, existingToken)
+                }
+
+                val card = AiClarificationCard(
+                    id = "clarify-rows", ledgerId = 1L, sessionId = 1L, createdAtMillis = 1L,
+                    type = 0, categoryHint = "餐饮美食"
+                )
+                val actions = mutableListOf<AiClarificationAction>()
+                val clarificationAdapter = AgentChatAdapter(
+                    onClarificationAction = { _, action -> actions += action },
+                    isClarificationActive = { true },
+                    nowMillis = { 2L }
+                )
+                val message = AiChatMessage(
+                    id = 903L, role = AiChatRole.ASSISTANT, content = "",
+                    isLocalOnly = true, clarification = card
+                )
+                val clarifyHolder = bindWithAdapter(themedContext(), clarificationAdapter, message)
+                val cardView = clarifyHolder.layoutRecordCards.getChildAt(0)
+                val fields = cardView.findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+                val missing = card.missingFields()
+                assertEquals(missing.size, fields.childCount)
+                val minTouch = (48 * target.resources.displayMetrics.density).toInt()
+                missing.forEachIndexed { index, _ ->
+                    val row = fields.getChildAt(index)
+                    assertTrue("missing row must be clickable", row.isClickable)
+                    assertTrue("missing row must be focusable", row.isFocusable)
+                    assertTrue("missing row must keep a 48dp target", row.minimumHeight >= minTouch)
+                    assertTrue("missing row needs an accessible description",
+                        row.contentDescription.toString().contains("选择"))
+                    row.performClick()
+                }
+                assertEquals(
+                    listOf(
+                        AiClarificationAction.CHOOSE_ASSET,
+                        AiClarificationAction.EDIT_AMOUNT,
+                        AiClarificationAction.CHOOSE_CATEGORY,
+                        AiClarificationAction.CHOOSE_DATE
+                    ),
+                    actions
+                )
+                val categoryRow = fields.getChildAt(2)
+                assertTrue(categoryRow.findViewById<TextView>(
+                    R.id.text_ai_clarification_field_primary
+                ).text.toString().contains("点此选择分类"))
+
+                actions.clear()
+                val withCandidates = card.copy(
+                    categorySuggestionIds = listOf(9L),
+                    categorySuggestionPaths = listOf("日用购物 / 日用百货")
+                )
+                val candidateHolder = bindWithAdapter(
+                    themedContext(), clarificationAdapter,
+                    message.copy(clarification = withCandidates)
+                )
+                val candidateCard = candidateHolder.layoutRecordCards.getChildAt(0)
+                val candidateFields = candidateCard.findViewById<LinearLayout>(
+                    R.id.layout_ai_clarification_fields
+                )
+                val expectedCandidates = themedContext().getString(
+                    R.string.ai_clarification_category_candidates,
+                    "日用购物 / 日用百货"
+                )
+                assertEquals("candidate paths stay in the picker instead of the card",
+                    missing.size, candidateFields.childCount)
+                assertTrue("candidate paths must not be repeated on the card",
+                    (0 until candidateFields.childCount)
+                        .map { candidateFields.getChildAt(it) }
+                        .filterIsInstance<TextView>()
+                        .none { it.text.toString().contains(expectedCandidates) })
+                candidateFields.getChildAt(2).performClick()
+                assertEquals(listOf(AiClarificationAction.CHOOSE_CATEGORY), actions)
+
+                actions.clear()
+                val typeUnknownCard = card.copy(
+                    id = "clarify-no-type", type = null,
+                    categorySuggestionIds = listOf(9L),
+                    categorySuggestionPaths = listOf("餐饮食品 / 餐饮")
+                )
+                val unknownHolder = bindWithAdapter(
+                    themedContext(), clarificationAdapter,
+                    message.copy(id = 905L, clarification = typeUnknownCard)
+                )
+                val unknownFields = unknownHolder.layoutRecordCards.getChildAt(0)
+                    .findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+                assertEquals(typeUnknownCard.missingFields().size, unknownFields.childCount)
+                val unknownCandidateText = themedContext().getString(
+                    R.string.ai_clarification_category_candidates,
+                    "餐饮食品 / 餐饮"
+                )
+                assertTrue("unknown type never exposes orphan candidate rows",
+                    (0 until unknownFields.childCount)
+                        .map { unknownFields.getChildAt(it) }
+                        .filterIsInstance<TextView>()
+                        .none { it.text.toString() == unknownCandidateText })
+                val typeRow = (0 until unknownFields.childCount)
+                    .map { unknownFields.getChildAt(it) }
+                    .first { child ->
+                        child.findViewById<TextView>(R.id.text_ai_clarification_field_label)
+                            ?.text?.toString() == themedContext().getString(
+                                R.string.ai_clarification_field_type
+                            )
+                    }
+                assertTrue("type row stays actionable", typeRow.isEnabled && typeRow.isClickable)
+
+                val transferHolder = bindWithAdapter(
+                    themedContext(), clarificationAdapter,
+                    message.copy(
+                        id = 906L,
+                        clarification = card.copy(
+                            id = "clarify-transfer", type = 2, categoryId = null,
+                            categorySuggestionIds = emptyList(),
+                            categorySuggestionPaths = emptyList(), assetId = null
+                        )
+                    )
+                )
+                val transferFields = transferHolder.layoutRecordCards.getChildAt(0)
+                    .findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+                val destinationRow = (0 until transferFields.childCount)
+                    .map { transferFields.getChildAt(it) }
+                    .first { child ->
+                        child.findViewById<TextView>(R.id.text_ai_clarification_field_label)
+                            ?.text?.toString() == themedContext().getString(
+                                R.string.ai_clarification_field_destination
+                            )
+                    }
+                assertFalse("destination stays disabled before a source account is selected",
+                    destinationRow.isEnabled)
+                assertFalse(destinationRow.isClickable)
+                assertTrue(destinationRow.contentDescription.toString().contains(
+                    themedContext().getString(R.string.ai_clarification_choose_source_first)
+                ))
+                assertEquals("disabled rows never dispatch clarification actions", 0, actions.size)
+            } finally {
+                AiChatThumbnailStore.delete(target, token)
+            }
         }
     }
 }

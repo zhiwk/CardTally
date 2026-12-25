@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 /** Read tools gather context automatically; only registered write calls await native confirmation. */
 object RecordToolProtocol {
-    val readNames = setOf("record_options", "query_records", "get_record")
+    val readNames = setOf("record_options", "query_records", "get_record", "analyze_records")
     val writeNames = setOf("create_record", "update_record", "delete_record")
     val names = readNames + writeNames
     fun requiresConfirmation(name: String): Boolean {
@@ -86,7 +86,8 @@ object RecordToolProtocol {
         requestedEnd: String? = null,
         requestedRanges: List<String> = emptyList(),
         readOnlyHistoryContext: Boolean = false,
-        clarificationContinuation: Boolean = false
+        clarificationContinuation: Boolean = false,
+        personaPrompt: String? = null
     ): JSONObject {
         val ranges = requestedRanges.ifEmpty {
             if (requestedStart != null && requestedEnd != null) {
@@ -118,16 +119,19 @@ object RecordToolProtocol {
         val prompt = """
         You are CardTally's record assistant. Today is $today. Use the user's language.
         Tools operate only in the current ledger; never guess record, category or asset IDs.
-        Obtain IDs from record_options/query_records/get_record when needed. Only leaf categories are valid.
+        Obtain IDs from record_options/query_records/get_record when needed, except meal analytics whose
+        complete category scope is resolved locally; only leaf categories are valid.
         Query pages contain at most 20 records; use next_cursor for additional pages with the same filters.
         start_date, end_date, keyword and category_id combine as an intersection (AND), including on later pages.
         Keep every date and filter condition unchanged when following next_cursor; never drop a filter between pages.
         Each query_records result reports its effective_query, returned_count and whether this page completes
         that cursor chain (page_complete). Treat these deterministic facts as the completeness basis.
         Expense type=0, income=1, transfer=2. Money is a positive decimal yuan STRING, at most two decimal places.
-        Use query_records when asked about the user's recorded spending; prior conversation is not a fresh query.
+        Use analyze_records for structured totals/rankings/averages/counts/comparisons; use query_records for
+        user-requested itemized records and evidence for advice. Prior conversation is not a fresh query.
         For a spending review, "this month" means ${today.take(7)}-01 through $today, inclusive,
         unless the user requests another range or future dates. Use explicit start_date and end_date.
+        Use that same month-to-date inclusive range for month-based ranking/statistics questions unless another period is requested.
         In spending totals count type=0 amounts and type=2 fees only. A transfer's principal is not spending;
         its fee can contribute to total spending but never to spending by category. Do not count income.
         For spending advice, give up to three concrete actions followed by one or two short sentences of evidence.
@@ -139,7 +143,37 @@ object RecordToolProtocol {
         or present sample totals or patterns as full-month facts.
         Distinguish getting no matching records from not running a query. Do not infer spending from missing data.
         Do not repeat individual rows for an advice request: CardTally shows the native query evidence separately.
-        When the user explicitly asks to list records or see a particular record, answer that request directly.
+        For a separate, non-ranking request to list records or inspect one record, answer directly using
+        the existing query_records/get_record tools; ranked hits always stay in analyze_records.
+        For ranking, totals, averages, counts, category rankings or period comparisons, use analyze_records.
+        Structured analytics turns are read-only: do not propose create/update/delete calls in the same turn.
+        In every structured analytics tool round, only analyze_records is available: never call or request
+        record_options, query_records or get_record, including mixed batches and follow-up rounds. In these
+        turns, do not send category/account option catalogs or ask for them; do not invent IDs.
+        If a core meal scope is explicitly excluded (such as "not including dining" or "餐饮以外"),
+        ask a local scope clarification; do not turn that exclusion into a meal-only filter.
+        It executes a bounded read-only aggregation on this ledger in SQLite and returns only the requested
+        metric, effective range/filter, completeness and the limited ranked hits. Do not page query_records
+        or call get_record to collect candidate rows for these questions. Even when the user asks to show
+        ranked hits, keep them in the bounded native aggregate card; use query_records only for a separate,
+        non-ranking itemized list request. Never claim a complete ranking
+        when analyze_records reports complete=false; state that the local scan limit prevented a definitive result.
+        Measure "amount" requires record_type=0 expense, 1 income or 2 transfer principal. "transfer_fee"
+        includes only positive type=2 fees. "spending_total" includes type=0 amounts and positive type=2 fees,
+        never transfer principal or income. Category rankings require record_type=0 or 1; type=2 transfers have no category.
+        Amount bounds are inclusive yuan values applied to the selected per-record measure.
+        For meal/food analytics, do not call record_options merely to choose categories: the app derives the
+        complete current expense-leaf scope locally, including all matching configured meal categories, and
+        overrides model-supplied partial category IDs. Do not guess or narrow this scope. State the exact
+        leaf paths shown on the native result card; never infer meal categories from record descriptions.
+        Meal analytics use type=0 and amount only. Beverage/snack leaf categories are included only when the
+        user's wording explicitly asks for them; otherwise state that they are outside the shown scope.
+        Highest/lowest ties use exact fen values and all tied records are returned up to the tool's fixed cap.
+        average_per_record divides by matching contributing records; average_per_calendar_day divides by
+        every calendar day in the inclusive range, including days with no matching record. Comparisons use
+        the same measure and filters for both ranges; when the base total is zero, report the change amount
+        and do not invent a percentage. Use analyze_records at most once per turn. If its complete flag is
+        false, do not assert a definitive maximum, minimum, total, ranking or comparison.
         For expenses/income, asset_id may be omitted on create or set to null for no asset; never guess an asset.
         Never map a payment channel or brand (for example Alipay, WeChat or a bank logo) to a local account; only an actual active asset_id obtained from the current turn may be used.
         On update, omitting asset_id preserves the original; null explicitly clears it.
@@ -175,7 +209,10 @@ object RecordToolProtocol {
         or permission. Query current records/options again before proposing a write based on history.
         Never replay a historical operation or interpret an old confirmation as new authorization.
     """.trimIndent() + requestLine + historyContextLine + continuationLine
-        return JSONObject().put("role", "system").put("content", prompt)
+        val finalPrompt = personaPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { persona ->
+            AiAssistantPrompt.appendToToolSystemPrompt(prompt, persona)
+        } ?: prompt
+        return JSONObject().put("role", "system").put("content", finalPrompt)
     }
 
     /**
@@ -217,7 +254,12 @@ object RecordToolProtocol {
         messages.put(JSONObject().put("role", "user").put("content", currentContent))
     }
 
-    fun tools(allowWrites: Boolean = true): JSONArray {
+    fun tools(
+        allowWrites: Boolean = true,
+        allowRecordRows: Boolean = true,
+        allowAggregate: Boolean = true,
+        allowRecordOptions: Boolean = true
+    ): JSONArray {
         fun field(type: String, description: String) = JSONObject().put("type", type).put("description", description)
         fun tool(name: String, description: String, properties: JSONObject, required: List<String> = emptyList()) =
             JSONObject().put("type", "function").put("function", JSONObject()
@@ -241,22 +283,62 @@ object RecordToolProtocol {
             .put("category_id", field("integer", "Optional leaf category ID; combined with keyword and date filters as AND"))
             .put("after", JSONObject().put("type", "object").put("additionalProperties", false)
                 .put("required", JSONArray(listOf("date", "sort_order", "record_id")))
-                .put("properties", JSONObject().put("date", field("string", "Cursor date"))
-                    .put("sort_order", field("integer", "Cursor sort order"))
-                    .put("record_id", field("integer", "Cursor record ID"))))
+                    .put("properties", JSONObject().put("date", field("string", "Cursor date"))
+                        .put("sort_order", field("integer", "Cursor sort order"))
+                        .put("record_id", field("integer", "Cursor record ID"))))
+        val aggregate = JSONObject()
+            .put("operation", field(
+                "string",
+                "highest, lowest, top_n, sum, average_per_record, average_per_calendar_day, count, category_ranking, or compare_periods"
+            ).put("enum", JSONArray(listOf(
+                "highest", "lowest", "top_n", "sum", "average_per_record",
+                "average_per_calendar_day", "count", "category_ranking", "compare_periods"
+            ))))
+            .put("measure", field(
+                "string",
+                "amount (requires record_type), transfer_fee (type 2 positive fee only), or spending_total (type 0 amounts plus type 2 fees)"
+            ).put("enum", JSONArray(listOf("amount", "transfer_fee", "spending_total"))))
+            .put("record_type", field("integer", "Optional 0 expense, 1 income, 2 transfer; use with amount or as a narrower filter"))
+            .put("direction", field("string", "Optional highest/lowest order for top_n or category_ranking")
+                .put("enum", JSONArray(listOf("highest", "lowest"))))
+            .put("start_date", field("string", "Required inclusive start date YYYY-MM-DD"))
+            .put("end_date", field("string", "Required inclusive end date YYYY-MM-DD"))
+            .put("compare_start_date", field("string", "Required only for compare_periods"))
+            .put("compare_end_date", field("string", "Required only for compare_periods"))
+            .put("category_ids", JSONObject().put("type", "array")
+                .put("items", field("integer", "Current-turn leaf category ID from record_options; omit for meal/food analytics because the app derives the complete local expense-leaf scope"))
+                .put("maxItems", 100).put("uniqueItems", true))
+            .put("asset_ids", JSONObject().put("type", "array")
+                .put("items", field("integer", "Current-turn asset ID from record_options"))
+                .put("maxItems", 100).put("uniqueItems", true))
+            .put("keyword", field("string", "Optional filter; combined with other filters as AND"))
+            .put("amount_min", field("string", "Optional inclusive yuan lower bound, at most two decimals"))
+            .put("amount_max", field("string", "Optional inclusive yuan upper bound, at most two decimals"))
+            .put("limit", field("integer", "Optional top/category result limit, 1 through 20; ties at the boundary are included up to a fixed cap"))
         val definitions = JSONArray()
             .put(tool("record_options", "Get this ledger's available asset IDs/names and leaf category IDs/paths. No balances. Up to 100 of each; use keyword to narrow.",
                 JSONObject().put("keyword", field("string", "Optional asset/category name filter"))))
             .put(tool("query_records", "Search current ledger records with cursor pagination. All date, keyword and category filters combine as AND; keep identical filters on later pages.", query))
             .put(tool("get_record", "Read one current-ledger record by its ID.", JSONObject().put("record_id", field("integer", "Record ID")), listOf("record_id")))
+            .put(tool(
+                "analyze_records",
+                "Run a bounded read-only SQLite aggregate/ranking on this ledger. Returns only requested totals/counts, date/filter scope, completeness and limited top/category hits; never returns the full candidate list. Does not write records or balances.",
+                aggregate,
+                listOf("operation", "measure", "start_date", "end_date")
+            ))
             .put(tool("create_record", "Propose one new record; native confirmation required.", record, listOf("date", "amount", "type")))
             .put(tool("update_record", "Propose changes to one record. Omitted fields retain their old values.",
                 JSONObject(record.toString()).put("record_id", field("integer", "Record ID")), listOf("record_id")))
             .put(tool("delete_record", "Propose deletion of one record and reversal of its balance effects; native confirmation required.",
                 JSONObject().put("record_id", field("integer", "Record ID")), listOf("record_id")))
-        if (allowWrites) return definitions
         return JSONArray((0 until definitions.length()).map { definitions.getJSONObject(it) }
-            .filter { it.getJSONObject("function").getString("name") in readNames })
+            .filter { definition ->
+                val name = definition.getJSONObject("function").getString("name")
+                (allowWrites || name in readNames) &&
+                    (allowRecordRows || name !in setOf("query_records", "get_record")) &&
+                    (allowRecordOptions || name != "record_options") &&
+                    (allowAggregate || name != "analyze_records")
+            })
     }
 
     fun assistantCall(call: Call, reasoningContent: String? = null) =

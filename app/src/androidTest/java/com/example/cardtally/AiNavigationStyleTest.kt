@@ -32,6 +32,7 @@ import com.example.cardtally.util.RecordEntryMode
 import com.example.cardtally.util.RecordEntryModePreferences
 import com.example.cardtally.util.StartupDestination
 import com.example.cardtally.util.StartupDestinationPreferences
+import com.example.cardtally.view.ElasticBottomNavigationView
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -575,7 +576,7 @@ class AiNavigationStyleTest {
                 instrumentation.waitForIdleSync()
                 var separateMenuWidth = 0
                 scenario.onActivity { activity ->
-                    val nav = activity.findViewById<BottomNavigationView>(R.id.bottom_navigation)
+                    val nav = activity.findViewById<ElasticBottomNavigationView>(R.id.bottom_navigation)
                     val menu = nav as View
                     val circle = activity.findViewById<View>(R.id.ai_navigation_button)
                     val shell = activity.findViewById<View>(R.id.nav_shell)
