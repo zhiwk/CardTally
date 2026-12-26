@@ -1778,17 +1778,20 @@ class AgentReasoningMessageTest {
                 adapterContext.getString(R.string.ai_clarification_action_choose_asset),
                 assetRow.findViewById<TextView>(R.id.text_ai_clarification_field_primary).text.toString()
             )
-            val noAsset = assetRow.findViewById<TextView>(R.id.text_ai_clarification_field_secondary)
-            assertEquals(View.VISIBLE, noAsset.visibility)
             assertEquals(
-                adapterContext.getString(R.string.ai_clarification_action_no_asset),
-                noAsset.text.toString()
+                View.GONE,
+                assetRow.findViewById<View>(R.id.text_ai_clarification_field_secondary).visibility
             )
             assetRow.findViewById<View>(R.id.text_ai_clarification_field_primary).performClick()
             assertEquals("clarify-1", clickedCardId)
             assertEquals(AiClarificationAction.CHOOSE_ASSET, clickedAction)
-            noAsset.performClick()
-            assertEquals(AiClarificationAction.CHOOSE_NO_ASSET, clickedAction)
+            clickedAction = null
+            assetRow.performClick()
+            assertEquals("clarify-1", clickedCardId)
+            assertEquals(AiClarificationAction.CHOOSE_ASSET, clickedAction)
+            clickedAction = null
+            assetRow.findViewById<View>(R.id.image_ai_clarification_field_chevron).performClick()
+            assertEquals(AiClarificationAction.CHOOSE_ASSET, clickedAction)
             val amountRow = fields.getChildAt(1)
             assertEquals(
                 adapterContext.getString(R.string.ai_clarification_field_amount),
@@ -1840,12 +1843,65 @@ class AgentReasoningMessageTest {
                 adapterContext.getString(R.string.ai_clarification_ready),
                 completeCard.findViewById<TextView>(R.id.text_ai_clarification_remaining).text.toString()
             )
-            assertEquals(View.GONE, completeCard.findViewById<View>(R.id.layout_ai_clarification_fields).visibility)
+            val completeFields = completeCard.findViewById<LinearLayout>(
+                R.id.layout_ai_clarification_fields
+            )
+            assertEquals(View.VISIBLE, completeFields.visibility)
+            assertEquals(1, completeFields.childCount)
+            val completeAssetRow = completeFields.getChildAt(0)
+            assertEquals(
+                "支付宝",
+                completeAssetRow.findViewById<TextView>(
+                    R.id.text_ai_clarification_field_primary
+                ).text.toString()
+            )
+            assertEquals(
+                View.GONE,
+                completeAssetRow.findViewById<View>(
+                    R.id.text_ai_clarification_field_secondary
+                ).visibility
+            )
+            clickedAction = null
+            completeAssetRow.performClick()
+            assertEquals(AiClarificationAction.CHOOSE_ASSET, clickedAction)
             val readyPreview = completeCard.findViewById<View>(R.id.button_ai_clarification_preview)
             assertTrue(readyPreview.isEnabled)
             clickedAction = null
             readyPreview.performClick()
             assertEquals(AiClarificationAction.PREVIEW, clickedAction)
+
+            val unlinked = card.copy(
+                amount = "6.00", amountHint = null, assetId = null, assetName = null,
+                assetResolved = true
+            )
+            val unlinkedHolder = bindWithAdapter(
+                adapterContext, completeAdapter, message.copy(clarification = unlinked)
+            )
+            val unlinkedCard = unlinkedHolder.layoutRecordCards.getChildAt(0)
+            val unlinkedFields = unlinkedCard.findViewById<LinearLayout>(
+                R.id.layout_ai_clarification_fields
+            )
+            assertEquals(View.VISIBLE, unlinkedFields.visibility)
+            assertEquals(1, unlinkedFields.childCount)
+            val unlinkedAssetRow = unlinkedFields.getChildAt(0)
+            assertEquals(
+                adapterContext.getString(R.string.ai_preview_edit_unlinked),
+                unlinkedAssetRow.findViewById<TextView>(
+                    R.id.text_ai_clarification_field_primary
+                ).text.toString()
+            )
+            assertEquals(
+                View.GONE,
+                unlinkedAssetRow.findViewById<View>(
+                    R.id.text_ai_clarification_field_secondary
+                ).visibility
+            )
+            clickedAction = null
+            unlinkedAssetRow.performClick()
+            assertEquals(AiClarificationAction.CHOOSE_ASSET, clickedAction)
+            assertTrue(unlinkedCard.findViewById<View>(
+                R.id.button_ai_clarification_preview
+            ).isEnabled)
 
             val inactiveAdapter = AgentChatAdapter(
                 isClarificationActive = { false },

@@ -928,13 +928,32 @@ class AgentSendLifecycleTest {
                 val assetRow = requireNotNull(
                     clarificationFieldRow(cardView, context.getString(R.string.ai_clarification_field_asset))
                 )
-                assetRow.findViewById<View>(R.id.text_ai_clarification_field_secondary).performClick()
+                assertEquals(
+                    View.GONE,
+                    assetRow.findViewById<View>(R.id.text_ai_clarification_field_secondary).visibility
+                )
+                assetRow.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(currentAgent(activity).childFragmentManager
+                    .findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG))
+                val none = requireNotNull(
+                    picker.requireView().findViewById<View>(R.id.button_record_asset_none)
+                )
+                assertEquals(
+                    context.getString(R.string.ai_preview_edit_unlinked),
+                    none.findViewById<TextView>(R.id.text_default_asset_name).text.toString()
+                )
+                none.performClick()
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val card = requireNotNull(agent.clarificationSnapshotForTest())
                 assertTrue(card.isComplete())
+                assertTrue(card.assetResolved)
+                assertNull(card.assetId)
                 assertTrue(clarificationCardView(agent)!!
                     .findViewById<View>(R.id.button_ai_clarification_preview).isEnabled)
                 assertEquals("local edits never send another vision request", 1, sender.visionMessages?.size)
@@ -3318,9 +3337,15 @@ class AgentSendLifecycleTest {
                 assertNull(updated.amount)
                 val cardView = clarificationCardView(agent)!!
                 val fields = cardView.findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
-                assertEquals(1, fields.childCount)
+                assertEquals(2, fields.childCount)
+                assertEquals(
+                    "支付宝零钱",
+                    fields.getChildAt(0).findViewById<TextView>(
+                        R.id.text_ai_clarification_field_primary
+                    ).text.toString()
+                )
                 assertFalse(cardView.findViewById<View>(R.id.button_ai_clarification_preview).isEnabled)
-                fields.getChildAt(0).findViewById<View>(R.id.text_ai_clarification_field_primary).performClick()
+                fields.getChildAt(1).findViewById<View>(R.id.text_ai_clarification_field_primary).performClick()
             }
             instrumentation.waitForIdleSync()
             DatabaseHelper(context).use { helper ->
@@ -3334,7 +3359,15 @@ class AgentSendLifecycleTest {
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val cardView = clarificationCardView(agent)!!
-                assertEquals(View.GONE, cardView.findViewById<View>(R.id.layout_ai_clarification_fields).visibility)
+                val fields = cardView.findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+                assertEquals(View.VISIBLE, fields.visibility)
+                assertEquals(1, fields.childCount)
+                assertEquals(
+                    "支付宝零钱",
+                    fields.getChildAt(0).findViewById<TextView>(
+                        R.id.text_ai_clarification_field_primary
+                    ).text.toString()
+                )
                 val preview = cardView.findViewById<View>(R.id.button_ai_clarification_preview)
                 assertTrue(preview.isEnabled)
                 preview.performClick()
@@ -3587,15 +3620,71 @@ class AgentSendLifecycleTest {
                 preview.performClick()
                 assertFalse(agent.isSending)
                 val fields = cardView.findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
-                fields.getChildAt(0).findViewById<View>(R.id.text_ai_clarification_field_secondary).performClick()
+                fields.getChildAt(0).performClick()
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
-                val fields = clarificationCardView(agent)!!
-                    .findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
-                assertEquals(1, fields.childCount)
-                fields.getChildAt(0).findViewById<View>(R.id.text_ai_clarification_field_primary).performClick()
+                val picker = requireNotNull(agent.childFragmentManager
+                    .findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG)) {
+                    "asset row must open the shared asset picker"
+                }
+                val none = requireNotNull(
+                    picker.requireView().findViewById<View>(R.id.button_record_asset_none)
+                )
+                assertEquals(
+                    context.getString(R.string.ai_preview_edit_unlinked),
+                    none.findViewById<TextView>(R.id.text_default_asset_name).text.toString()
+                )
+                assertFalse("unselected account must not preselect unlinked", none.isSelected)
+                picker.cancel()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest())
+                assertNull(card.assetId)
+                assertFalse("cancelled picker must keep the unresolved account", card.assetResolved)
+                val cardView = clarificationCardView(agent)!!
+                val preview = cardView.findViewById<View>(R.id.button_ai_clarification_preview)
+                assertFalse("cancelled picker must keep preview locked", preview.isEnabled)
+                val fields = cardView.findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+                assertEquals(2, fields.childCount)
+                assertEquals(
+                    context.getString(R.string.ai_clarification_action_choose_asset),
+                    fields.getChildAt(0).findViewById<TextView>(
+                        R.id.text_ai_clarification_field_primary
+                    ).text.toString()
+                )
+                fields.getChildAt(0).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(currentAgent(activity).childFragmentManager
+                    .findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG))
+                val none = requireNotNull(
+                    picker.requireView().findViewById<View>(R.id.button_record_asset_none)
+                )
+                assertFalse(none.isSelected)
+                none.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val card = requireNotNull(agent.clarificationSnapshotForTest())
+                assertNull(card.assetId)
+                assertTrue("explicit panel choice must resolve as unlinked", card.assetResolved)
+                val cardView = clarificationCardView(agent)!!
+                assertFalse(cardView.findViewById<View>(R.id.button_ai_clarification_preview).isEnabled)
+                val fields = cardView.findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+                assertEquals(2, fields.childCount)
+                assertEquals(
+                    context.getString(R.string.ai_preview_edit_unlinked),
+                    fields.getChildAt(0).findViewById<TextView>(
+                        R.id.text_ai_clarification_field_primary
+                    ).text.toString()
+                )
+                fields.getChildAt(1).findViewById<View>(R.id.text_ai_clarification_field_primary).performClick()
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
@@ -3785,7 +3874,15 @@ class AgentSendLifecycleTest {
                 assertEquals(1, card.missingFields().size)
                 val fields = clarificationCardView(agent)!!
                     .findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
-                fields.getChildAt(0).findViewById<View>(R.id.text_ai_clarification_field_secondary).performClick()
+                fields.getChildAt(0).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(currentAgent(activity).childFragmentManager
+                    .findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG))
+                requireNotNull(
+                    picker.requireView().findViewById<View>(R.id.button_record_asset_none)
+                ).performClick()
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
@@ -3843,7 +3940,15 @@ class AgentSendLifecycleTest {
                 val agent = currentAgent(activity)
                 val fields = clarificationCardView(agent)!!
                     .findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
-                fields.getChildAt(0).findViewById<View>(R.id.text_ai_clarification_field_secondary).performClick()
+                fields.getChildAt(0).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(currentAgent(activity).childFragmentManager
+                    .findFragmentByTag(RecordAssetPickerBottomSheetFragment.TAG))
+                requireNotNull(
+                    picker.requireView().findViewById<View>(R.id.button_record_asset_none)
+                ).performClick()
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->

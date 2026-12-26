@@ -81,6 +81,7 @@ import com.example.cardtally.util.AiChatArchiveGuard
 import com.example.cardtally.util.AiChatThumbnailCoordinator
 import com.example.cardtally.util.AiChatThumbnailLoader
 import com.example.cardtally.util.AiChatThumbnailStore
+import com.example.cardtally.util.AiDirectoryShareConsentDialog
 import com.example.cardtally.util.AiRecordAnchor
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.CategorySheetUi
@@ -1149,34 +1150,28 @@ class AgentFragment : Fragment() {
     private fun showTextDirectorySendConsent(config: MiniMaxConfig, ledgerId: Long) {
         if (!isAdded || textDirectoryConsentDialog?.isShowing == true) return
         val directoryFingerprint = AiRecordLocalDirectory.current(databaseHelper).scopeFingerprint()
-        val dialog = AppDialogs.alertBuilder(requireContext())
-            .setTitle(R.string.ai_directory_share_consent_title)
-            .setMessage(
-                getString(
-                    R.string.ai_directory_share_consent_body,
-                    config.requestUrl,
-                    config.model
-                )
-            )
-            .setPositiveButton(R.string.ai_directory_share_allow) { _, _ ->
-                if (pageLedgerId != ledgerId ||
-                    com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != ledgerId ||
-                    AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) != config ||
-                    !AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
-                    !AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
-                ) return@setPositiveButton
-                AiAssistantSettingsHelper.saveTextDirectoryConsent(
-                    requireContext(), config, ledgerId, true, directoryFingerprint
-                )
-                sendCurrentMessage()
-            }
-            .setNegativeButton(R.string.ai_directory_share_no) { _, _ ->
+        val dialog = AiDirectoryShareConsentDialog.create(
+            requireContext(), config, ledgerId,
+            onAllow = {
+                if (pageLedgerId == ledgerId &&
+                    com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) == ledgerId &&
+                    AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) == config &&
+                    AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) &&
+                    AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
+                ) {
+                    AiAssistantSettingsHelper.saveTextDirectoryConsent(
+                        requireContext(), config, ledgerId, true, directoryFingerprint
+                    )
+                    sendCurrentMessage()
+                }
+            },
+            onDecline = {
                 AiAssistantSettingsHelper.saveTextDirectoryConsent(
                     requireContext(), config, ledgerId, false, directoryFingerprint
                 )
                 sendCurrentMessage()
             }
-            .create()
+        )
         textDirectoryConsentDialog = dialog
         dialog.setOnDismissListener {
             if (textDirectoryConsentDialog === dialog) textDirectoryConsentDialog = null
@@ -1629,11 +1624,6 @@ class AgentFragment : Fragment() {
             AiClarificationAction.EDIT_AMOUNT -> showClarificationAmountDialog(cardId)
             AiClarificationAction.EDIT_DESCRIPTION -> showClarificationDescriptionDialog(cardId)
             AiClarificationAction.CHOOSE_ASSET -> showClarificationAssetPicker(cardId, destination = false)
-            AiClarificationAction.CHOOSE_NO_ASSET -> updateClarificationCard(cardId) {
-                if (it.type == 0 || it.type == 1) {
-                    it.copy(assetId = null, assetName = null, assetResolved = true)
-                } else it
-            }
             AiClarificationAction.CHOOSE_DESTINATION_ASSET -> {
                 if (card.type == 2 && card.assetId == null) {
                     Toast.makeText(
@@ -1920,13 +1910,16 @@ class AgentFragment : Fragment() {
             return
         }
         pendingClarificationAssetCardId = card.id
+        val optionalAsset = !destination && (card.type == 0 || card.type == 1)
         val picker = RecordAssetPickerBottomSheetFragment.newInstance(
             selectDestination = destination,
             excludedAssetId = if (destination) card.assetId else card.destinationAssetId,
             selectedAssetId = if (destination) card.destinationAssetId else card.assetId,
             ledgerId = pageLedgerId,
-            allowNoAsset = !destination && (card.type == 0 || card.type == 1),
-            globalAssetScope = false
+            allowNoAsset = optionalAsset,
+            globalAssetScope = false,
+            noAssetSelected = if (optionalAsset) card.assetId == null && card.assetResolved else null,
+            noAssetLabelRes = if (optionalAsset) R.string.ai_preview_edit_unlinked else null
         )
         try {
             picker.showNow(childFragmentManager, RecordAssetPickerBottomSheetFragment.TAG)
@@ -2428,13 +2421,16 @@ class AgentFragment : Fragment() {
         val sourceId = session.arguments.optLong("asset_id", -1L).takeIf { it > 0L }
         val destinationId = session.arguments.optLong("destination_asset_id", -1L).takeIf { it > 0L }
         pendingCreateEditAsset = PendingCreateEditAsset(session, destination)
+        val optionalAsset = !destination && type != 2
         val picker = RecordAssetPickerBottomSheetFragment.newInstance(
             selectDestination = destination,
             excludedAssetId = if (destination) sourceId else destinationId,
             selectedAssetId = if (destination) destinationId else sourceId,
             ledgerId = pageLedgerId,
-            allowNoAsset = !destination && type != 2,
-            globalAssetScope = false
+            allowNoAsset = optionalAsset,
+            globalAssetScope = false,
+            noAssetSelected = if (optionalAsset) sourceId == null else null,
+            noAssetLabelRes = if (optionalAsset) R.string.ai_preview_edit_unlinked else null
         )
         try {
             picker.showNow(childFragmentManager, RecordAssetPickerBottomSheetFragment.TAG)

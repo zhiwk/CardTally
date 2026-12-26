@@ -114,8 +114,13 @@ internal object AiClarificationCardRenderer {
                 R.plurals.ai_clarification_remaining_count, missing.size, missing.size
             )
         }
-        fields.visibility = if (missing.isEmpty()) View.GONE else View.VISIBLE
-        missing.forEach { field ->
+        val optionalAssetResolved = (card.type == 0 || card.type == 1) &&
+            AiClarificationField.ASSET !in missing
+        val displayFields = if (optionalAssetResolved) {
+            listOf(AiClarificationField.ASSET) + missing
+        } else missing
+        fields.visibility = if (displayFields.isEmpty()) View.GONE else View.VISIBLE
+        displayFields.forEach { field ->
             bindField(context, inflater, fields, card, field, onAction)
         }
         if (card.categorySuggested && card.categoryId != null && card.type != 2) {
@@ -212,12 +217,14 @@ internal object AiClarificationCardRenderer {
                     hint != null -> context.getString(R.string.ai_clarification_payment_source, hint)
                     else -> context.getString(R.string.ai_clarification_field_asset)
                 }
-                primaryText = context.getString(R.string.ai_clarification_action_choose_asset)
-                primaryAction = AiClarificationAction.CHOOSE_ASSET
-                if (card.type == 0 || card.type == 1) {
-                    secondaryText = context.getString(R.string.ai_clarification_action_no_asset)
-                    secondaryAction = AiClarificationAction.CHOOSE_NO_ASSET
+                primaryText = when {
+                    card.assetId != null -> card.assetName?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.ai_clarification_action_choose_asset)
+                    (card.type == 0 || card.type == 1) && card.assetResolved ->
+                        context.getString(R.string.ai_preview_edit_unlinked)
+                    else -> context.getString(R.string.ai_clarification_action_choose_asset)
                 }
+                primaryAction = AiClarificationAction.CHOOSE_ASSET
             }
             AiClarificationField.DESTINATION_ASSET -> {
                 labelText = context.getString(R.string.ai_clarification_field_destination)
@@ -253,6 +260,12 @@ internal object AiClarificationCardRenderer {
         row.isEnabled = actionable
         row.isClickable = actionable
         row.isFocusable = actionable
+        row.findViewById<View>(R.id.image_ai_clarification_field_chevron).apply {
+            setOnClickListener(if (actionable) primaryClickListener else null)
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val secondText = secondaryText
         val secondAction = secondaryAction
         if (secondText != null && secondAction != null) {

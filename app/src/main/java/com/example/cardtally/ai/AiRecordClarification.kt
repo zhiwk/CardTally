@@ -3,6 +3,7 @@ package com.example.cardtally.ai
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.AiClarificationCard
 import com.example.cardtally.network.MiniMaxConfig
+import com.example.cardtally.state.AssetType
 import com.example.cardtally.util.Money
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -651,6 +652,18 @@ internal object AiRecordClarificationFactory {
         val localAccounts = effectiveAssets.map {
             AiRecordLocalTransferAccounts.Account(it.id, it.name)
         }
+        val localPayment = if (type == 0 && !visionCandidate) {
+            val bankCards = effectiveAssets
+                .filter { it.type == AssetType.BANK.databaseValue }
+                .map {
+                    AiRecordLocalPaymentAccounts.Account(
+                        it.id, it.name, it.categoryLabel, it.categoryIconName
+                    )
+                }
+            AiRecordLocalPaymentAccounts.resolve(rawUserText, bankCards, type)
+        } else {
+            AiRecordLocalPaymentAccounts.Matched()
+        }
         val paymentHint = paymentChannelHint ?: draft.paymentHint
         val priorTransfer = prior?.takeIf { it.type == 2 }
         val priorExpenseAsset = prior?.takeIf { it.type != 2 }
@@ -687,6 +700,9 @@ internal object AiRecordClarificationFactory {
                 priorExpenseAsset?.assetId != null ->
                     priorExpenseAsset?.assetId?.takeIf { it in assets }?.let(assets::get)
                 priorNoAsset -> null
+                localPayment.assetId != null ->
+                    localPayment.assetId?.takeIf { it in assets }?.let(assets::get)
+                localPayment.explicitMention -> null
                 paymentHint == null || visionCandidate ||
                     (draft.assetId != null && draft.assetId in explicitDirectoryAssetIds) ->
                     draft.assetId?.takeIf { it in allowedAssetIds }?.let(assets::get)

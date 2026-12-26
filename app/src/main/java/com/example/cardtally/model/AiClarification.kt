@@ -7,7 +7,6 @@ enum class AiClarificationAction {
     EDIT_AMOUNT,
     EDIT_DESCRIPTION,
     CHOOSE_ASSET,
-    CHOOSE_NO_ASSET,
     CHOOSE_DESTINATION_ASSET,
     CHOOSE_CATEGORY,
     CHOOSE_DATE,

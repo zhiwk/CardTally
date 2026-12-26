@@ -751,6 +751,234 @@ class RecordClarificationTest {
     }
 
     @Test
+    fun localBankCardMatchingResolvesOnlyUniqueExplicitPaymentEvidence() {
+        val accounts = listOf(
+            AiRecordLocalPaymentAccounts.Account(1L, "青松银行", "信用卡"),
+            AiRecordLocalPaymentAccounts.Account(2L, "青松银行余额", "储蓄卡"),
+            AiRecordLocalPaymentAccounts.Account(3L, "白鹭银行", "信用卡")
+        )
+        assertEquals(
+            AiRecordLocalPaymentAccounts.Matched(1L, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "我今天用青松银行信用卡吃了一顿饭，12块钱。", accounts, 0
+            )
+        )
+        assertEquals(
+            "savings card resolves through its bank identity even when its name has a suffix",
+            AiRecordLocalPaymentAccounts.Matched(2L, true),
+            AiRecordLocalPaymentAccounts.resolve("我用青松银行储蓄卡买了一瓶水", accounts, 0)
+        )
+        assertEquals(
+            AiRecordLocalPaymentAccounts.Matched(3L, true),
+            AiRecordLocalPaymentAccounts.resolve("用白鹭银行信用卡吃了一顿饭", accounts, 0)
+        )
+        assertEquals(
+            "a bare channel without a bank/account name must not map any account",
+            AiRecordLocalPaymentAccounts.Matched(null, false),
+            AiRecordLocalPaymentAccounts.resolve("用信用卡吃了一顿饭", accounts, 0)
+        )
+        assertEquals(
+            "transfers keep their own path",
+            AiRecordLocalPaymentAccounts.Matched(),
+            AiRecordLocalPaymentAccounts.resolve("从青松银行信用卡转出 12 元", accounts, 2)
+        )
+        assertEquals(
+            "non-expense records are not resolved from payment wording",
+            AiRecordLocalPaymentAccounts.Matched(),
+            AiRecordLocalPaymentAccounts.resolve("用青松银行储蓄卡收到工资", accounts, 1)
+        )
+    }
+
+    @Test
+    fun localBankCardMatchingKeepsAmbiguityConflictNegationAndNonPaymentBoundaries() {
+        val credit = AiRecordLocalPaymentAccounts.Account(1L, "青松银行", "信用卡")
+        val savings = AiRecordLocalPaymentAccounts.Account(2L, "青松银行余额", "储蓄卡")
+        val otherCredit = AiRecordLocalPaymentAccounts.Account(3L, "白鹭银行", "信用卡")
+        assertEquals(
+            "multiple credit cards at the same bank stay unresolved",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用青松银行信用卡吃了一顿饭",
+                listOf(credit, savings, AiRecordLocalPaymentAccounts.Account(4L, "青松银行余额", "信用卡")),
+                0
+            )
+        )
+        assertEquals(
+            "mentioning a card type that does not match any local card never falls back to another card",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用青松银行信用卡吃了一顿饭", listOf(savings), 0
+            )
+        )
+        assertEquals(
+            "an account in another/unavailable set is not guessed",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用青松银行信用卡吃了一顿饭", listOf(otherCredit), 0
+            )
+        )
+        assertEquals(
+            "two explicit bank cards in one request are ambiguous",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用青松银行信用卡和白鹭银行信用卡各吃一顿", listOf(credit, savings, otherCredit), 0
+            )
+        )
+        listOf(
+            "不是用青松银行信用卡吃饭",
+            "别用青松银行信用卡消费",
+            "用青松银行信用卡还款",
+            "青松银行信用卡年费 12 元",
+            "查一下青松银行信用卡消费",
+            "用青松银行信用卡转账 12 元"
+        ).forEach { text ->
+            assertEquals(
+                "must not bind for negation/non-payment: $text",
+                AiRecordLocalPaymentAccounts.Matched(null, true),
+                AiRecordLocalPaymentAccounts.resolve(text, listOf(credit, savings), 0)
+            )
+        }
+    }
+
+    @Test
+    fun localBankCardMatchingKeepsSameBankSameTypeProductSuffixCardsUnresolved() {
+        val other = "ic_bank_other"
+        val primary = AiRecordLocalPaymentAccounts.Account(1L, "青松银行", "信用卡", other)
+        val platinum = AiRecordLocalPaymentAccounts.Account(
+            2L, "青松银行白金卡", "信用卡", other
+        )
+        val savings = AiRecordLocalPaymentAccounts.Account(3L, "青松银行余额", "储蓄卡", other)
+        val request = "我今天用青松银行信用卡吃了一顿饭，12块钱。"
+
+        assertEquals(
+            "a product-suffix card at the same bank and card type keeps the choice unresolved",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(request, listOf(primary, platinum, savings), 0)
+        )
+        assertEquals(
+            "the original unique card-type scenario stays resolved",
+            AiRecordLocalPaymentAccounts.Matched(1L, true),
+            AiRecordLocalPaymentAccounts.resolve(request, listOf(primary, savings), 0)
+        )
+        assertEquals(
+            "a lone product-suffix card at that bank and card type is still a unique match",
+            AiRecordLocalPaymentAccounts.Matched(2L, true),
+            AiRecordLocalPaymentAccounts.resolve(request, listOf(platinum, savings), 0)
+        )
+    }
+
+    @Test
+    fun localBankCardMatchingUsesOnlySpecificBankIconsForSameBankGrouping() {
+        val other = "ic_bank_other"
+        assertEquals(
+            "generic other-bank icons must not group different banks as the same bank",
+            AiRecordLocalPaymentAccounts.Matched(1L, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用青松银行信用卡吃了一顿饭",
+                listOf(
+                    AiRecordLocalPaymentAccounts.Account(1L, "青松银行", "信用卡", other),
+                    AiRecordLocalPaymentAccounts.Account(2L, "白鹭银行", "信用卡", other)
+                ),
+                0
+            )
+        )
+        val specific = "ic_bank_icbc"
+        assertEquals(
+            "one specific bank identity groups another same-bank card as ambiguous",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用青松银行信用卡吃了一顿饭",
+                listOf(
+                    AiRecordLocalPaymentAccounts.Account(1L, "青松银行", "信用卡", specific),
+                    AiRecordLocalPaymentAccounts.Account(2L, "我的备用卡", "信用卡", specific)
+                ),
+                0
+            )
+        )
+    }
+
+    @Test
+    fun localBankCardMatchingPrefersUniqueDedicatedNameAndRejectsBankOnlyAliases() {
+        val specific = "ic_bank_icbc"
+        val backup = AiRecordLocalPaymentAccounts.Account(
+            1L, "我的备用卡", "信用卡", specific
+        )
+        val bank = AiRecordLocalPaymentAccounts.Account(2L, "青松银行", "信用卡", specific)
+        assertEquals(
+            "a unique full account-specific name wins over same-bank expansion",
+            AiRecordLocalPaymentAccounts.Matched(1L, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "我今天用我的备用卡信用卡吃了一顿饭，12块钱。",
+                listOf(backup, bank),
+                0
+            )
+        )
+        assertEquals(
+            "a pure bank name must not bypass same-bank multi-card protection",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用青松银行信用卡吃了一顿饭", listOf(backup, bank), 0
+            )
+        )
+        val abbreviation = AiRecordLocalPaymentAccounts.Account(
+            3L, "招行", "信用卡", specific
+        )
+        assertEquals(
+            "a bank abbreviation must not bypass same-bank multi-card protection",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用招行信用卡吃了一顿饭", listOf(abbreviation, bank), 0
+            )
+        )
+    }
+
+    @Test
+    fun localBankCardMatchingNeverUsesGenericBankWordAsRootOrSelection() {
+        val other = "ic_bank_other"
+        val bofa = AiRecordLocalPaymentAccounts.Account(
+            1L, "Bank of America", "信用卡", other
+        )
+        val boc = AiRecordLocalPaymentAccounts.Account(
+            2L, "Bank of China", "信用卡", other
+        )
+        assertEquals(
+            AiRecordLocalPaymentAccounts.Matched(1L, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "Paid with Bank of America credit card for lunch", listOf(bofa, boc), 0
+            )
+        )
+        assertEquals(
+            AiRecordLocalPaymentAccounts.Matched(2L, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "Paid with Bank of China credit card for lunch", listOf(bofa, boc), 0
+            )
+        )
+        assertEquals(
+            "the generic English word bank must not merge or select a card",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "Paid with bank credit card for lunch", listOf(bofa, boc), 0
+            )
+        )
+        assertEquals(
+            "a lone card must not be selected by the generic word bank",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "Paid with bank credit card for lunch", listOf(bofa), 0
+            )
+        )
+        assertEquals(
+            "the generic Chinese word 银行 must not select a card",
+            AiRecordLocalPaymentAccounts.Matched(null, true),
+            AiRecordLocalPaymentAccounts.resolve(
+                "用银行信用卡吃了一顿饭",
+                listOf(AiRecordLocalPaymentAccounts.Account(3L, "青松银行", "信用卡", other)),
+                0
+            )
+        )
+    }
+
+    @Test
     fun amountNormalizationFollowsProjectPrecisionAndRangeRules() {
         assertEquals("6.00", RecordClarificationProtocol.normalizeMoney("6"))
         assertEquals("6.00", RecordClarificationProtocol.normalizeMoney(6))

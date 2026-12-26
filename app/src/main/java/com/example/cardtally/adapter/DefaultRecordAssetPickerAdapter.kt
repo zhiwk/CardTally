@@ -28,7 +28,9 @@ import java.util.Locale
 
 internal class DefaultRecordAssetPickerAdapter(
     private val selectedId: Long?,
-    private val onSelected: (Asset?) -> Unit
+    private val onSelected: (Asset?) -> Unit,
+    private val noAssetSelected: Boolean? = null,
+    private val noAssetLabelRes: Int = R.string.record_asset_no_selection
 ) : ListAdapter<Row, RecyclerView.ViewHolder>(object : DiffUtil.ItemCallback<Row>() {
     override fun areItemsTheSame(oldItem: Row, newItem: Row) = when {
         oldItem is Row.Header && newItem is Row.Header -> oldItem.group == newItem.group
@@ -124,8 +126,8 @@ internal class DefaultRecordAssetPickerAdapter(
         fun bindNoAsset() {
             itemView.id = R.id.button_record_asset_none
             val context = itemView.context
-            val selected = selectedId == null
-            name.setText(R.string.record_asset_no_selection)
+            val selected = noAssetSelected ?: (selectedId == null)
+            name.setText(noAssetLabelRes)
             balance.visibility = View.GONE
             excluded.visibility = View.GONE
             itemView.isSelected = selected

@@ -77,4 +77,178 @@ class AiRecordLocalDirectoryTest {
             )
         )
     }
+
+    @Test
+    fun bankCardEvidenceAcceptsOnlyTheUniqueLocalBankAndCardType() {
+        val credit = Asset(
+            id = 91L, name = "青松银行", type = 1, categoryLabel = "信用卡"
+        )
+        val savings = Asset(
+            id = 92L, name = "青松银行余额", type = 1, categoryLabel = "储蓄卡"
+        )
+        val otherCredit = Asset(
+            id = 93L, name = "白鹭银行", type = 1, categoryLabel = "信用卡"
+        )
+        val directory = AiRecordLocalDirectory(
+            categoriesByToken = emptyMap(),
+            assetsByToken = mapOf(
+                1_234_567_890_121L to credit,
+                1_234_567_890_122L to savings,
+                1_234_567_890_123L to otherCredit
+            ),
+            categoryPaths = emptyMap()
+        )
+
+        assertTrue(
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡吃了一顿饭", credit, 0
+            )
+        )
+        assertFalse(
+            "the same bank's savings card must not be accepted for credit-card wording",
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡吃了一顿饭", savings, 0
+            )
+        )
+        assertFalse(
+            "another bank's credit card must not be substituted",
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡吃了一顿饭", otherCredit, 0
+            )
+        )
+        assertTrue(
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行储蓄卡吃了一顿饭", savings, 0
+            )
+        )
+        assertFalse(
+            "repayment wording is not payment evidence",
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡还款", credit, 0
+            )
+        )
+    }
+
+    @Test
+    fun bankCardEvidenceKeepsSameBankSameTypeProductSuffixCardsAmbiguous() {
+        val other = "ic_bank_other"
+        val primary = Asset(
+            id = 91L, name = "青松银行", type = 1,
+            categoryLabel = "信用卡", categoryIconName = other
+        )
+        val platinum = Asset(
+            id = 94L, name = "青松银行白金卡", type = 1,
+            categoryLabel = "信用卡", categoryIconName = other
+        )
+        val otherBank = Asset(
+            id = 93L, name = "白鹭银行", type = 1,
+            categoryLabel = "信用卡", categoryIconName = other
+        )
+        val directory = AiRecordLocalDirectory(
+            categoriesByToken = emptyMap(),
+            assetsByToken = mapOf(
+                1_234_567_890_121L to primary,
+                1_234_567_890_122L to platinum,
+                1_234_567_890_123L to otherBank
+            ),
+            categoryPaths = emptyMap()
+        )
+
+        assertFalse(
+            "same-bank product-suffix credit cards must stay unresolved",
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡吃了一顿饭", primary, 0
+            )
+        )
+        assertFalse(
+            "the product-suffix sibling must stay unresolved too",
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡吃了一顿饭", platinum, 0
+            )
+        )
+        assertTrue(
+            "the generic other-bank icon must not merge a different bank into the ambiguity",
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用白鹭银行信用卡吃了一顿饭", otherBank, 0
+            )
+        )
+        assertFalse(
+            "a different-bank card must not be accepted for the ambiguous bank wording",
+            directory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡吃了一顿饭", otherBank, 0
+            )
+        )
+    }
+
+    @Test
+    fun bankCardEvidencePrefersUniqueDedicatedNameAndIgnoresGenericBankWord() {
+        val specific = "ic_bank_icbc"
+        val backup = Asset(
+            id = 95L, name = "我的备用卡", type = 1,
+            categoryLabel = "信用卡", categoryIconName = specific
+        )
+        val bank = Asset(
+            id = 96L, name = "青松银行", type = 1,
+            categoryLabel = "信用卡", categoryIconName = specific
+        )
+        val sameBankDirectory = AiRecordLocalDirectory(
+            categoriesByToken = emptyMap(),
+            assetsByToken = mapOf(
+                1_234_567_890_124L to backup,
+                1_234_567_890_125L to bank
+            ),
+            categoryPaths = emptyMap()
+        )
+        assertTrue(
+            sameBankDirectory.validExpenseOrIncomeAccountEvidence(
+                "用我的备用卡信用卡吃了一顿饭", backup, 0
+            )
+        )
+        assertFalse(
+            "same-bank sibling must not be accepted for the dedicated account wording",
+            sameBankDirectory.validExpenseOrIncomeAccountEvidence(
+                "用我的备用卡信用卡吃了一顿饭", bank, 0
+            )
+        )
+        assertFalse(
+            "pure bank name must keep same-bank ambiguity",
+            sameBankDirectory.validExpenseOrIncomeAccountEvidence(
+                "用青松银行信用卡吃了一顿饭", bank, 0
+            )
+        )
+
+        val other = "ic_bank_other"
+        val bofa = Asset(
+            id = 97L, name = "Bank of America", type = 1,
+            categoryLabel = "信用卡", categoryIconName = other
+        )
+        val boc = Asset(
+            id = 98L, name = "Bank of China", type = 1,
+            categoryLabel = "信用卡", categoryIconName = other
+        )
+        val englishDirectory = AiRecordLocalDirectory(
+            categoriesByToken = emptyMap(),
+            assetsByToken = mapOf(
+                1_234_567_890_126L to bofa,
+                1_234_567_890_127L to boc
+            ),
+            categoryPaths = emptyMap()
+        )
+        assertTrue(
+            englishDirectory.validExpenseOrIncomeAccountEvidence(
+                "Paid with Bank of America credit card for lunch", bofa, 0
+            )
+        )
+        assertFalse(
+            englishDirectory.validExpenseOrIncomeAccountEvidence(
+                "Paid with Bank of America credit card for lunch", boc, 0
+            )
+        )
+        assertFalse(
+            "generic bank word must not select a card",
+            englishDirectory.validExpenseOrIncomeAccountEvidence(
+                "Paid with bank credit card for lunch", bofa, 0
+            )
+        )
+    }
 }

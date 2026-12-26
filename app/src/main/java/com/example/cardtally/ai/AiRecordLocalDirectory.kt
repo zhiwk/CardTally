@@ -140,7 +140,18 @@ internal class AiRecordLocalDirectory(
     fun assetToken(localId: Long): Long? = assetsByLocalId[localId]
 
     fun validExpenseOrIncomeAccountEvidence(text: String, asset: Asset, type: Int): Boolean {
-        if (type !in 0..1 || !containsAccountName(text, asset.name)) return false
+        if (type !in 0..1) return false
+        val bankCards = assetsByToken.values
+            .filter { AssetType.fromDatabaseValue(it.type) == AssetType.BANK }
+            .map {
+                AiRecordLocalPaymentAccounts.Account(
+                    it.id, it.name, it.categoryLabel, it.categoryIconName
+                )
+            }
+        val localPayment = AiRecordLocalPaymentAccounts.resolve(text, bankCards, type)
+        if (localPayment.assetId != null) return localPayment.assetId == asset.id
+        if (localPayment.explicitMention) return false
+        if (!containsAccountName(text, asset.name)) return false
         val name = Regex.escape(asset.name.trim())
         val accountCue = Regex(
             """(?:我的|本人(?:名下)?的|自己(?:名下)?的|my|own)?\s*$name\s*(?:账户|帐户|账号|帐号|钱包|卡|account|card|wallet)(?:里|中)?""",

@@ -295,7 +295,7 @@ internal object AiClarificationPickerSheets {
                 ),
                 when {
                     card.assetId != null -> card.assetName ?: unset
-                    card.assetResolved -> context.getString(R.string.ai_clarification_action_no_asset)
+                    card.assetResolved -> context.getString(R.string.ai_preview_edit_unlinked)
                     !card.paymentHint.isNullOrBlank() ->
                         context.getString(R.string.ai_clarification_edit_asset_hint, card.paymentHint)
                     else -> unset

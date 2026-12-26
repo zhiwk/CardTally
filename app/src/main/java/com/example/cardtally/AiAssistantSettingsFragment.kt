@@ -24,6 +24,7 @@ import com.example.cardtally.network.ApiModelClient
 import com.example.cardtally.network.ApiModelsResult
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.util.AiAssistantSettingsHelper
+import com.example.cardtally.util.AiDirectoryShareConsentDialog
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.AiChatArchiveScheduler
 import com.example.cardtally.util.StartupDestinationPreferences
@@ -261,23 +262,18 @@ class AiAssistantSettingsFragment : Fragment() {
         onWithoutSharing: () -> Unit,
         onCancel: () -> Unit
     ) {
-        val message = getString(
-            R.string.ai_directory_share_consent_body,
-            AiAssistantSettingsHelper.serviceDestinationLabel(config),
-            config.model
-        )
-        AppDialogs.alertBuilder(requireContext())
-            .setTitle(R.string.ai_directory_share_consent_title)
-            .setMessage(message)
-            .setPositiveButton(R.string.ai_directory_share_allow) { _, _ ->
+        val dialog = AiDirectoryShareConsentDialog.create(
+            requireContext(), config, ledgerId,
+            onAllow = {
                 val currentLedgerId = DatabaseHelper(requireContext()).getCurrentLedger()?.id
                 if (currentLedgerId == ledgerId &&
                     AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) == config
                 ) onGranted() else onCancel()
-            }
-            .setNegativeButton(R.string.ai_directory_share_no) { _, _ -> onWithoutSharing() }
-            .setOnCancelListener { onCancel() }
-            .show()
+            },
+            onDecline = onWithoutSharing
+        )
+        dialog.setOnCancelListener { onCancel() }
+        dialog.show()
     }
 
     private fun setAutoArchiveControls(enabled: Boolean, days: Int) {

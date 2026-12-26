@@ -36,6 +36,8 @@ abstract class AssetPickerSheetFragment : BottomSheetDialogFragment() {
     protected open val globalAssetScope: Boolean = false
     protected open val excludedAssetId: Long? = null
     protected open val allowNoAsset: Boolean = false
+    protected open val noAssetSelected: Boolean? = null
+    protected open val noAssetLabelRes: Int = R.string.record_asset_no_selection
     protected abstract val titleRes: Int
     protected open val descriptionRes: Int? = null
     protected abstract fun returnAssetSelection(assetId: Long?)
@@ -72,7 +74,9 @@ abstract class AssetPickerSheetFragment : BottomSheetDialogFragment() {
         val list = view.findViewById<RecyclerView>(R.id.recycler_default_assets)
         list.layoutManager = LinearLayoutManager(requireContext())
         list.itemAnimator = null
-        pickerAdapter = DefaultRecordAssetPickerAdapter(selectedAssetId, ::selectAsset)
+        pickerAdapter = DefaultRecordAssetPickerAdapter(
+            selectedAssetId, ::selectAsset, noAssetSelected, noAssetLabelRes
+        )
         list.adapter = pickerAdapter
         val search = view.findViewById<EditText>(R.id.edit_default_asset_search)
         search.isSaveEnabled = false

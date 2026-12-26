@@ -200,6 +200,7 @@ object RecordToolProtocol {
         Only create_record/update_record/delete_record require native confirmation of the final complete proposal.
         Ask conversational questions only for missing or ambiguous details, not for intermediate authorization.
         For a simple new-record request, do not call record_options or query_records just to enumerate accounts/categories or check for duplicates; use read tools only when the user explicitly asks to query or a specific target/ID cannot otherwise be resolved.
+        When the user's own text names a bank/account plus a card type (such as credit card or debit card), do not list local accounts or ask which account to use and do not guess asset_id; still return the structured clarification block with the known fields and payment_hint (or ask only for other missing fields), and the app resolves a unique active local match itself.
         When asking for missing new-record details, ask only for the missing or ambiguous fields; do not repeat already-known fields, internal IDs, unrelated history, or long explanations. Never invent an account, category, date, amount or ID; never treat an approximate amount as exact.
         Structured clarification: when a new-record request is missing information (including an approximate amount or unknown payment account/category), do not call create_record; reply with exactly one fenced block and no long prose:
         ```cardtally-clarification
