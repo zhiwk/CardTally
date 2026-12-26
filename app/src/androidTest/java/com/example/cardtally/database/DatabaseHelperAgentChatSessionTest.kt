@@ -102,6 +102,66 @@ class DatabaseHelperAgentChatSessionTest {
     }
 
     @Test
+    fun crossLedgerSessionPreviewsKeepOnlyEachSessionsLatestRealMessage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val selectedLedgerId = requireNotNull(databaseHelper.getCurrentLedger()).id
+        val currentLedgerSession = databaseHelper.addAiChatSession("当前账本会话")
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = currentLedgerSession,
+            role = AiChatRole.USER,
+            content = "旧问题",
+            createdAt = 1_000L
+        ))
+        databaseHelper.addAiChatMessage(AiChatMessage(
+            sessionId = currentLedgerSession,
+            role = AiChatRole.ASSISTANT,
+            content = "最后的 AI 回复",
+            createdAt = 2_000L
+        ))
+
+        val otherLedgerId = databaseHelper.addLedger("另一个账本")
+        var otherLedgerSession = 0L
+        var archivedSession = 0L
+        DatabaseHelper(context, otherLedgerId).use { otherLedger ->
+            otherLedgerSession = otherLedger.addAiChatSession("另一账本会话")
+            otherLedger.addAiChatMessage(AiChatMessage(
+                sessionId = otherLedgerSession,
+                role = AiChatRole.USER,
+                content = "最后的用户消息",
+                createdAt = 3_000L
+            ))
+            archivedSession = otherLedger.addAiChatSession("归档账本会话")
+            otherLedger.addAiChatMessage(AiChatMessage(
+                sessionId = archivedSession,
+                role = AiChatRole.ASSISTANT,
+                content = "归档会话回复",
+                createdAt = 4_000L
+            ))
+            assertTrue(otherLedger.archiveAiChatSession(archivedSession))
+        }
+
+        val ordinary = databaseHelper.getAiChatSessionPreviews()
+        assertEquals(
+            AiChatRole.ASSISTANT,
+            ordinary.single { it.session.id == currentLedgerSession }.lastMessage?.role
+        )
+        assertEquals(
+            "最后的 AI 回复",
+            ordinary.single { it.session.id == currentLedgerSession }.lastMessage?.content
+        )
+        assertEquals(
+            AiChatRole.USER,
+            ordinary.single { it.session.id == otherLedgerSession }.lastMessage?.role
+        )
+        assertTrue(ordinary.none { it.session.id == archivedSession })
+        assertEquals(
+            listOf(archivedSession),
+            databaseHelper.getAiChatSessionPreviews(archived = true).map { it.session.id }
+        )
+        assertEquals(selectedLedgerId, DatabaseHelper(context).use { it.getCurrentLedger()?.id })
+    }
+
+    @Test
     fun pollutedViewedTimeAndEmptySessionsDoNotOverrideMessageSort() {
         val older = databaseHelper.addAiChatSession("较早", createdAt = 1_000L, updatedAt = 9_000L)
         val newer = databaseHelper.addAiChatSession("较新", createdAt = 2_000L)

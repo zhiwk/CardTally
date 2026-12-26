@@ -1,7 +1,7 @@
 # Every androidTest class must appear exactly once. The runner executes these
 # groups serially against the isolated verification application.
 $deviceTestGroups = @(
-    @{ Name = 'agent'; Expected = 103; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'agent'; Expected = 105; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.AgentLayoutIsolationTest',
         'com.example.cardtally.AgentReasoningMessageTest',
         'com.example.cardtally.AgentSendLifecycleTest',
@@ -12,7 +12,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.EntryAmountLayoutTest',
         'com.example.cardtally.AssetExclusionBadgeTest'
     ) },
-    @{ Name = 'ledger-form'; Expected = 14; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'ledger-form'; Expected = 15; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.LedgerSetupFormTest',
         'com.example.cardtally.LedgerManagementFragmentTest'
     ) },
@@ -60,7 +60,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.database.DatabaseHelperTransferFeeTest',
         'com.example.cardtally.ai.AiRecordEngineTest'
     ) },
-    @{ Name = 'session-recurring-db'; Expected = 43; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'session-recurring-db'; Expected = 44; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.database.DatabaseHelperAgentChatSessionTest',
         'com.example.cardtally.database.DataTransferManagerTest',
         'com.example.cardtally.database.DatabaseHelperRecurringRecordTest',

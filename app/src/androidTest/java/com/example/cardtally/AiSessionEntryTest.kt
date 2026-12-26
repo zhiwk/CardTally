@@ -33,6 +33,7 @@ import com.example.cardtally.util.AiEntryStyle
 import com.example.cardtally.util.BottomNavigationPreferences
 import com.example.cardtally.util.StartupDestination
 import com.example.cardtally.util.StartupDestinationPreferences
+import com.example.cardtally.util.LedgerSession
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.materialswitch.MaterialSwitch
 import org.junit.After
@@ -421,6 +422,164 @@ class AiSessionEntryTest {
                     helper.getAiChatMessages(history).size)
                 assertEquals(2_500L, helper.getAiChatSessionById(history)?.updatedAt)
             }
+        }
+    }
+
+    @Test
+    fun topAndDrawerNewSessionActionsUseCurrentLedgerAndReuseAnEmptySession() {
+        val used = seedUsedSession()
+        val (empty, otherLedgerId, otherLedgerEmpty) = DatabaseHelper(context).use { helper ->
+            val reusable = helper.addAiChatSession("当前账本空会话", createdAt = 3_000L)
+            val otherLedger = helper.addLedger("另一账本")
+            val otherEmpty = DatabaseHelper(context, otherLedger).use {
+                it.addAiChatSession("另一账本空会话", createdAt = 4_000L)
+            }
+            Triple(reusable, otherLedger, otherEmpty)
+        }
+        AiAssistantSettingsHelper.saveActiveSessionId(context, used)
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            clickAiEntry(scenario)
+            assertEquals(empty, AiAssistantSettingsHelper.getActiveSessionId(context))
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                agent.requireView().findViewById<View>(R.id.button_agent_new_session).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals("top new reuses the current-ledger empty session",
+                empty, AiAssistantSettingsHelper.getActiveSessionId(context))
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                agent.requireView().findViewById<View>(R.id.button_agent_history).performClick()
+                agent.requireView().findViewById<View>(R.id.button_agent_drawer_new_session).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals("drawer new uses that same selected ledger without a picker",
+                empty, AiAssistantSettingsHelper.getActiveSessionId(context))
+            assertEquals(listOf(used, empty), sessions())
+            DatabaseHelper(context, otherLedgerId).use { other ->
+                assertEquals(listOf(otherLedgerEmpty), other.getAiChatSessions().map { it.id })
+            }
+        }
+    }
+
+    @Test
+    fun crossLedgerHistorySwitchesCurrentLedgerAndArchivedLedgerRemainsReadOnly() {
+        val sender = ManualSender()
+        AgentFragment.senderFactory = { sender }
+        val homeLedgerId = requireNotNull(DatabaseHelper(context).use { it.getCurrentLedger() }).id
+        val activeLedgerId = DatabaseHelper(context).use { helper ->
+            val id = helper.addLedger("另一个活跃账本")
+            DatabaseHelper(context, id).use { other ->
+                val sessionId = other.addAiChatSession("另一本的会话")
+                other.addAiChatMessage(AiChatMessage(
+                    sessionId = sessionId,
+                    role = AiChatRole.USER,
+                    content = "只属于另一本账本的问题",
+                    createdAt = 5_000L
+                ))
+                id to sessionId
+            }
+        }.let { it.first }
+        val activeSessionId = DatabaseHelper(context, activeLedgerId).use { other ->
+            other.getAiChatSessions().single().id
+        }
+        val archivedLedgerId = DatabaseHelper(context).use { helper ->
+            val id = helper.addLedger("已归档的账本")
+            DatabaseHelper(context, id).use { archived ->
+                val sessionId = archived.addAiChatSession("归档账本中的会话")
+                archived.addAiChatMessage(AiChatMessage(
+                    sessionId = sessionId,
+                    role = AiChatRole.ASSISTANT,
+                    content = "该会话只允许查看",
+                    createdAt = 6_000L
+                ))
+                assertTrue(helper.archiveLedger(id))
+                id to sessionId
+            }
+        }
+        val archivedSessionId = archivedLedgerId.second
+        val archivedLedger = archivedLedgerId.first
+        assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            clickAiEntry(scenario)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                agent.setComposerTextForTest("仍在发送的旧账本问题")
+                agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                agent.switchSessionForTest(activeSessionId)
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue("switch cancels the old ledger request", sender.cancelCount > 0)
+            instrumentation.runOnMainSync {
+                sender.callback?.invoke(MiniMaxChatResult.StreamingDone("旧账本迟到回复"))
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals("opening another active ledger session changes the app selection",
+                activeLedgerId, LedgerSession.getCurrentId(context))
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertEquals(
+                    listOf(AiChatRole.USER to "只属于另一本账本的问题"),
+                    agent.messageSnapshotForTest()
+                )
+                assertTrue("late old reply cannot enter the selected session",
+                    agent.messageSnapshotForTest().none { it.second == "旧账本迟到回复" })
+                agent.requireView().findViewById<View>(R.id.button_agent_new_session).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            val newSessionId = AiAssistantSettingsHelper.getActiveSessionId(context)
+            assertNotEquals(activeSessionId, newSessionId)
+            DatabaseHelper(context, activeLedgerId).use { other ->
+                assertEquals(activeLedgerId, other.getAiChatSessionAcrossLedgers(newSessionId)?.ledgerId)
+                assertTrue(other.getAiChatMessages(newSessionId).isEmpty())
+            }
+
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                agent.setComposerTextForTest("另一本账本的未发送草稿")
+                LedgerSession.setCurrentId(context, homeLedgerId)
+            }
+            scenario.recreate()
+            instrumentation.waitForIdleSync()
+            assertEquals("an external active-ledger change wins over a stale saved page scope",
+                homeLedgerId, LedgerSession.getCurrentId(context))
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertEquals("draft from a different ledger session is not carried over", "",
+                    agent.requireView().findViewById<EditText>(R.id.edit_agent_message).text.toString())
+                DatabaseHelper(context).use { home ->
+                    assertTrue(agent.requireView().findViewById<TextView>(R.id.text_agent_ledger)
+                        .text.toString().contains(requireNotNull(home.getCurrentLedger()).name))
+                    assertEquals(homeLedgerId,
+                        home.getAiChatSessionById(AiAssistantSettingsHelper.getActiveSessionId(context))?.ledgerId)
+                }
+                agent.switchSessionForTest(archivedSessionId)
+                assertFalse(agent.requireView().findViewById<EditText>(R.id.edit_agent_message).isEnabled)
+                agent.setComposerTextForTest("不能发到归档账本")
+                agent.sendCurrentMessage()
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals("archived owner never becomes the app's current ledger",
+                homeLedgerId, LedgerSession.getCurrentId(context))
+            assertTrue(DatabaseHelper(context, archivedLedger).use { archived ->
+                archived.getAiChatMessages(archivedSessionId).none { it.content == "不能发到归档账本" }
+            })
+            assertEquals(0, chatSendCount)
         }
     }
 

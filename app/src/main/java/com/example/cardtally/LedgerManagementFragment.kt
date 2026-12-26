@@ -12,6 +12,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.widget.AppCompatCheckBox
 import androidx.fragment.app.Fragment
 import com.example.cardtally.database.DatabaseHelper
@@ -41,7 +42,7 @@ class LedgerManagementFragment : Fragment() {
 
     private lateinit var database: DatabaseHelper
     private lateinit var list: LinearLayout
-    private lateinit var selectButton: TextView
+    private lateinit var selectButton: ImageButton
     private lateinit var newButton: ImageButton
     private lateinit var selectionHeader: View
     private lateinit var selectionActions: View
@@ -52,6 +53,7 @@ class LedgerManagementFragment : Fragment() {
     private var selectionMode = false
     private val selectedIds = linkedSetOf<Long>()
     private var activeDialog: Dialog? = null
+    private var selectionBackCallback: OnBackPressedCallback? = null
 
     private val isManagement: Boolean
         get() = arguments?.getString(ARG_MODE) == MODE_MANAGEMENT
@@ -64,6 +66,11 @@ class LedgerManagementFragment : Fragment() {
         state?.getLongArray("ledger_selected_ids")?.let { selectedIds.addAll(it.toList()) }
         list = root.findViewById(R.id.ledger_management_list)
         selectButton = root.findViewById(R.id.button_ledger_management_manage)
+        selectionBackCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                exitSelectionMode()
+            }
+        }.also { requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, it) }
         selectionHeader = root.findViewById(R.id.ledger_management_selection_header)
         selectionActions = root.findViewById(R.id.ledger_management_selection_actions)
         selectionCount = root.findViewById(R.id.ledger_management_selection_count)
@@ -111,7 +118,12 @@ class LedgerManagementFragment : Fragment() {
         val ledgers = database.getLedgers()
         selectedIds.retainAll(ledgers.map { it.id }.toSet())
         val archivedLedgers = database.getArchivedLedgers()
-        selectButton.text = getString(if (selectionMode) R.string.ledger_direct_cancel else R.string.ledger_direct_select)
+        selectButton.setImageResource(
+            if (selectionMode) R.drawable.ic_ledger_selection_cancel else R.drawable.ic_ledger_merge_select
+        )
+        selectButton.contentDescription =
+            getString(if (selectionMode) R.string.ledger_direct_cancel else R.string.ledger_direct_select)
+        selectionBackCallback?.isEnabled = isManagement && selectionMode && activeDialog == null
         newButton.visibility = if (isManagement && !selectionMode) View.VISIBLE else View.GONE
         selectionHeader.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
         selectionActions.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
@@ -316,6 +328,13 @@ class LedgerManagementFragment : Fragment() {
         render()
     }
 
+    private fun exitSelectionMode() {
+        if (!selectionMode) return
+        selectionMode = false
+        selectedIds.clear()
+        render()
+    }
+
     private fun actOnSelection() {
         when {
             selectedIds.size >= 2 -> chooseBatchMergeTarget(selectedIds.toSet())
@@ -451,7 +470,13 @@ class LedgerManagementFragment : Fragment() {
     private fun showDialog(dialog: Dialog) {
         activeDialog?.dismiss()
         activeDialog = dialog
-        dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
+        selectionBackCallback?.isEnabled = false
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+                selectionBackCallback?.isEnabled = isManagement && selectionMode
+            }
+        }
         dialog.show()
     }
 

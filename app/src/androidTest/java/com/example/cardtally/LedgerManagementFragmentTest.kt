@@ -58,6 +58,43 @@ class LedgerManagementFragmentTest {
         assertToolbarAndSystemBackReturn { LedgerManagementFragment.newLedgerSelectorInstance() }
     }
 
+    @Test
+    fun managementSelection_toolbarAndSystemBackClearSelectionBeforeLeavingPage() {
+        val firstName = databaseHelper.getLedgers().first().name
+        val secondName = "ZzVerificationSecond"
+        databaseHelper.addLedger(secondName)
+
+        listOf(false, true).forEach { selectLedger ->
+            launchOnBackStack({ LedgerManagementFragment.newLedgerManagementInstance() }) { scenario ->
+                scenario.onActivity { activity ->
+                    val root = currentView(activity)
+                    val manage = root.findViewById<View>(R.id.button_ledger_management_manage)
+                    assertEquals(context.getString(R.string.ledger_direct_select), manage.contentDescription.toString())
+                    assertTrue("merge icon control keeps a full touch target", manage.isClickable)
+                    manage.performClick()
+                    if (selectLedger) ledgerRow(root, firstName).performClick()
+
+                    if (selectLedger) {
+                        // Toolbar Back and system/edge Back use the same dispatcher path.
+                        root.findViewById<View>(R.id.button_ledger_management_back).performClick()
+                    } else {
+                        activity.onBackPressedDispatcher.onBackPressed()
+                    }
+                    assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is LedgerManagementFragment)
+                    assertEquals(View.GONE, root.findViewById<View>(R.id.ledger_management_selection_actions).visibility)
+                    assertEquals(context.getString(R.string.ledger_direct_select), manage.contentDescription.toString())
+                    assertEquals(
+                        context.getString(R.string.ledger_direct_selected_count, 0),
+                        root.findViewById<TextView>(R.id.ledger_management_selection_count).text.toString()
+                    )
+                    activity.onBackPressedDispatcher.onBackPressed()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity -> assertReturnedToCaller(activity, "second back") }
+            }
+        }
+    }
+
     private fun assertToolbarAndSystemBackReturn(create: () -> Fragment) {
         launchOnBackStack(create) { scenario ->
             scenario.onActivity { activity ->

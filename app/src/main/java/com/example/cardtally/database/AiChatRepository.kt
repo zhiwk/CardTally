@@ -9,6 +9,7 @@ import com.example.cardtally.model.AiChatAnalysis
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.model.AiChatSession
+import com.example.cardtally.model.AiChatSessionPreview
 import com.example.cardtally.model.AiAggregateCard
 import com.example.cardtally.model.AiAggregateCategory
 import com.example.cardtally.model.AiAggregatePeriod
@@ -97,6 +98,55 @@ internal class AiChatRepository(
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(cursor.toSession())
+        }
+    }
+
+    /**
+     * One read-only query for the cross-ledger drawer. Both the effective activity
+     * time and preview come from the last real message, never a legacy greeting.
+     */
+    fun getSessionPreviews(archived: Boolean = false): List<AiChatSessionPreview> {
+        val previewFields = listOf(
+            columns.messageId,
+            columns.messageSessionId,
+            columns.messageRole,
+            columns.messageContent,
+            columns.messageReasoning,
+            columns.messageIsError,
+            columns.messageCreatedAt,
+            columns.messageLocalOnly
+        ).joinToString(", ") { "last_message.$it AS preview_$it" }
+        val archiveWhere = if (archived) {
+            "COALESCE(s.${columns.sessionArchivedAt}, 0) > 0"
+        } else {
+            "COALESCE(s.${columns.sessionArchivedAt}, 0) = 0"
+        }
+        val sql = "SELECT s.*, last_message.${columns.messageCreatedAt} AS last_message_at, " +
+            "$previewFields FROM ${columns.sessionsTable} s " +
+            "LEFT JOIN ${columns.messagesTable} last_message ON " +
+            "last_message.${columns.messageId} = (" +
+            "SELECT candidate.${columns.messageId} FROM ${columns.messagesTable} candidate " +
+            "WHERE candidate.${columns.messageSessionId} = s.${columns.sessionId} " +
+            "AND ${realMessagePredicate("candidate")} " +
+            "ORDER BY candidate.${columns.messageCreatedAt} DESC, " +
+            "candidate.${columns.messageId} DESC LIMIT 1) " +
+            "WHERE $archiveWhere " +
+            "ORDER BY CASE WHEN last_message.${columns.messageId} IS NULL THEN 1 ELSE 0 END ASC, " +
+            "last_message.${columns.messageCreatedAt} DESC, " +
+            "s.${columns.sessionCreatedAt} DESC, s.${columns.sessionId} DESC"
+        return readableDatabase().rawQuery(sql, null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val session = cursor.toSession()
+                    val messageIdColumn = cursor.getColumnIndex("preview_${columns.messageId}")
+                    val message = if (messageIdColumn < 0 || cursor.isNull(messageIdColumn)) {
+                        null
+                    } else {
+                        cursor.toMessage { "preview_$it" }
+                    }
+                    add(AiChatSessionPreview(session, message))
+                }
+            }
         }
     }
 
@@ -303,17 +353,17 @@ internal class AiChatRepository(
         return if (index >= 0 && !isNull(index)) getLong(index) else 0L
     }
 
-    private fun Cursor.toMessage(): AiChatMessage {
+    private fun Cursor.toMessage(columnName: (String) -> String = { it }): AiChatMessage {
         val message = AiChatMessage(
-            id = getLong(column(columns.messageId)),
-            sessionId = getLong(column(columns.messageSessionId)),
-            role = AiChatRole.values().firstOrNull { it.apiValue == getString(column(columns.messageRole)) }
+            id = getLong(column(columnName(columns.messageId))),
+            sessionId = getLong(column(columnName(columns.messageSessionId))),
+            role = AiChatRole.values().firstOrNull { it.apiValue == getString(column(columnName(columns.messageRole))) }
                 ?: AiChatRole.ASSISTANT,
-            content = getString(column(columns.messageContent)),
-            reasoning = getString(column(columns.messageReasoning)),
-            isError = getInt(column(columns.messageIsError)) == 1,
-            createdAt = getLong(column(columns.messageCreatedAt)),
-            isLocalOnly = getInt(column(columns.messageLocalOnly)) == 1
+            content = getString(column(columnName(columns.messageContent))),
+            reasoning = getString(column(columnName(columns.messageReasoning))),
+            isError = getInt(column(columnName(columns.messageIsError))) == 1,
+            createdAt = getLong(column(columnName(columns.messageCreatedAt))),
+            isLocalOnly = getInt(column(columnName(columns.messageLocalOnly))) == 1
         )
         val supplement = message.reasoning ?: return message
         if (!supplement.startsWith(ANALYSIS_PREFIX)) return message

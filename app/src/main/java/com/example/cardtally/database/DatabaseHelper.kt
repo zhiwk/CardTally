@@ -12,6 +12,7 @@ import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatSession
+import com.example.cardtally.model.AiChatSessionPreview
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.AssetHistoryEntry
 import com.example.cardtally.model.Category
@@ -2297,6 +2298,13 @@ class DatabaseHelper(
     fun getAiChatSessions(archived: Boolean = false): List<AiChatSession> =
         aiChatRepository.getSessions(archived)
             .filter { it.ledgerId == null || it.ledgerId == currentLedgerId() }
+
+    /** Cross-ledger drawer read model; callers must still scope every mutation to its ledger. */
+    fun getAiChatSessionPreviews(archived: Boolean = false): List<AiChatSessionPreview> =
+        aiChatRepository.getSessionPreviews(archived)
+
+    fun getAiChatSessionAcrossLedgers(sessionId: Long): AiChatSession? =
+        aiChatRepository.getSessionById(sessionId)
 
     fun archiveAiChatSession(id: Long, archivedAt: Long = System.currentTimeMillis()): Boolean =
         aiChatRepository.archiveSession(id, currentLedgerId(), archivedAt)

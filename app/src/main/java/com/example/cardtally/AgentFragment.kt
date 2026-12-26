@@ -109,6 +109,7 @@ class AgentFragment : Fragment() {
     private lateinit var textSessionsTitle: TextView
     private lateinit var textSessionsEmpty: TextView
     private lateinit var buttonArchivedSessions: MaterialButton
+    private lateinit var buttonDrawerNewSession: View
     private lateinit var layoutConfigMissing: View
     private lateinit var layoutSessionDrawer: View
     private lateinit var textStatus: TextView
@@ -118,6 +119,7 @@ class AgentFragment : Fragment() {
     private lateinit var buttonHistory: View
     private lateinit var buttonNewSession: View
     private lateinit var textTitle: TextView
+    private lateinit var textLedgerTitle: TextView
     private lateinit var buttonOpenSettings: View
     private lateinit var progressSending: ProgressBar
     private lateinit var overlaySessionDrawer: View
@@ -172,11 +174,27 @@ class AgentFragment : Fragment() {
     private var consentedVisionUri: Uri? = null
     private var consentedVisionConfig: MiniMaxConfig? = null
     private var visionConsentDialog: androidx.appcompat.app.AlertDialog? = null
+    private var visionPickerSessionId = 0L
+    private var visionPickerLedgerId = 0L
+    private var visionPickerSelectionGeneration = 0L
+    private var visionSelectionGeneration = 0L
     private var textDirectoryConsentDialog: androidx.appcompat.app.AlertDialog? = null
     private val chooseVisionImage = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null && isAdded && view != null) selectVisionImage(uri)
+        val capturedSessionId = visionPickerSessionId
+        val capturedLedgerId = visionPickerLedgerId
+        visionPickerSessionId = 0L
+        visionPickerLedgerId = 0L
+        if (uri != null && isAdded && view != null &&
+            capturedSessionId == currentSessionId && capturedLedgerId == pageLedgerId &&
+            visionPickerSelectionGeneration == visionSelectionGeneration &&
+            isCurrentSessionWritable()
+        ) {
+            selectVisionImage(uri)
+        } else if (uri != null && isAdded && view != null) {
+            Toast.makeText(requireContext(), R.string.agent_session_stale_image_discarded, Toast.LENGTH_SHORT).show()
+        }
     }
     private lateinit var chatAdapter: AgentChatAdapter
     private lateinit var sessionAdapter: AgentSessionAdapter
@@ -196,6 +214,9 @@ class AgentFragment : Fragment() {
     private lateinit var recordActionPanel: View
     private lateinit var recordActionText: TextView
     private var currentSessionId = 0L
+    private var currentSessionReadOnly = false
+    private var viewingArchivedLedger = false
+    private var readOnlyBackingLedgerId = 0L
     private var entryNewSessionPending = false
     private var composerDraft: String? = null
     private var composerDraftSessionId = 0L
@@ -285,13 +306,30 @@ class AgentFragment : Fragment() {
         if (visionExecutor.isShutdown) visionExecutor = Executors.newSingleThreadExecutor()
         val view = inflater.inflate(R.layout.fragment_agent, container, false)
 
-        pageLedgerId = DatabaseHelper(requireContext()).use { requireNotNull(it.getCurrentLedger()).id }
+        val initialDatabase = DatabaseHelper(requireContext())
+        val restoredPageLedgerId = AgentScreenState.readFrom(savedInstanceState).pageLedgerId
+        val availableLedgers = initialDatabase.getLedgersIncludingArchived()
+        val activeLedgerIds = initialDatabase.getLedgers().mapTo(mutableSetOf()) { it.id }
+        val selectedLedgerId = requireNotNull(initialDatabase.getCurrentLedger()).id
+        val restoredBackingLedgerId = AgentScreenState.readFrom(savedInstanceState).readOnlyBackingLedgerId
+        val keepArchivedView = restoredPageLedgerId > 0L &&
+            restoredPageLedgerId in availableLedgers.map { it.id } &&
+            restoredPageLedgerId !in activeLedgerIds &&
+            restoredBackingLedgerId == selectedLedgerId
+        pageLedgerId = restoredPageLedgerId.takeIf { restored ->
+            restored > 0L && availableLedgers.any { it.id == restored } &&
+                (restored == selectedLedgerId || keepArchivedView)
+        } ?: selectedLedgerId
+        viewingArchivedLedger = pageLedgerId !in activeLedgerIds
+        readOnlyBackingLedgerId = if (viewingArchivedLedger) selectedLedgerId else 0L
+        initialDatabase.close()
         databaseHelper = DatabaseHelper(requireContext(), pageLedgerId)
         recyclerMessages = view.findViewById(R.id.recycler_agent_messages)
         recyclerSessions = view.findViewById(R.id.recycler_agent_sessions)
         textSessionsTitle = view.findViewById(R.id.text_agent_sessions_title)
         textSessionsEmpty = view.findViewById(R.id.text_agent_sessions_empty)
         buttonArchivedSessions = view.findViewById(R.id.button_agent_archived_sessions)
+        buttonDrawerNewSession = view.findViewById(R.id.button_agent_drawer_new_session)
         layoutConfigMissing = view.findViewById(R.id.layout_agent_config_missing)
         layoutSessionDrawer = view.findViewById(R.id.layout_agent_session_drawer)
         textStatus = view.findViewById(R.id.text_agent_status)
@@ -301,6 +339,7 @@ class AgentFragment : Fragment() {
         buttonHistory = view.findViewById(R.id.button_agent_history)
         buttonNewSession = view.findViewById(R.id.button_agent_new_session)
         textTitle = view.findViewById(R.id.text_agent_title)
+        textLedgerTitle = view.findViewById(R.id.text_agent_ledger)
         buttonOpenSettings = view.findViewById(R.id.button_open_ai_settings)
         progressSending = view.findViewById(R.id.progress_agent_sending)
         overlaySessionDrawer = view.findViewById(R.id.view_agent_session_overlay)
@@ -340,24 +379,15 @@ class AgentFragment : Fragment() {
 
         sessionAdapter = AgentSessionAdapter(object : AgentSessionAdapter.SessionActionListener {
             override fun onSessionSelected(item: AgentSessionListItem) {
-                if (showingArchivedSessions) {
-                    showSessionActions(item.sessionId)
-                    return
-                }
-                if (item.sessionId == currentSessionId) {
-                    closeSessionDrawer()
-                    return
-                }
                 switchToSession(item.sessionId)
-                // switchToSession updates the title once the session actually changes.
             }
 
             override fun onSessionLongPressed(item: AgentSessionListItem) {
-                showSessionActions(item.sessionId)
+                showSessionActionsForItem(item)
             }
 
             override fun onSessionActionsRequested(item: AgentSessionListItem) {
-                showSessionActions(item.sessionId)
+                showSessionActionsForItem(item)
             }
         })
         recyclerSessions.layoutManager = LinearLayoutManager(requireContext())
@@ -391,7 +421,11 @@ class AgentFragment : Fragment() {
 
         buttonNewSession.setOnClickListener {
             if (isSending) return@setOnClickListener
-            showCreateSessionDialog()
+            startNewSession()
+        }
+        buttonDrawerNewSession.setOnClickListener {
+            if (isSending) return@setOnClickListener
+            startNewSession()
         }
 
         overlaySessionDrawer.setOnClickListener {
@@ -468,17 +502,21 @@ class AgentFragment : Fragment() {
 
         var ledgerChanged = false
         val ledgerId = com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) ?: pageLedgerId
-        if (ledgerId != pageLedgerId) {
-            forceStopStreamingIfNeeded()
-            clearActiveClarification()
-            recordAssistant = null
-            dismissSessionManagementDialogs()
+        val ledgerScopeChanged = if (viewingArchivedLedger) {
+            ledgerId != readOnlyBackingLedgerId
+        } else {
+            ledgerId != pageLedgerId
+        }
+        if (ledgerScopeChanged) {
+            // The app ledger has already changed elsewhere. Do not finish a tool turn
+            // against the stale page scope; invalidate it before rebinding the DB helper.
+            clearTransientSessionStateForRemoval()
             sessionUndoSnackbar?.dismiss()
             sessionUndoSnackbar = null
-            composerDraft = null
-            composerDraftSessionId = 0L
             databaseHelper.close()
             pageLedgerId = ledgerId
+            viewingArchivedLedger = false
+            readOnlyBackingLedgerId = 0L
             databaseHelper = DatabaseHelper(requireContext(), ledgerId)
             initializeChatState(AgentScreenState.readFrom(null))
             editMessage.setText("")
@@ -505,7 +543,7 @@ class AgentFragment : Fragment() {
         // A later resume (for example returning from background) refreshes persisted
         // messages without overriding the position the user was already viewing.
         val resumedSession = databaseHelper.getAiChatSessionById(currentSessionId)
-        if (resumedSession == null || resumedSession.isArchived) {
+        if (resumedSession == null || (resumedSession.isArchived && !currentSessionReadOnly)) {
             clearTransientSessionStateForRemoval()
             switchAwayFromRemovedCurrentSession()
             updateHeaderTitle()
@@ -513,6 +551,7 @@ class AgentFragment : Fragment() {
             updateArchiveProtection(visible = true)
             return
         }
+        currentSessionReadOnly = viewingArchivedLedger || resumedSession.isArchived
         val previousScroll = recyclerScrollState(recyclerMessages)
         loadCurrentSessionMessages(
             preserveScroll = previousScroll,
@@ -644,6 +683,16 @@ class AgentFragment : Fragment() {
         } else {
             getString(R.string.agent_title)
         }
+        val ledger = databaseHelper.getLedgersIncludingArchived().firstOrNull { it.id == pageLedgerId }
+        val ledgerLabel = ledger?.name ?: getString(R.string.agent_session_ledger_unavailable_short)
+        textLedgerTitle.text = getString(
+            R.string.agent_session_ledger_header,
+            if (viewingArchivedLedger) {
+                ledgerLabel + getString(R.string.agent_session_ledger_archived_suffix)
+            } else {
+                ledgerLabel
+            }
+        )
     }
 
     /**
@@ -719,12 +768,11 @@ class AgentFragment : Fragment() {
     }
 
     internal fun sendCurrentMessage() {
-        if (com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId ||
-            databaseHelper.getAiChatSessionById(currentSessionId)?.ledgerId != pageLedgerId) return
         if (isSending) {
             stopActiveStreamByUser()
             return
         }
+        if (!isCurrentSessionWritable()) return
 
         closeSessionDrawer()
 
@@ -936,7 +984,7 @@ class AgentFragment : Fragment() {
     }
 
     private fun openVisionImagePicker() {
-        if (isSending) return
+        if (isSending || !isCurrentSessionWritable()) return
         val config = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
         if (!AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
             !AiVisionCapabilities.supportsOfficialDeepSeekFlash(config)
@@ -946,12 +994,17 @@ class AgentFragment : Fragment() {
             ).show()
             return
         }
+        visionPickerSessionId = currentSessionId
+        visionPickerLedgerId = pageLedgerId
+        visionPickerSelectionGeneration = visionSelectionGeneration
         chooseVisionImage.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
     }
 
     private fun selectVisionImage(uri: Uri) {
+        if (!isCurrentSessionWritable()) return
+        val generation = ++visionSelectionGeneration
         selectedVisionImage = uri
         selectedVisionPreview = null
         visionConsentGranted = false
@@ -969,7 +1022,9 @@ class AgentFragment : Fragment() {
                 null
             }
             mainHandler.post {
-                if (!isAdded || selectedVisionImage != selected) {
+                if (!isAdded || selectedVisionImage != selected ||
+                    generation != visionSelectionGeneration
+                ) {
                     bitmap?.recycle()
                     return@post
                 }
@@ -989,6 +1044,7 @@ class AgentFragment : Fragment() {
     }
 
     private fun clearSelectedVisionImage() {
+        visionSelectionGeneration++
         selectedVisionImage = null
         selectedVisionPreview = null
         visionConsentGranted = false
@@ -2948,9 +3004,17 @@ class AgentFragment : Fragment() {
 
     /** Guards against stale callbacks: a request is only applied while it is current. */
     private fun isCurrentRequest(requestId: Long, requestSessionId: Long): Boolean {
-        return requestIdentity.isCurrent(requestId, requestSessionId) &&
+        return isCurrentSessionWritable() &&
+            requestIdentity.isCurrent(requestId, requestSessionId) &&
             com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) == pageLedgerId &&
             databaseHelper.getAiChatSessionById(requestSessionId)?.ledgerId == pageLedgerId
+    }
+
+    private fun isCurrentSessionWritable(): Boolean {
+        if (!isAdded || currentSessionReadOnly || viewingArchivedLedger || currentSessionId <= 0L) return false
+        if (com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId) return false
+        val session = databaseHelper.getAiChatSessionById(currentSessionId) ?: return false
+        return session.ledgerId == pageLedgerId && !session.isArchived
     }
 
     /** Marks the active request finished / expected to no longer receive callbacks. */
@@ -3023,20 +3087,24 @@ class AgentFragment : Fragment() {
     private fun updateSendingState(sending: Boolean, streaming: Boolean) {
         isSending = sending
         val configComplete = AiAssistantSettingsHelper.isMiniMaxConfigComplete(requireContext())
+        val canWrite = !currentSessionReadOnly && !viewingArchivedLedger
         val idle = !sending
         val establishing = sending && !streaming
         val streamingActive = sending && streaming
 
-        editMessage.isEnabled = configComplete && idle
+        editMessage.isEnabled = configComplete && idle && canWrite
+        buttonChooseImage.isEnabled = idle && canWrite
         buttonHistory.isEnabled = idle
         buttonNewSession.isEnabled = idle
+        buttonDrawerNewSession.isEnabled = idle
         buttonArchivedSessions.isEnabled = idle
         sessionAdapter.interactionsEnabled = idle
         buttonHistory.alpha = if (idle) 1f else 0.4f
         buttonNewSession.alpha = if (idle) 1f else 0.4f
+        buttonDrawerNewSession.alpha = if (idle) 1f else 0.4f
         buttonArchivedSessions.alpha = if (idle) 1f else 0.4f
 
-        val sendEnabled = sending || (configComplete && idle)
+        val sendEnabled = sending || (configComplete && idle && canWrite)
         buttonSend.isEnabled = sendEnabled
         buttonSend.alpha = if (sendEnabled) 1f else 0.4f
         progressSending.visibility = if (establishing) View.VISIBLE else View.GONE
@@ -3049,6 +3117,7 @@ class AgentFragment : Fragment() {
         }
 
         textStatus.text = when {
+            !canWrite -> getString(R.string.agent_session_read_only_status)
             !configComplete -> getString(R.string.agent_status_configuration_required)
             streaming -> getString(R.string.agent_status_receiving)
             sending -> getString(R.string.agent_status_sending)
@@ -3074,7 +3143,7 @@ class AgentFragment : Fragment() {
     }
 
     private fun initializeChatState(restoredState: AgentScreenState) {
-        showingArchivedSessions = false
+        showingArchivedSessions = restoredState.showingArchivedSessions
         val sessions = databaseHelper.getAiChatSessions().filter { it.ledgerId == pageLedgerId }
         val savedSessionId = AiAssistantSettingsHelper.getActiveSessionId(requireContext())
         val pendingNewSession = entryNewSessionPending
@@ -3085,13 +3154,22 @@ class AgentFragment : Fragment() {
                 ?: sessions.firstOrNull { !sessionHasRealContent(it.id) }
             reusableEmpty?.id ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
         } else {
-            sessions.firstOrNull { it.id == restoredState.activeSessionId }?.id
+            val restoredSession = if (restoredState.activeSessionId > 0L) {
+                databaseHelper.getAiChatSessionAcrossLedgers(restoredState.activeSessionId)
+                    ?.takeIf { it.ledgerId == pageLedgerId }
+            } else null
+            restoredSession?.id
+                ?: sessions.firstOrNull { it.id == restoredState.activeSessionId }?.id
                 ?: sessions.firstOrNull { it.id == savedSessionId }?.id
                 ?: sessions.firstOrNull()?.id
                 ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
         }
+        val selectedSession = databaseHelper.getAiChatSessionAcrossLedgers(currentSessionId)
+        currentSessionReadOnly = viewingArchivedLedger || selectedSession?.isArchived == true
 
-        AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
+        if (!currentSessionReadOnly) {
+            AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
+        }
         loadCurrentSessionMessages()
         refreshSessionList()
         updateArchiveProtection(visible = false)
@@ -3133,42 +3211,92 @@ class AgentFragment : Fragment() {
             if (showingArchivedSessions) R.string.agent_archived_sessions_back
             else R.string.agent_archived_sessions_entry
         )
-        val sessions = databaseHelper.getAiChatSessions(archived = showingArchivedSessions)
+        val allLedgers = databaseHelper.getLedgersIncludingArchived()
+        val activeLedgerIds = databaseHelper.getLedgers().mapTo(mutableSetOf()) { it.id }
+        val ledgerById = allLedgers.associateBy { it.id }
+        val sessions = databaseHelper.getAiChatSessionPreviews(archived = showingArchivedSessions)
         textSessionsEmpty.visibility = if (sessions.isEmpty()) View.VISIBLE else View.GONE
         textSessionsEmpty.setText(
             if (showingArchivedSessions) R.string.agent_session_ux_no_archived
             else R.string.agent_session_ux_no_sessions
         )
-        val items = sessions.map { session ->
-            val sessionMessages = getSessionMessagesWithoutLegacyGreeting(session.id)
+        val items = sessions.map { preview ->
+            val session = preview.session
+            val ledger = session.ledgerId?.let(ledgerById::get)
+            val ledgerName = when {
+                session.ledgerId == null -> getString(R.string.agent_session_ledger_unassigned)
+                ledger == null -> getString(R.string.agent_session_ledger_unavailable_short)
+                ledger.id !in activeLedgerIds -> ledger.name + getString(R.string.agent_session_ledger_archived_suffix)
+                else -> ledger.name
+            }
             AgentSessionListItem(
                 sessionId = session.id,
                 title = if (session.ledgerId == null) getString(R.string.agent_session_unassigned, session.title) else session.title,
-                preview = sessionMessages.lastOrNull()?.let { last ->
-                    if (last.clarification != null) {
-                        getString(R.string.ai_clarification_caption)
-                    } else {
-                        AiReplyPresentation.display(requireContext(), last).text
-                            .takeIf { it.isNotBlank() } ?: receiptPreviewText(last)
-                    }
-                }?.replace("\n", " ")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: getString(R.string.agent_session_empty_state),
+                preview = sessionPreview(preview.lastMessage),
                 timestamp = if (session.updatedAt > 0L) {
                     formatSessionTimestamp(session.updatedAt)
                 } else {
                     ""
                 },
-                isCurrent = !showingArchivedSessions && session.id == currentSessionId
+                isCurrent = !showingArchivedSessions && session.id == currentSessionId,
+                ledgerName = ledgerName,
+                ledgerArchived = session.ledgerId != null &&
+                    ledgerById.containsKey(session.ledgerId) &&
+                    session.ledgerId !in activeLedgerIds
             )
         }
         sessionAdapter.submitItems(items)
     }
 
-    private fun switchToSession(sessionId: Long) {
-        val session = databaseHelper.getAiChatSessionById(sessionId) ?: return
-        if (session.isArchived) {
-            showingArchivedSessions = true
+    private fun sessionPreview(last: AiChatMessage?): String {
+        if (last == null) return getString(R.string.agent_session_empty_state)
+        val speaker = getString(
+            if (last.role == AiChatRole.USER) R.string.agent_session_speaker_user
+            else R.string.agent_session_speaker_ai
+        )
+        val content = if (last.clarification != null) {
+            getString(R.string.ai_clarification_caption)
+        } else {
+            AiReplyPresentation.display(requireContext(), last).text
+                .takeIf { it.isNotBlank() }
+                ?: receiptPreviewText(last)
+                .takeIf { it.isNotBlank() }
+                ?: if (last.role == AiChatRole.USER && last.localThumbnail != null) {
+                    getString(R.string.agent_session_preview_image)
+                } else {
+                    getString(R.string.agent_session_empty_state)
+                }
+        }
+        return getString(
+            R.string.agent_session_preview_with_speaker,
+            speaker,
+            content.replace('\n', ' ').trim()
+        )
+    }
+
+    private fun showSessionActionsForItem(item: AgentSessionListItem) {
+        if (item.ledgerArchived) {
+            Toast.makeText(
+                requireContext(),
+                R.string.agent_session_read_only_archived_ledger,
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val session = databaseHelper.getAiChatSessionAcrossLedgers(item.sessionId) ?: run {
+            refreshSessionList()
+            return
+        }
+        val targetLedgerId = session.ledgerId
+        if (targetLedgerId == null || targetLedgerId != pageLedgerId) {
+            switchToSession(item.sessionId, showActionsAfterSwitch = true)
+        } else {
+            showSessionActions(item.sessionId)
+        }
+    }
+
+    private fun switchToSession(sessionId: Long, showActionsAfterSwitch: Boolean = false) {
+        val session = databaseHelper.getAiChatSessionAcrossLedgers(sessionId) ?: run {
             refreshSessionList()
             return
         }
@@ -3184,56 +3312,107 @@ class AgentFragment : Fragment() {
             ) { index ->
                 if (databaseHelper.bindAiChatSession(sessionId, ledgers[index].id)) {
                     refreshSessionList()
-                    if (ledgers[index].id == pageLedgerId) switchToSession(sessionId)
+                    switchToSession(sessionId, showActionsAfterSwitch)
                 }
             }.also { it.show() }
             return
         }
-        if (session.ledgerId != pageLedgerId) return
-        if (sessionId <= 0L || sessionId == currentSessionId) {
-            closeSessionDrawer()
+        if (sessionId <= 0L) return
+        val allLedgers = databaseHelper.getLedgersIncludingArchived()
+        val targetLedger = allLedgers.firstOrNull { it.id == session.ledgerId }
+        if (targetLedger == null) {
+            Toast.makeText(requireContext(), R.string.agent_session_ledger_unavailable, Toast.LENGTH_SHORT).show()
+            refreshSessionList()
+            return
+        }
+        val targetIsActive = databaseHelper.getLedgers().any { it.id == targetLedger.id }
+        val targetIsArchived = !targetIsActive
+        val backingLedgerId = if (targetIsArchived) {
+            DatabaseHelper(requireContext()).use { it.getCurrentLedger()?.id ?: 0L }
+        } else {
+            0L
+        }
+        if (sessionId == currentSessionId && targetLedger.id == pageLedgerId) {
+            if (showActionsAfterSwitch && !targetIsArchived) showSessionActions(sessionId)
+            else closeSessionDrawer()
             return
         }
 
-        dismissSessionManagementDialogs()
+        // Stop and invalidate before the database scope changes: late streaming/tool
+        // callbacks must remain bound to their captured session and ledger.
         forceStopStreamingIfNeeded()
-        dismissChatThumbnailPreview()
-        clearActiveClarification()
-        clearSelectedVisionImage()
+        clearTransientSessionStateForRemoval()
+        databaseHelper.close()
+        if (targetIsActive) {
+            com.example.cardtally.util.LedgerSession.setCurrentId(requireContext(), targetLedger.id)
+        }
+        pageLedgerId = targetLedger.id
+        viewingArchivedLedger = targetIsArchived
+        readOnlyBackingLedgerId = backingLedgerId
+        databaseHelper = DatabaseHelper(requireContext(), pageLedgerId)
         currentSessionId = sessionId
-        AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
+        currentSessionReadOnly = targetIsArchived || session.isArchived
+        if (!currentSessionReadOnly) {
+            AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
+        }
         loadCurrentSessionMessages(scrollToBottomImmediately = true)
         refreshSessionList()
         updateHeaderTitle()
         refreshChatUi()
         updateArchiveProtection(visible = true)
         closeSessionDrawer()
+        if (targetIsArchived) {
+            Toast.makeText(requireContext(), R.string.agent_session_read_only_archived_ledger, Toast.LENGTH_SHORT).show()
+        } else if (session.isArchived) {
+            Toast.makeText(requireContext(), R.string.agent_session_archived_read_only, Toast.LENGTH_SHORT).show()
+        }
+        if (showActionsAfterSwitch && !targetIsArchived) showSessionActions(sessionId)
     }
 
-    private fun showCreateSessionDialog() {
-        showSessionNameDialog(
-            title = getString(R.string.agent_session_create_title),
-            positiveButtonText = getString(R.string.agent_session_create_confirm),
-            initialValue = AgentSessionTitleHelper.createDefaultTitle(),
-            onConfirm = { sessionTitle ->
-                forceStopStreamingIfNeeded()
-                dismissChatThumbnailPreview()
-                clearActiveClarification()
-                clearSelectedVisionImage()
-                currentSessionId = createSessionInternal(sessionTitle)
-                AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
-                loadCurrentSessionMessages(scrollToBottomImmediately = true)
-                refreshSessionList()
-                updateHeaderTitle()
-                refreshChatUi()
-                updateArchiveProtection(visible = isResumed)
-                closeSessionDrawer()
-            }
-        )
+    private fun startNewSession() {
+        if (!isAdded || isSending) return
+        val context = requireContext()
+        val activeLedger = DatabaseHelper(context).use { it.getCurrentLedger() } ?: run {
+            Toast.makeText(context, R.string.agent_session_no_active_ledger, Toast.LENGTH_SHORT).show()
+            return
+        }
+        forceStopStreamingIfNeeded()
+        clearTransientSessionStateForRemoval()
+        if (pageLedgerId != activeLedger.id || viewingArchivedLedger) {
+            databaseHelper.close()
+            pageLedgerId = activeLedger.id
+            databaseHelper = DatabaseHelper(context, pageLedgerId)
+        }
+        viewingArchivedLedger = false
+        val sessions = databaseHelper.getAiChatSessions()
+        val reusableEmpty = sessions.firstOrNull { !sessionHasRealContent(it.id) }
+        currentSessionId = reusableEmpty?.id
+            ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
+        currentSessionReadOnly = false
+        showingArchivedSessions = false
+        readOnlyBackingLedgerId = 0L
+        AiAssistantSettingsHelper.saveActiveSessionId(context, currentSessionId)
+        loadCurrentSessionMessages(scrollToBottomImmediately = true)
+        refreshSessionList()
+        updateHeaderTitle()
+        refreshChatUi()
+        updateArchiveProtection(visible = isResumed)
+        closeSessionDrawer()
     }
 
     private fun showSessionActions(sessionId: Long) {
         if (isSending || sessionMutationInProgress) return
+        if (viewingArchivedLedger ||
+            com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId
+        ) {
+            Toast.makeText(
+                requireContext(),
+                if (viewingArchivedLedger) R.string.agent_session_read_only_archived_ledger
+                else R.string.agent_session_ledger_unavailable,
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val session = databaseHelper.getAiChatSessionById(sessionId) ?: run {
             refreshSessionList()
             return
@@ -3325,6 +3504,12 @@ class AgentFragment : Fragment() {
 
     private fun performArchiveSession(sessionId: Long) {
         if (sessionMutationInProgress || !isAdded) return
+        if (viewingArchivedLedger ||
+            com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId
+        ) {
+            refreshSessionList()
+            return
+        }
         val session = databaseHelper.getAiChatSessionById(sessionId) ?: run {
             refreshSessionList()
             return
@@ -3353,7 +3538,9 @@ class AgentFragment : Fragment() {
 
     private fun performUnarchiveSession(sessionId: Long, fromUndo: Boolean = false) {
         if (sessionMutationInProgress || !isAdded) return
-        if (com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId) return
+        if (viewingArchivedLedger ||
+            com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId
+        ) return
         val session = databaseHelper.getAiChatSessionById(sessionId) ?: run {
             refreshSessionList()
             return
@@ -3361,6 +3548,10 @@ class AgentFragment : Fragment() {
         if (!session.isArchived) return
         val restored = databaseHelper.unarchiveAiChatSession(sessionId)
         if (restored) {
+            if (sessionId == currentSessionId) {
+                currentSessionReadOnly = viewingArchivedLedger
+                refreshChatUi()
+            }
             refreshSessionList()
             Toast.makeText(
                 requireContext(),
@@ -3482,6 +3673,9 @@ class AgentFragment : Fragment() {
         val next = databaseHelper.getAiChatSessions().firstOrNull()?.id
             ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
         currentSessionId = next
+        currentSessionReadOnly = false
+        viewingArchivedLedger = false
+        readOnlyBackingLedgerId = 0L
         AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
         loadCurrentSessionMessages(scrollToBottomImmediately = true)
         refreshSessionList()
@@ -3518,7 +3712,9 @@ class AgentFragment : Fragment() {
             if (::editMessage.isInitialized) currentSessionId
             else if (composerDraftSessionId > 0L) composerDraftSessionId else currentSessionId
         } else 0L
-        AiChatArchiveGuard.setVisibleSession(if (visible) currentSessionId else 0L)
+        AiChatArchiveGuard.setVisibleSession(
+            if (visible && !currentSessionReadOnly && !viewingArchivedLedger) currentSessionId else 0L
+        )
         AiChatArchiveGuard.setDraftSession(draftSessionId)
         AiChatArchiveGuard.setInFlightSession(if (isSending) currentSessionId else 0L)
     }
@@ -3721,7 +3917,10 @@ class AgentFragment : Fragment() {
             messageScrollPosition = messageScroll?.first ?: 0,
             messageScrollOffset = messageScroll?.second ?: 0,
             sessionScrollPosition = sessionScroll?.first ?: 0,
-            sessionScrollOffset = sessionScroll?.second ?: 0
+            sessionScrollOffset = sessionScroll?.second ?: 0,
+            pageLedgerId = pageLedgerId,
+            showingArchivedSessions = showingArchivedSessions,
+            readOnlyBackingLedgerId = readOnlyBackingLedgerId
         )
     }
 

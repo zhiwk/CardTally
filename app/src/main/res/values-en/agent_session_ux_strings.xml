@@ -5,6 +5,21 @@
     <string name="agent_session_ux_no_archived">No archived sessions.</string>
     <string name="agent_session_ux_row_description_with_time">%1$s. %2$s. Updated %3$s. %4$s</string>
     <string name="agent_session_ux_row_description_without_time">%1$s. %2$s. %3$s</string>
+    <string name="agent_session_ux_row_with_ledger">%1$s. Ledger: %2$s</string>
+    <string name="agent_session_preview_with_speaker">%1$s · %2$s</string>
+    <string name="agent_session_preview_image">Image</string>
+    <string name="agent_session_read_only_archived_ledger">This ledger is archived. The session is view-only.</string>
+    <string name="agent_session_ledger_unavailable">This session\'s ledger is unavailable. The current ledger was not changed.</string>
+    <string name="agent_session_ledger_header">Ledger: %1$s</string>
+    <string name="agent_session_ledger_archived_suffix"> (archived)</string>
+    <string name="agent_session_speaker_user">You</string>
+    <string name="agent_session_speaker_ai">AI</string>
+    <string name="agent_session_ledger_unassigned">Unassigned ledger</string>
+    <string name="agent_session_ledger_unavailable_short">Ledger unavailable</string>
+    <string name="agent_session_read_only_status">View-only session</string>
+    <string name="agent_session_archived_read_only">Archived sessions are view-only</string>
+    <string name="agent_session_no_active_ledger">No active ledger is available</string>
+    <string name="agent_session_stale_image_discarded">The session changed. The image was not attached.</string>
     <string name="agent_session_ux_current">Current session</string>
     <string name="agent_session_ux_not_current">Session</string>
 </resources>
