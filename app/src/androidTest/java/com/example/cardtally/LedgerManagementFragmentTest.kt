@@ -80,9 +80,9 @@ class LedgerManagementFragmentTest {
     }
 
     @Test
-    fun selectionMode_exposesReachableDeleteAndMergeActionsWithMasterProtection() {
-        val masterId = databaseHelper.getMasterLedgerId()
-        val masterName = databaseHelper.getLedgers().first { it.id == masterId }.name
+    fun selectionMode_allowsFirstLedgerAndOffersDeleteArchiveAndMergeActions() {
+        val firstId = databaseHelper.getMasterLedgerId()
+        val firstName = databaseHelper.getLedgers().first { it.id == firstId }.name
         val secondName = "ZzVerificationSecond"
         val thirdName = "ZzVerificationThird"
         databaseHelper.addAsset(Asset(name = "ZzVerificationAccount", amount = 10.0, type = 0, categoryLabel = "Cash"))
@@ -112,17 +112,14 @@ class LedgerManagementFragmentTest {
                 assertFalse("no selection keeps the action disabled", action.isEnabled)
                 assertEquals(context.getString(R.string.ledger_direct_select_action_hint), action.text.toString())
 
-                ledgerRow(root, masterName).performClick()
-                assertFalse("the main ledger alone cannot be deleted", action.isEnabled)
-                assertEquals(context.getString(R.string.ledger_direct_master_protected), action.text.toString())
-                assertEquals(
-                    context.getString(R.string.ledger_direct_master_hint),
-                    root.findViewById<TextView>(R.id.ledger_management_selection_reason).text.toString()
-                )
+                ledgerRow(root, firstName).performClick()
+                assertTrue("the first ledger is not specially protected", action.isEnabled)
+                assertEquals(context.getString(R.string.ledger_direct_delete_selected), action.text.toString())
+                assertTrue(root.findViewById<MaterialButton>(R.id.button_ledger_management_archive_selected).isEnabled)
 
-                ledgerRow(root, masterName).performClick()
+                ledgerRow(root, firstName).performClick()
                 ledgerRow(root, secondName).performClick()
-                assertTrue("one non-main ledger enables deletion", action.isEnabled)
+                assertTrue("one ledger enables deletion", action.isEnabled)
                 assertEquals(context.getString(R.string.ledger_direct_delete_selected), action.text.toString())
                 action.performClick()
             }
@@ -139,7 +136,7 @@ class LedgerManagementFragmentTest {
                 )
                 val root = currentView(activity)
                 val action = root.findViewById<MaterialButton>(R.id.button_ledger_management_selection_action)
-                ledgerRow(root, masterName).performClick()
+                ledgerRow(root, firstName).performClick()
                 assertTrue("two ledgers enable merge", action.isEnabled)
                 assertEquals(context.getString(R.string.ledger_direct_merge_selected), action.text.toString())
                 action.performClick()
@@ -147,13 +144,13 @@ class LedgerManagementFragmentTest {
 
             val chooseTargetTitle = context.getString(R.string.ledger_direct_choose_target)
             val targetSheet = WindowFocusWait.waitForFocusedWindowWithText(chooseTargetTitle, "merge target sheet")
-            clickDialogButton(targetSheet.root, masterName)
+            clickDialogButton(targetSheet.root, firstName)
             WindowFocusWait.waitForWindowDetached(targetSheet.root, "merge target sheet")
 
             val mergeMessage = context.getString(
                 R.string.ledger_direct_merge_message,
                 context.getString(R.string.ledger_direct_merge_item, secondName, 0),
-                masterName,
+                firstName,
                 0
             )
             val mergeDialog = WindowFocusWait.waitForFocusedWindowWithText(mergeMessage, "merge confirmation")
@@ -163,7 +160,7 @@ class LedgerManagementFragmentTest {
 
             scenario.onActivity { activity ->
                 val ledgers = databaseHelper.getLedgers()
-                assertTrue("master ledger is retained", ledgers.any { it.id == masterId })
+                assertTrue("selected merge target is retained", ledgers.any { it.id == firstId })
                 assertFalse("source ledger is removed", ledgers.any { it.name == secondName })
                 assertTrue("unselected ledger remains", ledgers.any { it.name == thirdName })
                 val root = currentView(activity)
@@ -173,7 +170,7 @@ class LedgerManagementFragmentTest {
                     root.findViewById<View>(R.id.ledger_management_selection_actions).visibility
                 )
                 assertTrue(root.findViewById<View>(R.id.button_ledger_management_manage).isVisible)
-                assertEquals(masterId, LedgerSession.getCurrentId(context) ?: -1L)
+                assertEquals(firstId, LedgerSession.getCurrentId(context) ?: -1L)
             }
         }
     }
@@ -235,6 +232,49 @@ class LedgerManagementFragmentTest {
             scenario.onActivity { activity ->
                 assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is LedgerFragment)
                 assertEquals(secondId, LedgerSession.getCurrentId(context) ?: -1L)
+            }
+        }
+    }
+
+    @Test
+    fun archiveCurrentLedger_switchesSafelyAndManagementCanRestoreIt() {
+        val firstId = databaseHelper.getMasterLedgerId()
+        val archivedName = "ZzVerificationArchived"
+        val archivedId = databaseHelper.addLedger(archivedName)
+        LedgerSession.setCurrentId(context, archivedId)
+
+        launchOnBackStack({ LedgerManagementFragment.newLedgerManagementInstance() }) { scenario ->
+            scenario.onActivity { activity ->
+                val root = currentView(activity)
+                root.findViewById<View>(R.id.button_ledger_management_manage).performClick()
+                ledgerRow(root, archivedName).performClick()
+                root.findViewById<View>(R.id.button_ledger_management_archive_selected).performClick()
+            }
+            val archiveDialog = WindowFocusWait.waitForFocusedWindowWithText(
+                context.getString(R.string.ledger_direct_archive_title),
+                "ledger archive confirmation"
+            )
+            clickDialogButton(archiveDialog.root, context.getString(R.string.ledger_direct_archive_confirm))
+            WindowFocusWait.waitForWindowDetached(archiveDialog.root, "ledger archive confirmation")
+            instrumentation.waitForIdleSync()
+
+            scenario.onActivity { activity ->
+                assertFalse(databaseHelper.getLedgers().any { it.id == archivedId })
+                assertEquals(archivedId, databaseHelper.getArchivedLedgers().single().id)
+                assertEquals(firstId, LedgerSession.getCurrentId(context))
+                val archivedRow = ledgerRow(currentView(activity), archivedName)
+                directClickableText(archivedRow, context.getString(R.string.ledger_direct_restore))!!.performClick()
+            }
+            val restoreDialog = WindowFocusWait.waitForFocusedWindowWithText(
+                context.getString(R.string.ledger_direct_restore_title),
+                "ledger restore confirmation"
+            )
+            clickDialogButton(restoreDialog.root, context.getString(R.string.ledger_direct_restore))
+            WindowFocusWait.waitForWindowDetached(restoreDialog.root, "ledger restore confirmation")
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                assertTrue(databaseHelper.getLedgers().any { it.id == archivedId })
+                assertTrue(databaseHelper.getArchivedLedgers().isEmpty())
             }
         }
     }

@@ -39,12 +39,9 @@
     <string name="ledger_ui_merge_into">Merge into another ledger</string>
     <string name="ledger_ui_delete_ledger">Delete ledger</string>
     <string name="ledger_ui_no_merge_target">There are no other eligible ledgers in this asset pool.</string>
-    <string name="ledger_ui_master_delete_forbidden">The main ledger cannot be deleted, to preserve the main asset pool.</string>
     <string name="ledger_ui_choose_target">Choose merge target</string>
     <string name="ledger_ui_target_hint">Choose the ledger to keep. Records from the source ledger will move into it.</string>
     <string name="ledger_ui_selected_count">%1$d ledgers selected</string>
-    <string name="ledger_ui_selection_hint">Select any two or more ledgers to merge. The main ledger can only be the retained target.</string>
-    <string name="ledger_ui_master_hint">The main ledger cannot be deleted and must be kept when merging.</string>
     <string name="ledger_ui_checked">Selected</string>
     <string name="ledger_ui_unchecked">Not selected</string>
     <string name="ledger_ui_keep_hint">Keep one ledger. Records from all other selected ledgers will move into it, and those source ledgers will be removed.</string>
@@ -105,7 +102,6 @@
     <string name="ledger_management_merge_pick_source">Long-press the other ledger to merge it into “%1$s”</string>
     <string name="ledger_management_merge_keep_first">Choose the ledger to keep first</string>
     <string name="ledger_management_merge_cross_group">Only ledgers that share one asset group can be merged</string>
-    <string name="ledger_management_merge_master_source">The master asset group ledger cannot be a merge source</string>
     <string name="ledger_management_merge_confirm_message">Merge “%1$s” (%3$d records) into “%2$s”?\nThe source ledger is removed; assets and balances are unchanged.</string>
     <string name="ledger_management_merge_failed">Merge failed; nothing was changed</string>
     <string name="ledger_setup_share_assets">Share assets from another ledger</string>
@@ -248,6 +244,7 @@
     <string name="record_asset_archived_name">Archived · %1$s</string>
     <string name="record_edit_archived_asset">This record involves an archived asset. Unarchive it in its owning ledger before editing the record.</string>
     <string name="record_delete_archived_asset">This record involves an archived asset. Unarchive it in its owning ledger before deleting the record.</string>
+    <string name="record_delete_archived_ledger">This record\'s ledger is archived. The record and balance were not changed. Restore the ledger to retry.</string>
     <string name="record_delete_asset_unavailable">An asset linked to this record is unavailable, so its balance cannot be safely reversed. The record was not deleted. Check the asset status and try again.</string>
     <string name="record_editor_prompt">&quot;A small moment is still worth recording.&quot;</string>
     <string name="record_date_display">%1$d/%2$d</string>
@@ -351,7 +348,6 @@
     <string name="ledger_setup_share_main_assets_hint">Uses the main assets by default; turn off to start an independent group or share another ledger</string>
     <string name="ledger_setup_independent_assets">Independent assets</string>
     <string name="ledger_setup_share_other_assets">Share assets from another ledger</string>
-    <string name="ledger_setup_master_assets_note">The main asset group always exists and is used by the default ledger</string>
     <string name="ledger_setup_no_assets">No ledger is available to choose from</string>
     <string name="ledger_setup_save">Create ledger</string>
 
@@ -360,7 +356,6 @@
     <string name="ledger_asset_new_group_hint">Start with no assets, without copying existing ones</string>
     <string name="ledger_asset_existing_group">Share existing assets</string>
     <string name="ledger_asset_existing_group_hint">Use the same assets and balances as other ledgers</string>
-    <string name="ledger_asset_master_group">Main asset group</string>
     <string name="ledger_asset_group_label">Asset group · %1$s</string>
     <string name="ledger_asset_group_members">%1$s</string>
     <string name="ledger_asset_group_asset_count">%1$d assets</string>
@@ -368,7 +363,6 @@
     <string name="ledger_asset_group_row_accessibility">Choose asset group, currently %1$s, %2$s</string>
     <string name="ledger_asset_group_picker_title">Shared asset group</string>
     <string name="ledger_asset_group_empty">No asset group is available to choose from</string>
-    <string name="ledger_asset_group_master_note">The main asset group always exists and is used by the default ledger</string>
     <string name="ledger_asset_group_created_failed">The ledger could not be created; nothing was saved</string>
 
     <string name="asset_form_account_info">Asset information</string>

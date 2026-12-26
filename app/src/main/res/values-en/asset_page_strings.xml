@@ -7,6 +7,7 @@
     <string name="asset_page_show_amounts">Show asset balances</string>
     <string name="asset_page_included_in_total">Asset balance · Included in total</string>
     <string name="asset_page_excluded_from_total">Asset balance · Excluded from total</string>
+    <string name="asset_page_included_badge">Included</string>
     <string name="asset_edit_conflict">The balance changed or the asset was archived or deleted. Your edits were not saved. Reopen the asset to review it.</string>
     <string name="asset_balance_event_hidden">%1$s, %2$s, balance hidden</string>
     <string name="asset_page_section_summary">%1$d items · Total %2$s</string>

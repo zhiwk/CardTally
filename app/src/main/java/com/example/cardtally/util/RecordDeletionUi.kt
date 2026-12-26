@@ -10,6 +10,8 @@ internal val DatabaseHelper.RecordDeletionResult.isSuccessfulDeletion: Boolean
 
 internal fun Context.recordDeletionBlockedMessage(reason: DatabaseHelper.RecordDeletionBlockReason): String =
     when (reason) {
+        DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_LEDGER ->
+            getString(R.string.record_delete_archived_ledger)
         DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_ASSET ->
             getString(R.string.record_delete_archived_asset)
         DatabaseHelper.RecordDeletionBlockReason.UNAVAILABLE_ASSET ->

@@ -18,6 +18,7 @@ import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.Ledger
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.LedgerSession
+import com.example.cardtally.util.RecurringRecordScheduler
 import com.example.cardtally.util.TablerIconCatalog
 import com.example.cardtally.util.ThemeColorHelper
 
@@ -47,6 +48,7 @@ class LedgerManagementFragment : Fragment() {
     private lateinit var selectionCount: TextView
     private lateinit var selectionHint: TextView
     private lateinit var selectionAction: com.google.android.material.button.MaterialButton
+    private lateinit var archiveAction: com.google.android.material.button.MaterialButton
     private var selectionMode = false
     private val selectedIds = linkedSetOf<Long>()
     private var activeDialog: Dialog? = null
@@ -67,6 +69,7 @@ class LedgerManagementFragment : Fragment() {
         selectionCount = root.findViewById(R.id.ledger_management_selection_count)
         selectionHint = root.findViewById(R.id.ledger_management_selection_reason)
         selectionAction = root.findViewById(R.id.button_ledger_management_selection_action)
+        archiveAction = root.findViewById(R.id.button_ledger_management_archive_selected)
 
         root.findViewById<View>(R.id.button_ledger_management_back).setOnClickListener {
             requireActivity().onBackPressedDispatcher.onBackPressed()
@@ -91,6 +94,9 @@ class LedgerManagementFragment : Fragment() {
             render()
         }
         selectionAction.setOnClickListener { actOnSelection() }
+        archiveAction.setOnClickListener {
+            selectedIds.singleOrNull()?.let(::confirmArchiveLedger)
+        }
         render()
         return root
     }
@@ -104,40 +110,52 @@ class LedgerManagementFragment : Fragment() {
         if (!::list.isInitialized || !isAdded) return
         val ledgers = database.getLedgers()
         selectedIds.retainAll(ledgers.map { it.id }.toSet())
+        val archivedLedgers = database.getArchivedLedgers()
         selectButton.text = getString(if (selectionMode) R.string.ledger_direct_cancel else R.string.ledger_direct_select)
         newButton.visibility = if (isManagement && !selectionMode) View.VISIBLE else View.GONE
         selectionHeader.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
         selectionActions.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
         selectionCount.text = getString(R.string.ledger_direct_selected_count, selectedIds.size)
-        selectionHint.text = getString(
-            if (database.getMasterLedgerId() in selectedIds) R.string.ledger_direct_master_hint
+        val lastLedgerSelected = selectedIds.size == 1 && ledgers.size <= 1
+        selectionHint.setText(
+            if (lastLedgerSelected) R.string.ledger_direct_last_protected
             else R.string.ledger_direct_selection_hint
         )
-        val masterSelected = database.getMasterLedgerId() in selectedIds
-        selectionAction.isEnabled = selectedIds.size >= 2 ||
-            (selectedIds.size == 1 && !masterSelected)
+        selectionAction.isEnabled = selectedIds.size >= 2 || (selectedIds.size == 1 && ledgers.size > 1)
+        archiveAction.isEnabled = selectedIds.size == 1 && ledgers.size > 1
         selectionAction.text = getString(
             if (selectedIds.size >= 2) R.string.ledger_direct_merge_selected
-            else if (selectedIds.size == 1 && !masterSelected) R.string.ledger_direct_delete_selected
-            else if (masterSelected) R.string.ledger_direct_master_protected
+            else if (selectedIds.size == 1 && ledgers.size > 1) R.string.ledger_direct_delete_selected
+            else if (lastLedgerSelected) R.string.ledger_direct_last_protected
             else R.string.ledger_direct_select_action_hint
         )
         selectionAction.alpha = if (selectionAction.isEnabled) 1f else .48f
 
         list.removeAllViews()
-        val currentId = LedgerSession.getCurrentId(requireContext()) ?: database.getMasterLedgerId()
+        val currentId = LedgerSession.getCurrentId(requireContext()) ?: database.getDefaultLedgerId()
         val activeTotal = database.getAllAssets().size
         ledgers.forEach { ledger ->
             list.addView(
-            createRow(ledger, currentId, database.getMasterLedgerId(), activeTotal),
+            createRow(ledger, currentId, activeTotal),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(8)
                 }
             )
         }
+        if (isManagement && archivedLedgers.isNotEmpty()) {
+            list.addView(sectionLabel(R.string.ledger_direct_archived_section))
+            archivedLedgers.forEach { ledger ->
+                list.addView(
+                    createArchivedRow(ledger),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(8)
+                    }
+                )
+            }
+        }
     }
 
-    private fun createRow(ledger: Ledger, currentId: Long, masterId: Long, activeTotal: Int): View {
+    private fun createRow(ledger: Ledger, currentId: Long, activeTotal: Int): View {
         val context = requireContext()
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -209,7 +227,6 @@ class LedgerManagementFragment : Fragment() {
             setPadding(0, dp(4), 0, 0)
         })
         row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (ledger.id == masterId) row.addView(statusBadge(R.string.ledger_direct_master))
         if (ledger.id == currentId) row.addView(statusBadge(R.string.ledger_direct_current))
         row.addView(TextView(context).apply {
             text = "›"
@@ -220,10 +237,60 @@ class LedgerManagementFragment : Fragment() {
         })
         row.contentDescription = buildString {
             append(ledger.name).append(", ").append(summary)
-            if (ledger.id == masterId) append(", ").append(getString(R.string.ledger_direct_master))
             if (ledger.id == currentId) append(", ").append(getString(R.string.ledger_direct_current))
         }
         return row
+    }
+
+    private fun createArchivedRow(ledger: Ledger): View {
+        val context = requireContext()
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(76)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(ThemeColorHelper.resolveCardSurface(context))
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        row.addView(ImageView(context).apply {
+            setImageResource(TablerIconCatalog.resourceId(ledger.iconName).takeIf { it != 0 } ?: R.drawable.ic_book)
+            imageTintList = android.content.res.ColorStateList.valueOf(
+                ThemeColorHelper.resolveThemeAwareResource(context, R.color.onSurfaceVariant_light)
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+        })
+        row.addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(8), 0)
+            addView(TextView(context).apply {
+                text = ledger.name
+                textSize = 16f
+                setTextColor(ThemeColorHelper.resolveThemeAwareResource(context, R.color.onSurface_light))
+            })
+            addView(TextView(context).apply {
+                text = getString(R.string.ledger_direct_archived_summary, database.getLedgerRecordCount(ledger.id))
+                textSize = 13f
+                setTextColor(ThemeColorHelper.resolveThemeAwareResource(context, R.color.onSurfaceVariant_light))
+                setPadding(0, dp(4), 0, 0)
+            })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(com.google.android.material.button.MaterialButton(context).apply {
+            text = getString(R.string.ledger_direct_restore)
+            minHeight = dp(48)
+            setOnClickListener { confirmRestoreLedger(ledger.id) }
+        })
+        row.contentDescription = getString(R.string.ledger_direct_archived_row_description, ledger.name)
+        return row
+    }
+
+    private fun sectionLabel(label: Int) = TextView(requireContext()).apply {
+        text = getString(label)
+        textSize = 14f
+        setTextColor(ThemeColorHelper.resolveThemeAwareResource(requireContext(), R.color.onSurfaceVariant_light))
+        setPadding(dp(4), dp(18), dp(4), dp(8))
     }
 
     private fun statusBadge(label: Int) = TextView(requireContext()).apply {
@@ -252,15 +319,14 @@ class LedgerManagementFragment : Fragment() {
     private fun actOnSelection() {
         when {
             selectedIds.size >= 2 -> chooseBatchMergeTarget(selectedIds.toSet())
-            selectedIds.size == 1 && database.getMasterLedgerId() !in selectedIds ->
-                confirmDeleteLedgers(selectedIds.toSet())
+            selectedIds.size == 1 -> confirmDeleteLedgers(selectedIds.toSet())
             else -> Unit
         }
     }
 
     private fun confirmDeleteLedgers(deleting: Set<Long>) {
         val ledgers = database.getLedgers()
-        if (deleting.isEmpty() || database.getMasterLedgerId() in deleting || deleting.size >= ledgers.size) return
+        if (deleting.isEmpty() || deleting.size >= ledgers.size || !deleting.all { id -> ledgers.any { it.id == id } }) return
         val namesAndCounts = ledgers.filter { it.id in deleting }.joinToString("\n") {
             getString(R.string.ledger_direct_delete_item, it.name, database.getLedgerRecordCount(it.id))
         }
@@ -284,16 +350,66 @@ class LedgerManagementFragment : Fragment() {
         ))
     }
 
+    private fun confirmArchiveLedger(ledgerId: Long) {
+        val ledger = database.getLedgers().firstOrNull { it.id == ledgerId } ?: return
+        if (database.getLedgers().size <= 1) return
+        showDialog(AppDialogs.confirm(
+            context = requireContext(),
+            title = getString(R.string.ledger_direct_archive_title),
+            message = getString(
+                R.string.ledger_direct_archive_message,
+                ledger.name,
+                database.getLedgerRecordCount(ledger.id)
+            ),
+            confirmLabel = getString(R.string.ledger_direct_archive_confirm),
+            cancelLabel = getString(R.string.dialog_cancel),
+            onConfirm = {
+                if (database.archiveLedger(ledgerId)) {
+                    RecurringRecordScheduler.schedule(requireContext())
+                    if (LedgerSession.getCurrentId(requireContext()) == ledgerId) {
+                        database.getLedgers().firstOrNull()?.id?.let {
+                            LedgerSession.setCurrentId(requireContext(), it)
+                        }
+                    }
+                    selectionMode = false
+                    selectedIds.clear()
+                    render()
+                } else {
+                    Toast.makeText(requireContext(), R.string.ledger_direct_operation_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        ))
+    }
+
+    private fun confirmRestoreLedger(ledgerId: Long) {
+        val ledger = database.getArchivedLedgers().firstOrNull { it.id == ledgerId } ?: return
+        showDialog(AppDialogs.confirm(
+            context = requireContext(),
+            title = getString(R.string.ledger_direct_restore_title),
+            message = getString(R.string.ledger_direct_restore_message, ledger.name),
+            confirmLabel = getString(R.string.ledger_direct_restore),
+            cancelLabel = getString(R.string.dialog_cancel),
+            onConfirm = {
+                if (database.restoreLedger(ledgerId)) {
+                    RecurringRecordScheduler.schedule(requireContext())
+                    render()
+                } else {
+                    Toast.makeText(requireContext(), R.string.ledger_direct_operation_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        ))
+    }
+
     private fun chooseBatchMergeTarget(selected: Set<Long>) {
         val ledgers = database.getLedgers().filter { it.id in selected }
         if (ledgers.size < 2) return
-        val masterId = database.getMasterLedgerId()
-        val targets = if (masterId in selected) ledgers.filter { it.id == masterId } else ledgers
+        val defaultLedgerId = database.getDefaultLedgerId()
+        val targets = ledgers
         showDialog(AppDialogs.singleChoice(
             context = requireContext(),
             title = getString(R.string.ledger_direct_choose_target),
             options = targets.map { it.name },
-            selectedIndex = targets.indexOfFirst { it.id == masterId }.takeIf { it >= 0 } ?: 0
+            selectedIndex = targets.indexOfFirst { it.id == defaultLedgerId }.takeIf { it >= 0 } ?: 0
         ) { index ->
             val target = targets[index]
             confirmMerges(selected - target.id, target.id)

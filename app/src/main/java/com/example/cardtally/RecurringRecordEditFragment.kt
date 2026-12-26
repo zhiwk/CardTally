@@ -212,7 +212,7 @@ class RecurringRecordEditFragment : Fragment() {
         destinationAssetId = item.destinationAssetId
         destinationAssetSource = item.destinationAssetSource
         ledgerId = item.ledgerId
-        ledgerName = database.getLedgers().firstOrNull { it.id == item.ledgerId }?.name.orEmpty()
+        ledgerName = database.getLedgersIncludingArchived().firstOrNull { it.id == item.ledgerId }?.name.orEmpty()
         frequency = item.frequency
         weeklyDay = item.weeklyDay
         monthlyDay = item.monthlyDay

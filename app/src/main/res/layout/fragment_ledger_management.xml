@@ -38,5 +38,8 @@
         <com.google.android.material.button.MaterialButton android:id="@+id/button_ledger_management_selection_action"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
             android:text="@string/ledger_direct_select_action_hint" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/button_ledger_management_archive_selected"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:text="@string/ledger_direct_archive_selected" />
     </LinearLayout>
 </LinearLayout>

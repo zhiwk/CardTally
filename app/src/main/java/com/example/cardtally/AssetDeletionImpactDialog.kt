@@ -20,7 +20,7 @@ internal object AssetDeletionImpactDialog {
             (summary.defaultExpenseLedgerIds + summary.defaultIncomeLedgerIds).size
         val impactLedgerIds = summary.historicalLedgerIds +
             summary.defaultExpenseLedgerIds + summary.defaultIncomeLedgerIds
-        val relatedLedgerNames = database.getLedgers()
+        val relatedLedgerNames = database.getLedgersIncludingArchived()
             .filter { it.id in impactLedgerIds }
             .map { it.name }
         val details = buildString {

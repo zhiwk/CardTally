@@ -7,6 +7,7 @@
     <string name="asset_page_show_amounts">显示资产余额</string>
     <string name="asset_page_included_in_total">资产余额 · 计入总额</string>
     <string name="asset_page_excluded_from_total">资产余额 · 不计入总额</string>
+    <string name="asset_page_included_badge">计入</string>
     <string name="asset_edit_conflict">资产余额已变化，或资产已归档、删除。本次编辑未保存，请重新打开资产核对。</string>
     <string name="asset_balance_event_hidden">%1$s，%2$s，余额已隐藏</string>
     <string name="asset_page_section_summary">%1$d 项 · 共计 %2$s</string>

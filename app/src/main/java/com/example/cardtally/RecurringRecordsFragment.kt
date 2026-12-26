@@ -54,8 +54,9 @@ class RecurringRecordsFragment : Fragment() {
 
     private fun loadItems() {
         database.repairInvalidRecurringNextDueDates()
-        ledgerNames = database.getLedgers().associate { it.id to it.name }
-        val items = database.getAllRecurringRecords()
+        ledgerNames = database.getLedgersIncludingArchived().associate { it.id to it.name }
+        val activeLedgerIds = database.getLedgers().mapTo(hashSetOf()) { it.id }
+        val items = database.getAllRecurringRecords().filter { it.ledgerId in activeLedgerIds }
         adapter.updateItems(items)
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
     }

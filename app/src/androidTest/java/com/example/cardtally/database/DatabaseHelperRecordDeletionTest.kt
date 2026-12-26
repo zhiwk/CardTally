@@ -6,6 +6,7 @@ import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
+import com.example.cardtally.util.recordDeletionBlockedMessage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -90,6 +91,99 @@ class DatabaseHelperRecordDeletionTest {
         assertEquals(1_000.0, activeAssetAmount(assetId), 0.0)
         assertTrue(databaseHelper.undoRecordDeletion(token, DELETED_AT + 1))
         assertEquals(1_100.0, activeAssetAmount(assetId), 0.0)
+    }
+
+    @Test
+    fun archivedLedgerBlocksExpiredDeleteAndUndoWithoutAnySideEffects() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val ledgerId = databaseHelper.addLedger("ZzArchivedDeletionLedger")
+        val assetId = databaseHelper.addAsset(Asset(name = "Archived ledger wallet", amount = 1_000.0))
+        val categoryId = databaseHelper.addCategory(Category(name = "Archived ledger expense", type = EXPENSE_TYPE))
+
+        DatabaseHelper(context, ledgerId).use { scoped ->
+            val firstId = scoped.addRecord(
+                Record(
+                    date = "2026-12-01",
+                    amount = 100.0,
+                    category = "Archived ledger expense",
+                    categoryId = categoryId,
+                    type = EXPENSE_TYPE,
+                    assetId = assetId,
+                    assetSource = "Archived ledger wallet"
+                )
+            )
+            val token = (scoped.deleteRecord(firstId, DELETED_AT) as? DatabaseHelper.RecordDeletionResult.Undoable)
+                ?.token ?: throw AssertionError("Expected an undoable deletion")
+            val secondId = scoped.addRecord(
+                Record(
+                    date = "2026-12-02",
+                    amount = 50.0,
+                    category = "Archived ledger expense",
+                    categoryId = categoryId,
+                    type = EXPENSE_TYPE,
+                    assetId = assetId,
+                    assetSource = "Archived ledger wallet"
+                )
+            )
+            assertTrue(secondId > 0L)
+            assertEquals(950.0, activeAssetAmount(assetId), 0.0)
+            assertTrue(databaseHelper.archiveLedger(ledgerId))
+
+            val expiry = token.expiresAtEpochMs
+            val deleteResult = databaseHelper.deleteRecord(secondId, expiry + 1)
+            assertEquals(
+                DatabaseHelper.RecordDeletionResult.Blocked(DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_LEDGER),
+                deleteResult
+            )
+            assertEquals(1, databaseHelper.getLedgerRecordCount(ledgerId))
+            assertNull(scoped.getRecordById(firstId))
+            assertTrue(scoped.getRecordById(secondId) != null)
+            assertEquals(950.0, activeAssetAmount(assetId), 0.0)
+            assertEquals(1L, scalar("record_deletion_undo"))
+
+            assertFalse(databaseHelper.undoRecordDeletion(token, DELETED_AT + 1))
+            assertFalse(databaseHelper.undoRecordDeletion(token, expiry + 1))
+            assertEquals(1, databaseHelper.getLedgerRecordCount(ledgerId))
+            assertNull(scoped.getRecordById(firstId))
+            assertTrue(scoped.getRecordById(secondId) != null)
+            assertEquals(950.0, activeAssetAmount(assetId), 0.0)
+            assertEquals(1L, scalar("record_deletion_undo"))
+            assertEquals(
+                context.getString(com.example.cardtally.R.string.record_delete_archived_ledger),
+                context.recordDeletionBlockedMessage(DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_LEDGER)
+            )
+        }
+    }
+
+    @Test
+    fun deleteAndUndoFromAnotherActiveLedgerPreservesActualRecordLedger() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val ledgerId = databaseHelper.addLedger("ZzActualDeletionLedger")
+        val assetId = databaseHelper.addAsset(Asset(name = "Actual ledger wallet", amount = 500.0))
+        val categoryId = databaseHelper.addCategory(Category(name = "Actual ledger expense", type = EXPENSE_TYPE))
+        val recordId = DatabaseHelper(context, ledgerId).use { scoped ->
+            scoped.addRecord(
+                Record(
+                    date = "2026-12-04",
+                    amount = 75.0,
+                    category = "Actual ledger expense",
+                    categoryId = categoryId,
+                    type = EXPENSE_TYPE,
+                    assetId = assetId,
+                    assetSource = "Actual ledger wallet"
+                )
+            )
+        }
+        assertTrue(recordId > 0L)
+
+        val token = (databaseHelper.deleteRecord(recordId, DELETED_AT)
+            as? DatabaseHelper.RecordDeletionResult.Undoable)?.token
+            ?: throw AssertionError("Expected an undoable deletion")
+        assertEquals(500.0, activeAssetAmount(assetId), 0.0)
+        assertTrue(databaseHelper.undoRecordDeletion(token, DELETED_AT + 1))
+
+        assertEquals(ledgerId, databaseHelper.getRecordById(recordId)?.ledgerId)
+        assertEquals(425.0, activeAssetAmount(assetId), 0.0)
     }
 
     @Test

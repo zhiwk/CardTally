@@ -12,6 +12,8 @@ internal class DatabaseSchemaUpgradeManager(
     private val normalizeLegacyAssetCategory: (SQLiteDatabase) -> Unit,
     private val normalizeLegacyCardBank: (SQLiteDatabase) -> Unit,
     private val recurringScheduleColumns: List<ColumnMigration>,
+    private val recurringArchiveEnabledColumn: ColumnMigration,
+    private val ledgerArchivedAtColumn: ColumnMigration,
     private val recurringTableRebuild: TableRebuildMigration,
     private val createPerformanceIndices: (SQLiteDatabase) -> Unit,
     private val config: Config
@@ -87,6 +89,20 @@ internal class DatabaseSchemaUpgradeManager(
             )
         }
         if (oldVersion < 41) normalizeLegacyCardBank(db)
+        if (oldVersion < 52) {
+            ensureColumn(
+                db,
+                ledgerArchivedAtColumn.table,
+                ledgerArchivedAtColumn.column,
+                ledgerArchivedAtColumn.alterSql
+            )
+            ensureColumn(
+                db,
+                recurringArchiveEnabledColumn.table,
+                recurringArchiveEnabledColumn.column,
+                recurringArchiveEnabledColumn.alterSql
+            )
+        }
         createPerformanceIndices(db)
     }
 }

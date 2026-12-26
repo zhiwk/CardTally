@@ -579,6 +579,23 @@ class BackupArchiveManagerTest {
         }
     }
 
+    @Test fun completeBackupRoundTripPreservesArchivedLedgerState() {
+        DatabaseHelper(context).use { helper ->
+            val id = helper.addLedger("Archived backup ledger")
+            assertTrue(helper.archiveLedger(id))
+        }
+        val archive = zipManifest { root ->
+            assertEquals(9, root.getInt("version"))
+        }
+
+        resetInstallation()
+        restore(archive)
+        DatabaseHelper(context).use { restored ->
+            assertTrue(restored.getLedgers().isNotEmpty())
+            assertEquals("Archived backup ledger", restored.getArchivedLedgers().single().name)
+        }
+    }
+
     @Test fun legacyZipPoliciesAndAssetGroupsDoNotRestoreIsolationRestrictions() {
         DatabaseHelper(context).use { helper ->
             val master = helper.getMasterLedgerId()
@@ -599,7 +616,7 @@ class BackupArchiveManagerTest {
             helper.archiveAsset(archivedCash)
         }
         val v7Archive = zipManifest { root ->
-            assertEquals(8, root.getInt("version"))
+            assertEquals(9, root.getInt("version"))
             root.put("version", 7)
         }
         val v5Archive = zipManifest { root ->

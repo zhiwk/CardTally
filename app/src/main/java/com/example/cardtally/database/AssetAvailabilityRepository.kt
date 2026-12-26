@@ -113,6 +113,11 @@ internal class AssetAvailabilityRepository(
         val db = writableDatabase()
         db.beginTransaction()
         try {
+            if (!db.rawQuery(
+                    "SELECT 1 FROM ledgers WHERE id = ? AND archived_at IS NULL",
+                    arrayOf(ledgerId.toString())
+                ).use { it.moveToFirst() }
+            ) return
             writeLedgerPolicy(db, ledgerId, allAssets, assetIds, allKnownAssetIds, includeFuture)
             db.setTransactionSuccessful()
         } finally {
@@ -207,7 +212,11 @@ internal class AssetAvailabilityRepository(
     ): Boolean {
         val ledgerId = preview.ledgerId ?: return false
         if (preview.assetId != null) return false
-        if (!db.rawQuery("SELECT 1 FROM ledgers WHERE id = ?", arrayOf(ledgerId.toString())).use { it.moveToFirst() }) {
+        if (!db.rawQuery(
+                "SELECT 1 FROM ledgers WHERE id = ? AND archived_at IS NULL",
+                arrayOf(ledgerId.toString())
+            ).use { it.moveToFirst() }
+        ) {
             return false
         }
         if (preview.hasChanges) {
@@ -386,6 +395,11 @@ internal class AssetAvailabilityRepository(
         return try {
             if (policyRevision(db) != preview.expectedRevision) return false
             if (preview.ledgerId != null) {
+                if (!db.rawQuery(
+                        "SELECT 1 FROM ledgers WHERE id = ? AND archived_at IS NULL",
+                        arrayOf(preview.ledgerId.toString())
+                    ).use { it.moveToFirst() }
+                ) return false
                 val knownIds = readIds(db, "SELECT id FROM assets")
                 writeLedgerPolicy(
                     db, preview.ledgerId, preview.targetAll, preview.selectedIds, knownIds,

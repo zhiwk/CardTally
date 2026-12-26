@@ -80,10 +80,13 @@
 
             <TextView
                 android:id="@+id/text_asset_total_inclusion"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:textColor="?attr/colorOnSurfaceVariant"
+                android:background="@drawable/bg_asset_excluded_label"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="3dp"
+                android:textColor="@color/warning_primary"
                 android:textSize="14sp" />
 
             <TextView
@@ -100,7 +103,8 @@
                 android:id="@+id/view_asset_record_divider"
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:background="?attr/colorOutlineVariant" />
+                android:background="?attr/colorOutlineVariant"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/asset_record_actions"

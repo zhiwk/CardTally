@@ -285,7 +285,7 @@ class AssetRecordsFragment : Fragment() {
     private fun applyHeaderVisibility(header: HeaderViews) {
         header.archivedStatus.visibility = if (headerArchived) View.VISIBLE else View.GONE
         header.recordActions.visibility = if (headerActionsVisible) View.VISIBLE else View.GONE
-        header.recordDivider.visibility = if (headerActionsVisible) View.VISIBLE else View.GONE
+        header.recordDivider.visibility = View.GONE
     }
 
     private fun openRecord() {
@@ -372,7 +372,7 @@ class AssetRecordsFragment : Fragment() {
         dialog.show()
     }
 
-    private fun currentHistoryLedgers() = databaseHelper.getLedgers()
+    private fun currentHistoryLedgers() = databaseHelper.getLedgersIncludingArchived()
 
     private fun updateHistoryLedgerFilterLabel() {
         val label = when {
@@ -435,7 +435,7 @@ class AssetRecordsFragment : Fragment() {
         return HeaderSummary(
             name = assetName,
             typeText = typeText,
-            includeInTotal = asset?.includeInTotal != false,
+            includeInTotal = asset?.let { !it.isArchived && it.includeInTotal } == true,
             iconRes = iconRes
         )
     }
@@ -448,8 +448,8 @@ class AssetRecordsFragment : Fragment() {
         val summary = headerSummary ?: return
         header.balance.text = if (balancesVisible()) "¥${Money.formatYuan(assetAmount)}" else "***"
         header.totalInclusion.text = getString(
-            if (summary.includeInTotal) R.string.asset_page_included_in_total
-            else R.string.asset_page_excluded_from_total
+            if (summary.includeInTotal) R.string.asset_page_included_badge
+            else R.string.asset_excluded_badge
         )
         header.assetInfo.text = summary.name
         header.assetType.text = summary.typeText
@@ -466,20 +466,7 @@ class AssetRecordsFragment : Fragment() {
         popup.menu.findItem(R.id.action_pin_asset).title = getString(
             if (isPinned) R.string.menu_asset_unpin else R.string.menu_asset_pin
         )
-        val adjustBalanceItemId = android.view.Menu.FIRST + 40
-        popup.menu.add(0, adjustBalanceItemId, 1, getString(R.string.menu_asset_balance_adjust))
         popup.setOnMenuItemClickListener { item ->
-            if (item.itemId == adjustBalanceItemId) {
-                AssetBalanceAdjustmentDialog.show(
-                    requireContext(), databaseHelper, assetId, assetAmount
-                ) { updatedBalance ->
-                    assetAmount = updatedBalance
-                    captureScrollAnchor()
-                    renderAssetSummary()
-                    loadRecords()
-                }
-                return@setOnMenuItemClickListener true
-            }
             when (item.itemId) {
                 R.id.action_pin_asset -> {
                     databaseHelper.setAssetPinned(assetId, !isPinned)

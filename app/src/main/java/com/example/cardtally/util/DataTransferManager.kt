@@ -28,7 +28,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
     fun exportJson(): String {
         val root = JSONObject()
             .put("format", "cardtally-json")
-            .put("version", GLOBAL_AVAILABILITY_DEFAULT_VERSION)
+            .put("version", JSON_VERSION)
             .put("sourceId", sourceId())
             .put("exportedAt", System.currentTimeMillis())
         root.put("tables", exportTables())
@@ -70,6 +70,17 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
     internal fun importLegacy(root: JSONObject): ImportResult {
         validateLegacyPreferences(root)
         val tables = root.getJSONObject("tables")
+        val ledgerRows = rows(tables, "ledgers")
+        require(ledgerRows.isNotEmpty()) { "Backup has no ledger" }
+        if (root.optInt("version", 1) >= JSON_VERSION) {
+            require(ledgerRows.all { it.has("archived_at") }) { "Missing ledger archive state" }
+            require(rows(tables, "recurring_records").all { it.has("archive_was_enabled") }) {
+                "Missing recurring archive state"
+            }
+        }
+        require(ledgerRows.any { !it.has("archived_at") || it.isNull("archived_at") }) {
+            "Backup has no active ledger"
+        }
         val sourceId = root.optString("sourceId").takeIf { it.isNotBlank() } ?: legacySourceId(root)
         val legacySourceLedgerIds = rows(tables, "ledgers").map { it.optLong("id", 0L) }.filter { it > 0L }.toSet()
         if (root.optInt("version", 1) < 2 && legacySourceLedgerIds.isNotEmpty()) {
@@ -101,9 +112,11 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 val oldId = row.optLong("id", 0L)
                 if (oldId <= 0L) return@forEach
                 val name = row.optString("name").ifBlank { "导入账本" }
+                val incomingArchived = row.has("archived_at") && !row.isNull("archived_at")
                 val existing = db.rawQuery(
-                    "SELECT id FROM ledgers WHERE name = ? AND subtitle = ? LIMIT 1",
-                    arrayOf(name, row.optString("subtitle"))
+                    "SELECT id FROM ledgers WHERE name = ? AND subtitle = ? " +
+                        "AND (archived_at IS NOT NULL) = ? LIMIT 1",
+                    arrayOf(name, row.optString("subtitle"), if (incomingArchived) "1" else "0")
                 ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
                 val id = existing.takeIf { it > 0 } ?: db.insertOrThrow(
                     "ledgers", null, values(row, setOf("id"), columns(db, "ledgers"))
@@ -161,7 +174,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                     assetMap[oldId] = mapped
                     return@forEach
                 }
-                val ledgerId = databaseHelper.getMasterLedgerId()
+                val ledgerId = databaseHelper.getDefaultLedgerId()
                 val name = row.optString("name").ifBlank { "导入资产" }
                 val type = row.optInt("type", 0).coerceIn(0, 3)
                 val content = values(row, setOf("id", "ledger_id"), columns(db, "assets"))
@@ -207,7 +220,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 val amount = row.optLong("amount", Long.MIN_VALUE)
                 if (amount <= 0L) { skipped++; return@forEach }
                 val mapped = JSONObject(row.toString()).apply {
-                    put("ledger_id", ledgerMap[optLong("ledger_id", 0L)] ?: databaseHelper.getMasterLedgerId())
+                    put("ledger_id", ledgerMap[optLong("ledger_id", 0L)] ?: databaseHelper.getDefaultLedgerId())
                     optLong("category_id", 0L).takeIf { it > 0 }?.let { put("category_id", categoryMap[it] ?: JSONObject.NULL) }
                     optLong("asset_id", 0L).takeIf { it > 0 }?.let { put("asset_id", assetMap[it] ?: JSONObject.NULL) }
                     optLong("destination_asset_id", 0L).takeIf { it > 0 }?.let { put("destination_asset_id", assetMap[it] ?: JSONObject.NULL) }
@@ -232,7 +245,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
 
             rows(tables, "recurring_records").forEach { row ->
                 val oldId = row.optLong("id", 0L)
-                val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: databaseHelper.getMasterLedgerId()
+                val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: databaseHelper.getDefaultLedgerId()
                 val category = row.optLong("category_id", 0L).takeIf { it > 0 }?.let { categoryMap[it] }
                 val asset = row.optLong("asset_id", 0L).takeIf { it > 0 }?.let { assetMap[it] }
                 val duplicate = db.rawQuery(
@@ -465,7 +478,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                         val localLedgerId = ledgerMap[sourceLedgerId] ?: return@preference
                         "ledger_${localLedgerId}_default_${key.substringAfter("_default_")}"
                     } else if (key.endsWith("_asset_id")) {
-                        val activeLedgerId = LedgerSession.getCurrentId(context) ?: databaseHelper.getMasterLedgerId()
+                        val activeLedgerId = LedgerSession.getCurrentId(context) ?: databaseHelper.getDefaultLedgerId()
                         "ledger_${activeLedgerId}_$key"
                     } else key
                 } else key
@@ -523,7 +536,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 require(it.peek() == android.util.JsonToken.END_DOCUMENT)
             }
             val root = JSONObject(json)
-            require(root.opt("format") == "cardtally-json" && root.optInt("version", -1) in 1..GLOBAL_AVAILABILITY_DEFAULT_VERSION)
+            require(root.opt("format") == "cardtally-json" && root.optInt("version", -1) in 1..JSON_VERSION)
             val tables = root.getJSONObject("tables")
             require(TABLES.any { tables.has(it) })
             tables.keys().forEach { name ->
@@ -559,6 +572,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
         }
 
         private const val GLOBAL_AVAILABILITY_DEFAULT_VERSION = 4
+        private const val JSON_VERSION = 5
         private val EXCLUDED_PREFERENCES = setOf("beta_reset_control", "backup_internal",
             com.example.cardtally.diagnostics.AppDiagnostics.PREFERENCE_FILE)
         private val TABLES = listOf(

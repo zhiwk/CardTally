@@ -12,7 +12,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.EntryAmountLayoutTest',
         'com.example.cardtally.AssetExclusionBadgeTest'
     ) },
-    @{ Name = 'ledger-form'; Expected = 13; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'ledger-form'; Expected = 14; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.LedgerSetupFormTest',
         'com.example.cardtally.LedgerManagementFragmentTest'
     ) },
@@ -37,12 +37,13 @@ $deviceTestGroups = @(
         'com.example.cardtally.RecordRowLayoutMeasurementTest',
         'com.example.cardtally.state.ScreenStateBundleTest'
     ) },
-    @{ Name = 'asset-groups'; Expected = 34; TimeoutSeconds = 150; Classes = @(
+    @{ Name = 'asset-groups'; Expected = 37; TimeoutSeconds = 150; Classes = @(
         'com.example.cardtally.database.AssetBalanceHistoryTest',
         'com.example.cardtally.database.DatabaseHelperAssetGroupTest',
+        'com.example.cardtally.database.DatabaseHelperLedgerArchiveTest',
         'com.example.cardtally.database.DatabaseHelperNegativeAssetTest'
     ) },
-    @{ Name = 'category-db'; Expected = 23; TimeoutSeconds = 150; Classes = @(
+    @{ Name = 'category-db'; Expected = 24; TimeoutSeconds = 150; Classes = @(
         'com.example.cardtally.CategoryEditorSheetTest',
         'com.example.cardtally.database.CategoryManualMergeTest',
         'com.example.cardtally.database.CategoryLegacyMergeTest',
@@ -50,15 +51,16 @@ $deviceTestGroups = @(
         'com.example.cardtally.database.DatabaseHelperCategoryTreeTest',
         'com.example.cardtally.database.DatabaseHelperRecursiveCategoryQueryTest',
         'com.example.cardtally.database.DatabaseHelperRecursiveCategoryMigrationTest',
-        'com.example.cardtally.database.DatabaseHelperBetaSchemaTest'
+        'com.example.cardtally.database.DatabaseHelperBetaSchemaTest',
+        'com.example.cardtally.database.DatabaseSchemaUpgradeManagerTest'
     ) },
-    @{ Name = 'record-db'; Expected = 36; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'record-db'; Expected = 39; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.RecordArchivedAssetEditTest',
         'com.example.cardtally.database.DatabaseHelperRecordDeletionTest',
         'com.example.cardtally.database.DatabaseHelperTransferFeeTest',
         'com.example.cardtally.ai.AiRecordEngineTest'
     ) },
-    @{ Name = 'session-recurring-db'; Expected = 42; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'session-recurring-db'; Expected = 43; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.database.DatabaseHelperAgentChatSessionTest',
         'com.example.cardtally.database.DataTransferManagerTest',
         'com.example.cardtally.database.DatabaseHelperRecurringRecordTest',
@@ -68,7 +70,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.database.DatabaseHelperLedgerAggregationContractTest',
         'com.example.cardtally.database.DatabaseHelperTodayRecordsPagingTest'
     ) },
-    @{ Name = 'backup-db'; Expected = 37; TimeoutSeconds = 240; Classes = @(
+    @{ Name = 'backup-db'; Expected = 38; TimeoutSeconds = 240; Classes = @(
         'com.example.cardtally.util.BackupArchiveManagerTest',
         'com.example.cardtally.util.BackupRecordBalanceMergeTest'
     ) },

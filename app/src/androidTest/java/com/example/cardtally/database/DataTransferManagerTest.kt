@@ -134,7 +134,7 @@ class DataTransferManagerTest {
         databaseHelper.updateAssetLedgerAvailability(bank, allLedgers = false, ledgerIds = setOf(master))
         assertFalse(databaseHelper.isAssetAvailable(other, bank))
         val json = DataTransferManager(context).use { it.exportJson() }
-        assertEquals(4, JSONObject(json).getInt("version"))
+        assertEquals(5, JSONObject(json).getInt("version"))
         databaseHelper.close()
         context.deleteDatabase("CardTally.db")
 
@@ -153,6 +153,39 @@ class DataTransferManagerTest {
             assertEquals(13_000L, verificationHelper.getTotalAssetsMinor())
         } finally {
             verificationHelper.close()
+        }
+    }
+
+    @Test
+    fun jsonRoundTrip_preservesArchivedLedgerAndRejectsArchiveOnlyBackup() {
+        val archivedId = databaseHelper.addLedger("Archived ledger")
+        assertTrue(databaseHelper.archiveLedger(archivedId))
+        val json = DataTransferManager(context).use { it.exportJson() }
+        val exported = JSONObject(json).getJSONObject("tables").getJSONArray("ledgers")
+        assertTrue((0 until exported.length()).any {
+            exported.getJSONObject(it).optLong("id") == archivedId &&
+                !exported.getJSONObject(it).isNull("archived_at")
+        })
+
+        databaseHelper.close()
+        context.deleteDatabase("CardTally.db")
+        DataTransferManager(context).use { it.importJson(json) }
+        val restored = DatabaseHelper(context)
+        try {
+            assertTrue(restored.getLedgers().isNotEmpty())
+            assertEquals("Archived ledger", restored.getArchivedLedgers().single().name)
+        } finally {
+            restored.close()
+        }
+
+        val archiveOnly = JSONObject(json)
+        val archiveOnlyTables = archiveOnly.getJSONObject("tables")
+        val rows = archiveOnlyTables.getJSONArray("ledgers")
+        for (index in 0 until rows.length()) {
+            rows.getJSONObject(index).put("archived_at", 1_800_000_000_000L)
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            DataTransferManager(context).use { it.importJson(archiveOnly.toString()) }
         }
     }
 

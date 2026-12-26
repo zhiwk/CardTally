@@ -48,6 +48,7 @@ internal class RecurringRecordRepository(
         val table: String,
         val ledgersTable: String,
         val ledgerPrimaryKey: String,
+        val ledgerArchivedAt: String,
         val id: String,
         val ledgerId: String,
         val type: String,
@@ -211,12 +212,22 @@ internal class RecurringRecordRepository(
     fun setEnabled(id: Long, enabled: Boolean): Boolean = writableDatabase().update(
         columns.table,
         ContentValues().apply { put(columns.enabled, if (enabled) 1 else 0) },
-        "${columns.id} = ?",
+        "${columns.id} = ? AND ${columns.ledgerId} IN (" +
+            "SELECT ${columns.ledgerPrimaryKey} FROM ${columns.ledgersTable} " +
+            "WHERE ${columns.ledgerArchivedAt} IS NULL)",
         arrayOf(id.toString())
     ) == 1
 
-    fun delete(id: Long): Boolean =
-        writableDatabase().delete(columns.table, "${columns.id} = ?", arrayOf(id.toString())) == 1
+    fun delete(id: Long): Boolean {
+        val db = writableDatabase()
+        return db.delete(
+            columns.table,
+            "${columns.id} = ? AND ${columns.ledgerId} IN (" +
+                "SELECT ${columns.ledgerPrimaryKey} FROM ${columns.ledgersTable} " +
+                "WHERE ${columns.ledgerArchivedAt} IS NULL)",
+            arrayOf(id.toString())
+        ) == 1
+    }
 
     fun getEarliestDueDate(excludingIds: Set<Long> = emptySet()): String? {
         val exclude = if (excludingIds.isEmpty()) "" else
@@ -350,7 +361,8 @@ internal class RecurringRecordRepository(
     private data class Target(val id: Long, val ledgerId: Long)
 
     private val ledgerJoin =
-        "INNER JOIN ${columns.ledgersTable} ledger ON ledger.${columns.ledgerPrimaryKey} = template.${columns.ledgerId}"
+        "INNER JOIN ${columns.ledgersTable} ledger ON ledger.${columns.ledgerPrimaryKey} = template.${columns.ledgerId} " +
+            "AND ledger.${columns.ledgerArchivedAt} IS NULL"
 
     private fun findTargets(selection: String? = null, args: Array<String>? = null): List<Target> =
         readableDatabase().rawQuery(
@@ -363,7 +375,8 @@ internal class RecurringRecordRepository(
         }
 
     private fun ledgerExists(db: SQLiteDatabase, id: Long): Boolean = db.rawQuery(
-        "SELECT 1 FROM ${columns.ledgersTable} WHERE ${columns.ledgerPrimaryKey} = ?",
+        "SELECT 1 FROM ${columns.ledgersTable} WHERE ${columns.ledgerPrimaryKey} = ? " +
+            "AND ${columns.ledgerArchivedAt} IS NULL",
         arrayOf(id.toString())
     ).use { it.moveToFirst() }
 

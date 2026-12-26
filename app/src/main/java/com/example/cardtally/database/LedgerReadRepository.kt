@@ -16,6 +16,7 @@ internal class LedgerReadRepository(
         val ledgerSubtitle: String,
         val ledgerSortOrder: String,
         val ledgerIcon: String,
+        val ledgerArchivedAt: String,
         val sharedLedgersTable: String,
         val sharedLedgerId: String,
         val sharedSourceLedgerId: String,
@@ -34,24 +35,49 @@ internal class LedgerReadRepository(
 
     fun getLedgers(): List<Ledger> = readableDatabase().rawQuery(
         "SELECT ${columns.ledgerId}, ${columns.ledgerName}, ${columns.ledgerSubtitle}, " +
-            "${columns.ledgerSortOrder}, ${columns.ledgerIcon} FROM ${columns.ledgersTable} " +
+            "${columns.ledgerSortOrder}, ${columns.ledgerIcon}, ${columns.ledgerArchivedAt} FROM ${columns.ledgersTable} " +
+            "WHERE ${columns.ledgerArchivedAt} IS NULL " +
             "ORDER BY ${columns.ledgerSortOrder}, ${columns.ledgerId}",
         null
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
-                add(Ledger(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getInt(3), cursor.getString(4)))
+                add(Ledger(
+                    cursor.getLong(0), cursor.getString(1), cursor.getString(2),
+                    cursor.getInt(3), cursor.getString(4),
+                    cursor.getLong(5).takeUnless { cursor.isNull(5) }
+                ))
+            }
+        }
+    }
+
+    fun getArchivedLedgers(): List<Ledger> = readableDatabase().rawQuery(
+        "SELECT ${columns.ledgerId}, ${columns.ledgerName}, ${columns.ledgerSubtitle}, " +
+            "${columns.ledgerSortOrder}, ${columns.ledgerIcon}, ${columns.ledgerArchivedAt} FROM ${columns.ledgersTable} " +
+            "WHERE ${columns.ledgerArchivedAt} IS NOT NULL " +
+            "ORDER BY ${columns.ledgerArchivedAt} DESC, ${columns.ledgerId}",
+        null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(Ledger(
+                    cursor.getLong(0), cursor.getString(1), cursor.getString(2),
+                    cursor.getInt(3), cursor.getString(4),
+                    cursor.getLong(5).takeUnless { cursor.isNull(5) }
+                ))
             }
         }
     }
 
     fun containsLedger(id: Long): Boolean = readableDatabase().rawQuery(
-        "SELECT 1 FROM ${columns.ledgersTable} WHERE ${columns.ledgerId} = ? LIMIT 1",
+        "SELECT 1 FROM ${columns.ledgersTable} WHERE ${columns.ledgerId} = ? " +
+            "AND ${columns.ledgerArchivedAt} IS NULL LIMIT 1",
         arrayOf(id.toString())
     ).use { it.moveToFirst() }
 
-    fun getMasterLedgerId(): Long = readableDatabase().rawQuery(
+    fun getDefaultLedgerId(): Long = readableDatabase().rawQuery(
         "SELECT ${columns.ledgerId} FROM ${columns.ledgersTable} " +
+            "WHERE ${columns.ledgerArchivedAt} IS NULL " +
             "ORDER BY ${columns.ledgerSortOrder}, ${columns.ledgerId} LIMIT 1",
         null
     ).use { if (it.moveToFirst()) it.getLong(0) else 1L }

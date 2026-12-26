@@ -172,7 +172,7 @@ class DatabaseHelper(
     private val assetWriteRepository by lazy {
         AssetWriteRepository(
             writableDatabase = { writableDatabase },
-            globalAssetLedgerId = ::getMasterLedgerId,
+            globalAssetLedgerId = ::getDefaultLedgerId,
             activeAssetScope = ::assetScope,
             isAssetNameReferenced = ::assetNameIsReferenced,
             isArchivedAssetReferenced = ::archivedAssetIsReferenced,
@@ -192,7 +192,7 @@ class DatabaseHelper(
             writableDatabase = { writableDatabase },
             currentLedgerId = ::currentLedgerId,
             getLedgers = ::getLedgers,
-            getMasterLedgerId = ::getMasterLedgerId,
+            getDefaultLedgerId = ::getDefaultLedgerId,
             getSharedSourceLedgerId = ::getSharedSourceLedgerId,
             isAssetAvailable = { db, ledgerId, assetId ->
                 db.rawQuery(
@@ -255,6 +255,16 @@ class DatabaseHelper(
                     COLUMN_RECURRING_INTERVAL_DAYS,
                     "ALTER TABLE $TABLE_RECURRING_RECORDS ADD COLUMN $COLUMN_RECURRING_INTERVAL_DAYS INTEGER"
                 )
+            ),
+            recurringArchiveEnabledColumn = DatabaseSchemaUpgradeManager.ColumnMigration(
+                TABLE_RECURRING_RECORDS,
+                COLUMN_RECURRING_ARCHIVE_ENABLED,
+                "ALTER TABLE $TABLE_RECURRING_RECORDS ADD COLUMN $COLUMN_RECURRING_ARCHIVE_ENABLED INTEGER"
+            ),
+            ledgerArchivedAtColumn = DatabaseSchemaUpgradeManager.ColumnMigration(
+                TABLE_LEDGERS,
+                COLUMN_LEDGER_ARCHIVED_AT,
+                "ALTER TABLE $TABLE_LEDGERS ADD COLUMN $COLUMN_LEDGER_ARCHIVED_AT INTEGER"
             ),
             recurringTableRebuild = DatabaseSchemaUpgradeManager.TableRebuildMigration(
                 table = TABLE_RECURRING_RECORDS,
@@ -427,10 +437,10 @@ class DatabaseHelper(
     companion object {
         private const val DATABASE_NAME = "CardTally.db"
         /**
-         * v51 clears legacy availability restrictions so active assets default to all ledgers;
+          * v52 adds ledger archive state; v51 clears legacy availability restrictions;
          * v50 stores synchronized explicit pairs; v49 timestamps archives, v48 globalizes assets.
          */
-        private const val DATABASE_VERSION = 51
+        private const val DATABASE_VERSION = 52
         const val MAX_RECORD_QUERY_LIMIT = 200
         const val RECORD_UNDO_WINDOW_MS = 10_000L
 
@@ -496,6 +506,9 @@ class DatabaseHelper(
             recordsTable = TABLE_RECORDS,
             recordId = COLUMN_ID,
             recordLedgerId = COLUMN_LEDGER_ID,
+            ledgersTable = TABLE_LEDGERS,
+            ledgerPrimaryKey = COLUMN_ID,
+            ledgerArchivedAt = COLUMN_LEDGER_ARCHIVED_AT,
             recordDate = COLUMN_DATE,
             recordSortOrder = COLUMN_SORT_ORDER,
             categoryNameSnapshot = COLUMN_RECORD_CATEGORY_NAME_SNAPSHOT,
@@ -528,11 +541,13 @@ class DatabaseHelper(
         private const val COLUMN_RECURRING_START_DATE = "start_date"
         private const val COLUMN_RECURRING_END_DATE = "end_date"
         private const val COLUMN_RECURRING_ENABLED = "enabled"
+        private const val COLUMN_RECURRING_ARCHIVE_ENABLED = "archive_was_enabled"
         private const val COLUMN_RECURRING_NEXT_DUE_DATE = "next_due_date"
         private val RECURRING_RECORD_COLUMNS = RecurringRecordRepository.Columns(
             table = TABLE_RECURRING_RECORDS,
             ledgersTable = TABLE_LEDGERS,
             ledgerPrimaryKey = COLUMN_ID,
+            ledgerArchivedAt = COLUMN_LEDGER_ARCHIVED_AT,
             id = COLUMN_RECURRING_ID,
             ledgerId = COLUMN_LEDGER_ID,
             type = COLUMN_RECURRING_TYPE,
@@ -563,6 +578,7 @@ class DatabaseHelper(
         private const val COLUMN_LEDGER_SUBTITLE = "subtitle"
         private const val COLUMN_LEDGER_SORT_ORDER = "sort_order"
         private const val COLUMN_LEDGER_ICON_NAME = "icon_name"
+        private const val COLUMN_LEDGER_ARCHIVED_AT = "archived_at"
         private const val COLUMN_LEDGER_SHARED_ASSET_IDS = "shared_asset_ids"
         private const val TABLE_LEDGER_SHARED_ASSETS = "ledger_shared_assets"
         private const val COLUMN_SHARED_LEDGER_ID = "ledger_id"
@@ -621,6 +637,7 @@ class DatabaseHelper(
             ledgerSubtitle = COLUMN_LEDGER_SUBTITLE,
             ledgerSortOrder = COLUMN_LEDGER_SORT_ORDER,
             ledgerIcon = COLUMN_LEDGER_ICON_NAME,
+            ledgerArchivedAt = COLUMN_LEDGER_ARCHIVED_AT,
             sharedLedgersTable = TABLE_LEDGER_SHARED_LEDGERS,
             sharedLedgerId = COLUMN_SHARED_LEDGER_ID,
             sharedSourceLedgerId = COLUMN_SHARED_SOURCE_LEDGER_ID,
@@ -643,6 +660,7 @@ class DatabaseHelper(
             ledgerSubtitle = COLUMN_LEDGER_SUBTITLE,
             ledgerSortOrder = COLUMN_LEDGER_SORT_ORDER,
             ledgerIcon = COLUMN_LEDGER_ICON_NAME,
+            ledgerArchivedAt = COLUMN_LEDGER_ARCHIVED_AT,
             sharedLedgersTable = TABLE_LEDGER_SHARED_LEDGERS,
             sharedLedgerId = COLUMN_SHARED_LEDGER_ID,
             sharedSourceLedgerId = COLUMN_SHARED_SOURCE_LEDGER_ID,
@@ -665,7 +683,9 @@ class DatabaseHelper(
             recurringId = COLUMN_RECURRING_ID,
             recurringLedgerId = COLUMN_LEDGER_ID,
             recurringType = COLUMN_RECURRING_TYPE,
-            recurringAssetId = COLUMN_RECURRING_ASSET_ID
+            recurringAssetId = COLUMN_RECURRING_ASSET_ID,
+            recurringEnabled = COLUMN_RECURRING_ENABLED,
+            recurringArchiveEnabled = COLUMN_RECURRING_ARCHIVE_ENABLED
         )
 
         private const val TABLE_ASSETS = "assets"
@@ -852,7 +872,8 @@ class DatabaseHelper(
             "$COLUMN_LEDGER_SUBTITLE TEXT NOT NULL DEFAULT '', " +
             "$COLUMN_LEDGER_SHARED_ASSET_IDS TEXT NOT NULL DEFAULT '', " +
             "$COLUMN_LEDGER_SORT_ORDER INTEGER NOT NULL DEFAULT 0, " +
-            "$COLUMN_LEDGER_ICON_NAME TEXT NOT NULL DEFAULT 'tabler_book')"
+            "$COLUMN_LEDGER_ICON_NAME TEXT NOT NULL DEFAULT 'tabler_book', " +
+            "$COLUMN_LEDGER_ARCHIVED_AT INTEGER)"
 
         private const val CREATE_TABLE_LEDGER_SHARED_ASSETS =
             "CREATE TABLE $TABLE_LEDGER_SHARED_ASSETS (" +
@@ -907,7 +928,8 @@ class DatabaseHelper(
                  "$COLUMN_RECURRING_INTERVAL_DAYS INTEGER, " +
                 "$COLUMN_RECURRING_START_DATE TEXT NOT NULL, " +
                 "$COLUMN_RECURRING_END_DATE TEXT, " +
-                "$COLUMN_RECURRING_ENABLED INTEGER NOT NULL DEFAULT 1, " +
+                 "$COLUMN_RECURRING_ENABLED INTEGER NOT NULL DEFAULT 1, " +
+                 "$COLUMN_RECURRING_ARCHIVE_ENABLED INTEGER, " +
                 "$COLUMN_RECURRING_NEXT_DUE_DATE TEXT NOT NULL)"
 
         private const val CREATE_INDEX_RECURRING_DUE =
@@ -1000,6 +1022,7 @@ class DatabaseHelper(
     }
 
     enum class RecordDeletionBlockReason {
+        ARCHIVED_LEDGER,
         ARCHIVED_ASSET,
         UNAVAILABLE_ASSET
     }
@@ -1008,7 +1031,7 @@ class DatabaseHelper(
         ledgerIdOverride?.let { return it }
         val saved = LedgerSession.getCurrentId(appContext)
         if (saved != null && ledgerReadRepository.containsLedger(saved)) return saved
-        val id = ledgerReadRepository.getMasterLedgerId()
+        val id = ledgerReadRepository.getDefaultLedgerId()
         LedgerSession.setCurrentId(appContext, id)
         return id
     }
@@ -1045,8 +1068,18 @@ class DatabaseHelper(
 
     fun getLedgers(): List<com.example.cardtally.model.Ledger> = ledgerReadRepository.getLedgers()
 
-    /** The first ledger owns the permanent master asset pool. */
-    fun getMasterLedgerId(): Long = ledgerReadRepository.getMasterLedgerId()
+    /** The first currently active ledger, used only as a safe fallback. */
+    fun getDefaultLedgerId(): Long = ledgerReadRepository.getDefaultLedgerId()
+
+    /** Legacy compatibility alias; ledgers no longer have a user-visible master role. */
+    fun getMasterLedgerId(): Long = getDefaultLedgerId()
+
+    fun getArchivedLedgers(): List<com.example.cardtally.model.Ledger> =
+        ledgerReadRepository.getArchivedLedgers()
+
+    /** Includes archived ledgers for historical attribution and asset-history filters only. */
+    fun getLedgersIncludingArchived(): List<com.example.cardtally.model.Ledger> =
+        (getLedgers() + getArchivedLedgers()).sortedWith(compareBy({ it.sortOrder }, { it.id }))
 
     fun addLedger(name: String, subtitle: String = "", iconName: String = "tabler_book"): Long =
         ledgerWriteRepository.addLedger(name, subtitle, iconName)
@@ -1098,6 +1131,16 @@ class DatabaseHelper(
         ).use { it.moveToFirst() }
 
     fun getLedgerRecordCount(ledgerId: Long): Int = ledgerReadRepository.getLedgerRecordCount(ledgerId)
+
+    fun archiveLedger(ledgerId: Long): Boolean =
+        AppDiagnostics.operation(DiagnosticEvent.LEDGER_ARCHIVE, { it }) {
+            ledgerWriteRepository.archiveLedger(ledgerId)
+        }
+
+    fun restoreLedger(ledgerId: Long): Boolean =
+        AppDiagnostics.operation(DiagnosticEvent.LEDGER_RESTORE, { it }) {
+            ledgerWriteRepository.restoreLedger(ledgerId)
+        }
 
     /** Deletes ledgers and their records while retaining a shared pool for surviving ledgers. */
     fun deleteLedgers(ledgerIds: Set<Long>): Boolean =
@@ -1529,7 +1572,7 @@ class DatabaseHelper(
         balanceDelta: Double
     ): ContentValues {
         return ContentValues().apply {
-            put(COLUMN_LEDGER_ID, currentLedgerId())
+            put(COLUMN_LEDGER_ID, requireNotNull(record.ledgerId))
             put(COLUMN_UNDO_TOKEN, token.value)
             put(COLUMN_UNDO_EXPIRES_AT, token.expiresAtEpochMs)
             put(COLUMN_UNDO_BALANCE_DELTA, requireNotNull(Money.toMinor(balanceDelta)))
@@ -1817,11 +1860,11 @@ class DatabaseHelper(
 
     /** Whether [ledgerId] owns the permanent master asset pool. */
     fun isMasterAssetGroup(ledgerId: Long): Boolean =
-        assetPoolRootId(ledgerId) == getMasterLedgerId()
+        assetPoolRootId(ledgerId) == getDefaultLedgerId()
 
     fun getAssetGroups(): List<AssetGroupDescriptor> {
         val ledgers = getLedgers()
-        val masterId = getMasterLedgerId()
+        val masterId = getDefaultLedgerId()
         val grouped = ledgers.groupBy { assetPoolRootId(it.id) }
         // How many distinct groups share the same owner name; used only to tell
         // otherwise identical group labels apart in the picker.
@@ -1944,7 +1987,7 @@ class DatabaseHelper(
         ).use { cursor ->
             buildSet { while (cursor.moveToNext()) add(cursor.getLong(0)) }
         }
-        return getLedgers().filter { it.id in ledgerIds }
+        return getLedgersIncludingArchived().filter { it.id in ledgerIds }
     }
 
     fun getAllAssets(ledgerId: Long? = null): List<Asset> =
@@ -1953,7 +1996,7 @@ class DatabaseHelper(
         } else emptyList()
 
     fun getLedgerAvailableAssets(ledgerId: Long = currentLedgerId()): List<Asset> =
-        assetReadRepository.getActive(ledgerId)
+        if (ledgerReadRepository.containsLedger(ledgerId)) assetReadRepository.getActive(ledgerId) else emptyList()
 
     fun getLedgerAssetAllowList(ledgerId: Long): Set<Long>? =
         assetAvailabilityRepository.getLedgerAllowList(ledgerId)
@@ -1967,13 +2010,15 @@ class DatabaseHelper(
     fun isAssetLedgerScopeAll(assetId: Long): Boolean =
         assetAvailabilityRepository.isAssetScopeAll(assetId)
 
-    fun updateLedgerAssetAvailability(ledgerId: Long, allAssets: Boolean, assetIds: Set<Long>) =
+    fun updateLedgerAssetAvailability(ledgerId: Long, allAssets: Boolean, assetIds: Set<Long>) {
+        if (!ledgerReadRepository.containsLedger(ledgerId)) return
         assetAvailabilityRepository.updateLedgerPolicy(
             ledgerId,
             allAssets,
             assetIds,
             (getAllAssets() + getArchivedAssets()).mapTo(mutableSetOf()) { it.id }
         )
+    }
 
     fun getLedgerIncludesFutureAssets(ledgerId: Long): Boolean =
         assetAvailabilityRepository.ledgerIncludesFutureAssets(ledgerId)

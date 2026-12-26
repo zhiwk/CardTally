@@ -184,13 +184,15 @@ class BackupArchiveManager(private val context: Context) {
 
     private fun normalizeExportedCategoryLedgers(tables: JSONObject) {
         val ledgers = rows(tables, "ledgers")
-        val master = ledgers.minWithOrNull(compareBy<JSONObject> { it.getInt("sort_order") }.thenBy { it.getLong("id") })
-            ?: return
+        val defaultLedger = ledgers
+            .filter { !it.has("archived_at") || it.isNull("archived_at") }
+            .minWithOrNull(compareBy<JSONObject> { it.getInt("sort_order") }.thenBy { it.getLong("id") })
+            ?: throw IllegalStateException("Backup requires an active ledger")
         val ids = ledgers.mapTo(HashSet()) { it.getLong("id") }
-        val masterId = master.getLong("id")
+        val defaultLedgerId = defaultLedger.getLong("id")
         // Categories are global. Keep the legacy column valid for readers of older app versions.
         rows(tables, "categories").forEach { category ->
-            if (category.optLong("ledger_id") !in ids) category.put("ledger_id", masterId)
+            if (category.optLong("ledger_id") !in ids) category.put("ledger_id", defaultLedgerId)
         }
     }
 
@@ -453,7 +455,20 @@ class BackupArchiveManager(private val context: Context) {
                     else -> ROW_TABLES - POLICY_TABLES - "asset_balance_events"
                 }
                 requiredTables.forEach { require(tables.optJSONArray(it) != null) { "Missing table: " + it } }
-                require(tables.getJSONArray("ledgers").length() > 0) { "Backup has no ledger" }
+                val ledgerRows = tables.getJSONArray("ledgers")
+                require(ledgerRows.length() > 0) { "Backup has no ledger" }
+                if (version >= 9) {
+                    require((0 until ledgerRows.length()).all {
+                        ledgerRows.getJSONObject(it).has("archived_at")
+                    }) { "Missing ledger archive state" }
+                    require((0 until tables.getJSONArray("recurring_records").length()).all {
+                        tables.getJSONArray("recurring_records").getJSONObject(it).has("archive_was_enabled")
+                    }) { "Missing recurring archive state" }
+                }
+                require((0 until ledgerRows.length()).any { index ->
+                    val row = ledgerRows.getJSONObject(index)
+                    !row.has("archived_at") || row.isNull("archived_at")
+                }) { "Backup has no active ledger" }
                 val photos = root.getJSONArray("photos")
                 val photoUris = mutableMapOf<String, String>()
                 val photoDirectory = File(context.filesDir, "record_photos").apply { mkdirs() }
@@ -711,13 +726,13 @@ class BackupArchiveManager(private val context: Context) {
                         addedLedgerIds += requiredId(mapped("ledgers", row.getLong("id")))
                     }
                 }
-                val localMasterId by lazy { helper.getMasterLedgerId() }
+                val localDefaultLedgerId by lazy { helper.getDefaultLedgerId() }
                 val addedCategories = mutableSetOf<Long>()
                 rows(tables, "categories").forEach { row ->
                     if (insert("categories", row) {
                             it.putNull("parent_id")
                             // Older writers used a fixed 1 even after a restore changed the master ID.
-                            it.put("ledger_id", mapped("ledgers", row.getLong("ledger_id")) ?: localMasterId)
+                            it.put("ledger_id", mapped("ledgers", row.getLong("ledger_id")) ?: localDefaultLedgerId)
                         }) {
                         categories++
                         addedCategories += row.getLong("id")
@@ -737,7 +752,7 @@ class BackupArchiveManager(private val context: Context) {
                         "Missing source ledger for global asset scope"
                     }
                     val added = insert("assets", row) {
-                            it.put("ledger_id", localMasterId)
+                            it.put("ledger_id", localDefaultLedgerId)
                         }
                     val localId = requiredId(mapped("assets", row.getLong("id")))
                     if (added) assets++
@@ -1398,7 +1413,7 @@ class BackupArchiveManager(private val context: Context) {
     companion object {
         private val ENCRYPTED_MAGIC = byteArrayOf('C'.code.toByte(), 'T'.code.toByte(), 'B'.code.toByte(), '3'.code.toByte())
         private const val FORMAT = "cardtally-backup"
-        private const val VERSION = 8
+        private const val VERSION = 9
         private const val GLOBAL_AVAILABILITY_DEFAULT_VERSION = 8
         private const val MAX_MANIFEST_BYTES = 128 * 1024 * 1024
         private const val MAX_PHOTO_BYTES = 50L * 1024 * 1024

@@ -9,7 +9,7 @@ internal class LedgerWriteRepository(
     private val writableDatabase: () -> SQLiteDatabase,
     private val currentLedgerId: () -> Long,
     private val getLedgers: () -> List<Ledger>,
-    private val getMasterLedgerId: () -> Long,
+    private val getDefaultLedgerId: () -> Long,
     private val getSharedSourceLedgerId: (Long) -> Long?,
     private val isAssetAvailable: (SQLiteDatabase, Long, Long) -> Boolean,
     private val columns: Columns
@@ -21,6 +21,7 @@ internal class LedgerWriteRepository(
         val ledgerSubtitle: String,
         val ledgerSortOrder: String,
         val ledgerIcon: String,
+        val ledgerArchivedAt: String,
         val sharedLedgersTable: String,
         val sharedLedgerId: String,
         val sharedSourceLedgerId: String,
@@ -43,7 +44,9 @@ internal class LedgerWriteRepository(
         val recurringId: String,
         val recurringLedgerId: String,
         val recurringType: String,
-        val recurringAssetId: String
+        val recurringAssetId: String,
+        val recurringEnabled: String,
+        val recurringArchiveEnabled: String
     )
 
     fun addLedger(name: String, subtitle: String = "", iconName: String = "tabler_book"): Long =
@@ -53,7 +56,7 @@ internal class LedgerWriteRepository(
         db.insertOrThrow(columns.ledgersTable, null, ContentValues().apply {
             put(columns.ledgerName, name)
             put(columns.ledgerSubtitle, subtitle.ifBlank { "${name}账本" })
-            put(columns.ledgerSortOrder, getLedgers().size)
+            put(columns.ledgerSortOrder, nextSortOrder(db))
             put(columns.ledgerIcon, iconName)
         })
 
@@ -86,6 +89,7 @@ internal class LedgerWriteRepository(
     }
 
     fun forkAssetPool(ledgerId: Long): Boolean {
+        if (getLedgers().none { it.id == ledgerId }) return false
         val root = poolRoot(ledgerId)
         if (root == ledgerId) return false
         val members = getLedgers().map { it.id }.filter { poolRoot(it) == root }
@@ -123,10 +127,15 @@ internal class LedgerWriteRepository(
     }
 
     fun updateAssetPool(ledgerId: Long, sharedSourceLedgerId: Long?, iconName: String?, name: String?): Boolean {
-        if (ledgerId != currentLedgerId()) return false
+        if (ledgerId != currentLedgerId() || getLedgers().none { it.id == ledgerId }) return false
         val db = writableDatabase()
         if (iconName != null || name != null) {
-            db.update(columns.ledgersTable, ledgerValues(iconName, name), "${columns.ledgerId} = ?", arrayOf(ledgerId.toString()))
+            db.update(
+                columns.ledgersTable,
+                ledgerValues(iconName, name),
+                "${columns.ledgerId} = ? AND ${columns.ledgerArchivedAt} IS NULL",
+                arrayOf(ledgerId.toString())
+            )
         }
         db.delete(columns.sharedLedgersTable, "${columns.sharedLedgerId} = ?", arrayOf(ledgerId.toString()))
         if (sharedSourceLedgerId != null && sharedSourceLedgerId != ledgerId) {
@@ -144,11 +153,12 @@ internal class LedgerWriteRepository(
     }
 
     fun updateLedgerDetails(db: SQLiteDatabase, ledgerId: Long, iconName: String?, name: String?): Boolean {
+        if (activeLedgerIds(db).none { it == ledgerId }) return false
         if (iconName == null && name == null) return true
         return db.update(
             columns.ledgersTable,
             ledgerValues(iconName, name),
-            "${columns.ledgerId} = ?",
+            "${columns.ledgerId} = ? AND ${columns.ledgerArchivedAt} IS NULL",
             arrayOf(ledgerId.toString())
         ) > 0
     }
@@ -167,20 +177,21 @@ internal class LedgerWriteRepository(
     }
 
     fun copyAssetToLedger(assetId: Long, targetLedgerId: Long): Long =
-        copyAsset(writableDatabase(), assetId, targetLedgerId)
+        if (getLedgers().any { it.id == targetLedgerId }) copyAsset(writableDatabase(), assetId, targetLedgerId) else -1L
 
     fun updateLegacyLedger(ledgerId: Long, name: String, sharedAssetIds: List<Long>): Boolean {
-        if (ledgerId != currentLedgerId()) return false
+        if (ledgerId != currentLedgerId() || getLedgers().none { it.id == ledgerId }) return false
         val db = writableDatabase()
         db.beginTransaction()
         return try {
+            if (activeLedgerIds(db).none { it == ledgerId }) return false
             val updated = db.update(
                 columns.ledgersTable,
                 ContentValues().apply {
                     put(columns.ledgerName, name)
                     put(columns.ledgerSubtitle, "${name}账本")
                 },
-                "${columns.ledgerId} = ?",
+                "${columns.ledgerId} = ? AND ${columns.ledgerArchivedAt} IS NULL",
                 arrayOf(ledgerId.toString())
             )
             db.delete(columns.sharedAssetsTable, "${columns.sharedLedgerId} = ?", arrayOf(ledgerId.toString()))
@@ -198,14 +209,12 @@ internal class LedgerWriteRepository(
     }
 
     fun deleteLedgers(ledgerIds: Set<Long>): Boolean {
-        val allLedgers = getLedgers()
-        if (
-            ledgerIds.isEmpty() || getMasterLedgerId() in ledgerIds || ledgerIds.size >= allLedgers.size ||
-            !ledgerIds.all { id -> allLedgers.any { it.id == id } }
-        ) return false
+        if (ledgerIds.isEmpty()) return false
         val db = writableDatabase()
         db.beginTransaction()
         return try {
+            val activeIds = activeLedgerIds(db)
+            if (ledgerIds.size >= activeIds.size || !ledgerIds.all { it in activeIds }) return false
             ledgerIds.forEach { db.delete(columns.recordsTable, "${columns.recordLedgerId} = ?", arrayOf(it.toString())) }
             deleteSharedLedgers(db, ledgerIds)
             db.delete(
@@ -240,6 +249,90 @@ internal class LedgerWriteRepository(
         }
     }
 
+    fun archiveLedger(ledgerId: Long, archivedAt: Long = System.currentTimeMillis()): Boolean {
+        val db = writableDatabase()
+        db.beginTransaction()
+        return try {
+            val activeIds = activeLedgerIds(db)
+            if (ledgerId !in activeIds || activeIds.size <= 1) return false
+            val tasks = db.query(
+                columns.recurringTable,
+                arrayOf(columns.recurringId, columns.recurringEnabled),
+                "${columns.recurringLedgerId} = ?",
+                arrayOf(ledgerId.toString()),
+                null,
+                null,
+                null
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(cursor.getLong(0) to cursor.getInt(1))
+                }
+            }
+            tasks.forEach { (id, enabled) ->
+                db.update(
+                    columns.recurringTable,
+                    ContentValues().apply {
+                        put(columns.recurringArchiveEnabled, enabled)
+                        put(columns.recurringEnabled, 0)
+                    },
+                    "${columns.recurringId} = ?",
+                    arrayOf(id.toString())
+                )
+            }
+            val changed = db.update(
+                columns.ledgersTable,
+                ContentValues().apply { put(columns.ledgerArchivedAt, archivedAt) },
+                "${columns.ledgerId} = ? AND ${columns.ledgerArchivedAt} IS NULL",
+                arrayOf(ledgerId.toString())
+            ) == 1
+            if (!changed) return false
+            db.setTransactionSuccessful()
+            true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun restoreLedger(ledgerId: Long): Boolean {
+        val db = writableDatabase()
+        db.beginTransaction()
+        return try {
+            val restored = db.update(
+                columns.ledgersTable,
+                ContentValues().apply { putNull(columns.ledgerArchivedAt) },
+                "${columns.ledgerId} = ? AND ${columns.ledgerArchivedAt} IS NOT NULL",
+                arrayOf(ledgerId.toString())
+            ) == 1
+            if (!restored) return false
+            db.execSQL(
+                "UPDATE ${columns.recurringTable} " +
+                    "SET ${columns.recurringEnabled} = COALESCE(${columns.recurringArchiveEnabled}, ${columns.recurringEnabled}), " +
+                    "${columns.recurringArchiveEnabled} = NULL " +
+                    "WHERE ${columns.recurringLedgerId} = ? AND ${columns.recurringArchiveEnabled} IS NOT NULL",
+                arrayOf(ledgerId)
+            )
+            db.setTransactionSuccessful()
+            true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun activeLedgerIds(db: SQLiteDatabase): Set<Long> = db.query(
+        columns.ledgersTable,
+        arrayOf(columns.ledgerId),
+        "${columns.ledgerArchivedAt} IS NULL",
+        null,
+        null,
+        null,
+        null
+    ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+
+    private fun nextSortOrder(db: SQLiteDatabase): Int = db.rawQuery(
+        "SELECT COALESCE(MAX(${columns.ledgerSortOrder}), -1) + 1 FROM ${columns.ledgersTable}",
+        null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
     fun createLedgerInAssetGroup(name: String, sharedSourceLedgerId: Long?, iconName: String): Long? {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) return null
@@ -253,7 +346,7 @@ internal class LedgerWriteRepository(
             val id = db.insertOrThrow(columns.ledgersTable, null, ContentValues().apply {
                 put(columns.ledgerName, trimmedName)
                 put(columns.ledgerSubtitle, "${trimmedName}账本")
-                put(columns.ledgerSortOrder, getLedgers().size)
+                put(columns.ledgerSortOrder, nextSortOrder(db))
                 put(columns.ledgerIcon, iconName)
             })
             if (resolvedRoot != null && resolvedRoot != id) {
@@ -275,7 +368,6 @@ internal class LedgerWriteRepository(
         if (sourceLedgerId == targetLedgerId) return DatabaseHelper.LedgerMergeFailure.SAME_LEDGER
         val ids = getLedgers().map { it.id }.toSet()
         if (sourceLedgerId !in ids || targetLedgerId !in ids) return DatabaseHelper.LedgerMergeFailure.MISSING_LEDGER
-        if (sourceLedgerId == getMasterLedgerId()) return DatabaseHelper.LedgerMergeFailure.MASTER_AS_SOURCE
         return DatabaseHelper.LedgerMergeFailure.NONE
     }
 
@@ -370,6 +462,7 @@ internal class LedgerWriteRepository(
     private fun copyAsset(db: SQLiteDatabase, assetId: Long, targetLedgerId: Long): Long {
         db.beginTransaction()
         return try {
+            if (activeLedgerIds(db).none { it == targetLedgerId }) return -1L
             val values = db.query(
                 columns.assetsTable,
                 null,
@@ -381,7 +474,7 @@ internal class LedgerWriteRepository(
             ).use { cursor ->
                 if (!cursor.moveToFirst()) return -1L
                 ContentValues().apply {
-                    put(columns.assetLedgerId, getMasterLedgerId())
+                    put(columns.assetLedgerId, getDefaultLedgerId())
                     put(columns.assetName, cursor.getString(cursor.getColumnIndexOrThrow(columns.assetName)))
                     put(columns.assetAmount, cursor.getLong(cursor.getColumnIndexOrThrow(columns.assetAmount)))
                     put(columns.assetType, cursor.getInt(cursor.getColumnIndexOrThrow(columns.assetType)))

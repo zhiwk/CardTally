@@ -25,6 +25,9 @@ internal class RecordWriteRepository(
         val recordsTable: String,
         val recordId: String,
         val recordLedgerId: String,
+        val ledgersTable: String,
+        val ledgerPrimaryKey: String,
+        val ledgerArchivedAt: String,
         val recordDate: String,
         val recordSortOrder: String,
         val categoryNameSnapshot: String,
@@ -101,6 +104,11 @@ internal class RecordWriteRepository(
                     db.setTransactionSuccessful()
                     return DatabaseHelper.RecordDeletionResult.NotFound
                 }
+            if (!isLedgerActive(db, record.ledgerId)) {
+                return DatabaseHelper.RecordDeletionResult.Blocked(
+                    DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_LEDGER
+                )
+            }
             RecordDeletionRules.blockReason(record) { assetId -> assetAvailability(db, assetId) }
                 ?.let { reason ->
                     return DatabaseHelper.RecordDeletionResult.Blocked(reason)
@@ -168,6 +176,7 @@ internal class RecordWriteRepository(
                 db.setTransactionSuccessful()
                 return false
             }
+            if (!isLedgerActive(db, undoEntry.record.ledgerId)) return false
             if (nowEpochMs >= undoEntry.expiresAtEpochMs) {
                 db.delete(columns.undoTable, "${columns.undoToken} = ?", arrayOf(token.value))
                 db.setTransactionSuccessful()
@@ -176,6 +185,7 @@ internal class RecordWriteRepository(
 
             val record = undoEntry.record
             val values = recordValues(record).apply {
+                put(columns.recordLedgerId, requireNotNull(record.ledgerId))
                 put(columns.recordId, record.id)
                 put(columns.recordSortOrder, record.sortOrder)
                 putNullable(columns.categoryNameSnapshot, record.categoryNameSnapshot)
@@ -198,6 +208,15 @@ internal class RecordWriteRepository(
         val expiresAtEpochMs: Long,
         val balanceDelta: Double
     )
+
+    private fun isLedgerActive(db: SQLiteDatabase, ledgerId: Long?): Boolean {
+        if (ledgerId == null || ledgerId <= 0L) return false
+        return db.rawQuery(
+            "SELECT 1 FROM ${columns.ledgersTable} WHERE ${columns.ledgerPrimaryKey} = ? " +
+                "AND ${columns.ledgerArchivedAt} IS NULL LIMIT 1",
+            arrayOf(ledgerId.toString())
+        ).use { it.moveToFirst() }
+    }
 
     private fun ContentValues.putNullable(column: String, value: String?) {
         if (value == null) putNull(column) else put(column, value)

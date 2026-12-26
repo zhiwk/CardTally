@@ -39,6 +39,8 @@ class DatabaseHelperBetaSchemaTest {
         assertEquals("INTEGER", columnType(db, "asset_balance_events", "balance_before"))
         assertEquals("INTEGER", columnType(db, "asset_balance_events", "balance_after"))
         assertEquals("INTEGER", columnType(db, "record_deletion_undo", "balance_delta"))
+        assertEquals("INTEGER", columnType(db, "ledgers", "archived_at"))
+        assertEquals("INTEGER", columnType(db, "recurring_records", "archive_was_enabled"))
         assertTrue(indexNames(db, "records").contains("idx_records_ledger_date_sort"))
         assertTrue(indexNames(db, "records").contains("idx_records_ledger_type_date"))
         assertTrue(indexNames(db, "assets").contains("idx_assets_ledger_archived_name"))

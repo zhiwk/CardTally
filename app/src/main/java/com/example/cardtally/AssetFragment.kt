@@ -60,7 +60,7 @@ class AssetFragment : Fragment() {
     private lateinit var fabAdd: FloatingActionButton
     private var fabScroll: FabScrollView? = null
     private lateinit var btnArchive: ImageButton
-    private lateinit var textLedgerFilter: TextView
+    private lateinit var textLedgerFilter: ImageButton
     private lateinit var btnToggleAssetVisibility: ImageView
     private lateinit var databaseHelper: DatabaseHelper
     private lateinit var contentView: View
@@ -205,7 +205,6 @@ class AssetFragment : Fragment() {
     private fun loadAssets() {
         val assets = databaseHelper.getAllAssets(pickerLedgerId)
             .filter { it.id != excludedAssetId }
-        updateLedgerFilterLabel()
         val pinnedAssets = assets.filter { it.isPinned }
         val regularAssets = assets.filterNot { it.isPinned }
         val creditAssets = regularAssets.filter(::isCreditAsset)
@@ -296,12 +295,6 @@ class AssetFragment : Fragment() {
             if (recyclerCreditAssets.adapter == null) recyclerCreditAssets.adapter = creditAdapter
         }
         bindCollapsibleSections()
-    }
-
-    private fun updateLedgerFilterLabel() {
-        if (!::textLedgerFilter.isInitialized || pickerMode) return
-        val selected = pickerLedgerId?.let { id -> databaseHelper.getLedgers().firstOrNull { it.id == id } }
-        textLedgerFilter.text = selected?.name ?: getString(R.string.asset_filter_all_ledgers)
     }
 
     private fun showLedgerFilter() {
