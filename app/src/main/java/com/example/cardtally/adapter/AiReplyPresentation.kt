@@ -56,7 +56,7 @@ internal object AiReplyPresentation {
     )
     private val politePrefix = """(?:(?:好的?|好嘞|嗯+|行|可以|没问题|明白了?|收到|ok(?:ay)?|sure|all right|got it)\s*[，,、!！。.:：\-]*\s*)?"""
     private val zhAck = Regex(
-        """^$politePrefix(?:已经?|刚刚|已成功)?(?:帮你|为你|替你|给您|给你)?(?:记好|记账|记上|记下|记录|记一笔|新增|添加|创建|保存|修改|更新|删除|改好|删掉|入账|写入)(?:了|啦|咯|啰|成功|完成|好)?(?:这|该|此)?(?:一)?(?:笔|条|个|项)?(?:支出|收入|转账|账单|记录|金额|日期|类型|分类|账户|付款账户|转入账户|备注|手续费|记账|交易)?(?:[，,（(]?\s*(?:记录编号|编号|账单编号|记录)\s*#?\s*\d+\s*[）)]?)?(?:\s*(?:已完成|成功|搞定))?$"""
+        """^$politePrefix(?:已经?|刚刚|已成功)?(?:帮你|为你|替你|给您|给你)?(?:记好|记账|记上|记下|记录|记一笔|新增|添加|创建|保存|修改|更新|删除|改好|删掉|入账|写入)(?:了|啦|咯|啰|成功|完成|好)?(?:这|该|此)?(?:一)?(?:笔|条|个|项)?(?:支出|收入|转账|账单|记录|金额|日期|类型|分类|账户|付款账户|转入账户|转出账户|资产|付款资产|转入资产|转出资产|备注|手续费|记账|交易)?(?:[，,（(]?\s*(?:记录编号|编号|账单编号|记录)\s*#?\s*\d+\s*[）)]?)?(?:\s*(?:已完成|成功|搞定))?$"""
     )
     private val zhStatusAck = Regex(
         """^$politePrefix(?:操作|记账|记录|新增|添加|创建|保存|修改|更新|删除|查询|搜索|读取|查看)?(?:已)?(?:成功|完成|搞定|成功完成)(?:了|啦|咯)?(?:操作|记账|记录|新增|修改|更新|删除|查询|搜索|读取)?$"""
@@ -77,7 +77,7 @@ internal object AiReplyPresentation {
         RegexOption.IGNORE_CASE
     )
     private val detailField = Regex(
-        """^(?:(?:日期|金额|类型|分类|账户|付款账户|转入账户|转出账户|备注|手续费|记录编号|编号|账单编号|账本|状态)\s*(?:[:：]\s*|\s+)[^。！？!?]+|\b(?:date|amount|type|category|account|payment account|destination(?: account)?|note|description|fee|record(?:\s+(?:id|number|#))?|ledger|status)\s*[:：]\s*[^。！？!?]+)$""",
+        """^(?:(?:日期|金额|类型|分类|账户|付款账户|转入账户|转出账户|资产|付款资产|转入资产|转出资产|备注|手续费|记录编号|编号|账单编号|账本|状态)\s*(?:[:：]\s*|\s+)[^。！？!?]+|\b(?:date|amount|type|category|account|payment account|destination(?: account)?|asset|payment asset|(?:destination|from)(?: asset)?|to asset|note|description|fee|record(?:\s+(?:id|number|#))?|ledger|status)\s*[:：]\s*[^。！？!?]+)$""",
         RegexOption.IGNORE_CASE
     )
     private val headingTitle = Regex(

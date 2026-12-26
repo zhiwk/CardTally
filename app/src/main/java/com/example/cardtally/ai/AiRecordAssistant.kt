@@ -431,7 +431,7 @@ internal class AiRecordAssistant(
         }
         if (mealCategoryScopeRequired && call.name == "record_options" &&
             !Regex(
-                """分类(?:列表|选项)|账户(?:列表|选项)|可用分类|可用账户|list (?:categories|accounts)|(?:category|account) options""",
+                """分类(?:列表|选项)|账户(?:列表|选项)|资产(?:列表|选项)|可用分类|可用账户|可用资产|list (?:categories|accounts|assets)|(?:category|account|asset) options""",
                 RegexOption.IGNORE_CASE
             ).containsMatchIn(currentUserRequest)
         ) {

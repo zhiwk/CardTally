@@ -76,7 +76,7 @@ Every primitive uses the [shared design tokens](../../DESIGN.md) and Material Co
 ### Top-level page standard and Ledger reference
 - **Top-level page standard:** every primary destination is composed of two parts only: page content and the shared bottom navigation bar. Each destination Fragment owns its own page header and content structure; `MainActivity` owns only the page container and navigation shell. The immersive AI Assistant page is outside this primary set and hides the shared shell while open.
 - **Ledger reference status:** the Ledger page is the reference implementation for the top-level page shell, spacing tokens, header placement, scrolling behavior, summary surface, grouped records, and floating action placement. It is a standard-page example, not a template that requires Statistics, Assets, Agent, or Me to copy its content hierarchy.
-- **Header behavior:** the Ledger account title, search, and calendar stay fixed above the month pager.
+- **Header behavior:** the Ledger title, search, and calendar stay fixed above the month pager.
   Each month’s summary and grouped records scroll vertically together and move horizontally as one ViewPager2 page.
   Rightward swipes select the previous month; leftward swipes select the next month.
   Floating actions retain their fixed positions but the ledger shows/hides them according to the [scrolling rules](overview.md).

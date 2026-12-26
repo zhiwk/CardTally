@@ -240,6 +240,14 @@ class AmountKeypadRenderTest {
             listOf(R.layout.fragment_add_record, R.layout.fragment_add_asset).forEach { layoutId ->
                 val container = FrameLayout(ctx)
                 val screen = android.view.LayoutInflater.from(ctx).inflate(layoutId, container, false)
+                if (layoutId == R.layout.fragment_add_asset) {
+                    assertEquals(View.GONE, screen.findViewById<View>(R.id.btn_delete).visibility)
+                    val visibleText = collectText(screen)
+                    assertFalse(
+                        "asset form must not expose ledger availability",
+                        visibleText.any { it == "适用账本" || it == "Available ledgers" }
+                    )
+                }
                 val keypad = findKeypad(screen)
                 assertNotNull("$layoutId must host the shared amount keypad", keypad)
                 keypad!!.visibility = View.VISIBLE
@@ -265,6 +273,15 @@ class AmountKeypadRenderTest {
                 }
             }
         }
+    }
+
+    private fun collectText(root: View): List<String> {
+        val values = mutableListOf<String>()
+        if (root is android.widget.TextView) values += root.text.toString()
+        if (root is android.view.ViewGroup) {
+            for (index in 0 until root.childCount) values += collectText(root.getChildAt(index))
+        }
+        return values
     }
 
     @Test

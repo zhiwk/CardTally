@@ -44,17 +44,17 @@ Cancel pending openings when changing content, dismissing or stopping the host; 
 ### Ledger creation and editing
 
 Use the same ledger detail page for creation and editing. A ledger row in My → Ledger management opens this page directly and never changes the current ledger; the ledger selector opened from the home ledger control remains the only switching route.
-Keep a compact identity card with a persistent Ledger name label, icon picker and editable name, followed by one account card.
-Show every active account with an explicit checked state. Whole rows toggle; Select all / Clear all applies to currently existing active accounts only. Keep “Automatically include new accounts” as a separate switch. New ledgers default to all accounts allowed by the opposite asset-side policy and automatic inclusion on; neither default nor implicit save may override an explicit asset-side restriction.
-Existing ledgers initialize from their effective account availability and future-account policy. Editing an account range applies to ordinary income/expense availability only, never copies accounts or changes balances/history. Editing an existing ledger preserves its archived-account relationships.
-Hide the bottom action until the name, icon or account settings change. If the effective account set or future-account policy changes, show one inline review with added/removed active account names and future scope; Cancel writes nothing. The final confirmation saves identity and range together, revalidates the preview revision and commits one transaction.
+Keep a compact identity card with a persistent Ledger name label, icon picker and editable name, followed by one asset card.
+Show every active asset with an explicit checked state. Whole rows toggle; Select all / Clear all applies to currently existing active assets only. Keep “Automatically include new assets” as a separate switch. New ledgers default to currently available active assets and automatic inclusion on; neither default nor implicit save may silently discard existing compatibility restrictions.
+Existing ledgers initialize from effective availability and future-asset policy. The ledger page is the only UI to select applicable active assets; archived assets are absent and cannot be added or managed. Archiving clears that asset's per-ledger allow/override and legacy asset-side rows without changing ledger future switches; restoring treats it as new and adds it only to ledgers whose future-asset switch is on at restore time. Asset create/edit/detail/archive surfaces contain no applicable-ledger controls, summaries, dialogs or prompts. Editing a ledger never copies assets or changes balances/history.
+Hide the bottom action until the name, icon or asset settings change. If the effective asset set or future-asset policy changes, show one inline review with added/removed active asset names and future scope; Cancel writes nothing. The final confirmation saves identity and range together, revalidates the preview revision and commits one transaction.
 Require a nonblank trimmed name, prevent duplicate submission, keep drafts editable on failure and explicitly confirm discarding changed drafts on toolbar/system back. New-ledger creation retains its established automatic switch after successful creation. Dismiss icon pickers with the view lifecycle.
 
 ### Ledger / asset management actions
 
-The management list shows each ledger’s icon, name, actual available active-account summary, a quiet Main and Current status, and a trailing arrow. Ordinary row taps enter account management directly; do not interpose an action menu or switch the current ledger.
+The management list shows each ledger’s icon, name, actual available active-asset summary, a quiet Main and Current status, and a trailing arrow. Ordinary row taps enter asset management directly; do not interpose an action menu or switch the current ledger.
 The top-right Select mode is the sole merge/delete entry. One selected non-main ledger offers deletion; two or more offer merge. Protect the main ledger from deletion, and when selected alongside other ledgers require it to be the retained merge target. Keep multi-source merge atomic and preserve existing scheduled-record, AI authorization and reference safeguards.
-Merge target choice and both deletion/merge impact confirmations use AppDialogs. The second confirmation names every affected ledger and record count, shows the explicit source → retained target direction, and states that balances/assets are unchanged and merge has no one-tap undo. Deletion states that ledger records are removed while global accounts/balances remain.
+Merge target choice and both deletion/merge impact confirmations use AppDialogs. The second confirmation names every affected ledger and record count, shows the explicit source → retained target direction, and states that balances/assets are unchanged and merge has no one-tap undo. Deletion states that ledger records are removed while global assets/balances remain.
 Ledger switching remains confined to the separate home selector. Deleting a non-current ledger must not switch the current ledger.
 
 ### Global asset overview
@@ -62,15 +62,19 @@ Ledger switching remains confined to the separate home selector. Deleting a non-
 The toolbar keeps Archive and Add as clear trailing icon actions. Put the ledger filter in the overview card; All ledgers is the default.
 Net assets, positive assets and liabilities all use the same selected ledger scope and the same distinct included asset IDs. Net = total assets − total liabilities.
 Changing the filter changes only the displayed scope, never an asset balance. Amount visibility is shared by the overview, list and archive.
-Search filters the account list by name only; keep an explicit note that the overview remains on the selected ledger scope.
-Keep Pinned, Funds, Credit, Recharge, Investment, Receivable and Payable groups. Hide empty groups, show count and included subtotal, expand by default, and persist each group’s collapsed state.
-Pinned accounts appear once, outside the normal category groups. Rows lead with account icon/name, keep type secondary and align the amount at the trailing edge; retain the excluded-from-total badge.
-The asset menu provides edit, balance adjustment, pin, applicable ledgers and archive. Active accounts do not expose permanent delete. Picker mode has no account-management actions.
+Search filters the asset list by name only; keep an explicit note that the overview remains on the selected ledger scope.
+Keep Pinned, Funds, Credit, Top-up, Investment, Receivable and Payable groups. Hide empty groups, show count and included subtotal, expand by default, and persist each group’s collapsed state.
+Pinned assets appear once, outside the normal category groups. Rows lead with asset icon/name, keep type secondary and align the amount at the trailing edge; retain the excluded-from-total badge.
+The asset menu provides edit, balance adjustment, pin and archive. It has no applicable-ledger action; ledger availability is managed only in ledger creation/editing. Active assets do not expose permanent delete. Picker mode has no asset-management actions.
+
+### Add and edit asset
+
+Group the type, full-width labeled name and balance in one neutral card. Only a changeable bank has a disclosure arrow. Group inclusion in totals in the second card. Keep archive secondary and confirm it separately. Asset forms contain no ledger-scope selection or prompt; name, balance and inclusion use the page save action.
 
 ### Archived assets and asset history
 
-Archived accounts are a compact flat list with name search, no category subtotals or global summary, and a visible “excluded from current totals” note. Order by actual archive time descending; legacy unknown timestamps use a stable ID fallback and are never fabricated.
+Archived assets are a compact flat list with name search, no category subtotals or global summary, and a visible “excluded from current totals” note. Order by actual archive time descending; legacy unknown timestamps use a stable ID fallback and are never fabricated.
 Rows show icon, name, type and privacy-controlled balance. Tap opens a read-only detail; row-end More offers restore and protected permanent delete with confirmation.
-Asset detail shows current balance, type, applicable-ledger entry and whether the account participates in totals. History defaults to All ledgers and can filter by any historical ledger reference, including one no longer in the current availability scope.
-Ledger filtering changes only paged bill rows, not account-only balance events or the account balance. Each bill row retains its original ledger provenance.
+Asset detail shows the privacy-controlled balance, type and whether the asset participates in totals, but no ledger scope. History defaults to All ledgers and can filter by every currently existing ledger in ledger order, regardless of whether it currently uses the asset or has matching bills. A ledger with no matching history shows the normal filtered empty state. All includes history with missing/invalid ledger references; deleted ledger selections fall back to All and the “unlinked” filter choice is absent.
+Ledger filtering changes only paged bill rows, not asset-only balance events or the asset balance. Each bill row retains its original ledger provenance.
 Dismissing a sheet never writes data.

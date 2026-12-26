@@ -47,7 +47,7 @@ internal object AiRecordLocalTransferAccounts {
     private const val TOKEN_END = '\uE001'
     private const val WINDOW = 24
     private const val PRE = """(?:(?:我的|我名下的|本人名下的|本人的|自己的|本人|自己|的)\s*){0,2}"""
-    private const val POST = """(?:(?:账户里的钱|账户里的|帐户里的钱|帐户里的|账户里|帐户里|账户|帐户|账号|帐号|里的钱|里面的钱|里面的|里面|里的|里|的)\s*){0,2}"""
+    private const val POST = """(?:(?:账户里的钱|账户里的|帐户里的钱|帐户里的|资产里的钱|资产里的|账户里|帐户里|资产里|账户|帐户|资产|账号|帐号|里的钱|里面的钱|里面的|里面|里的|里|的)\s*){0,2}"""
     private val TOKEN = "$TOKEN_START(\\d{1,4})$TOKEN_END"
     private val tokenRegex = Regex(TOKEN)
     private val fromPrefixRegex = Regex("""(?:从|由|把|将)\s*$PRE\s*$""")
@@ -55,10 +55,10 @@ internal object AiRecordLocalTransferAccounts {
         """(?:往|向|转到|转向|转至|转入|转出到|转出至|转入到|转入至|到|至)\s*$PRE\s*$"""
     )
     private val roleSourceSuffixRegex = Regex(
-        """^(?:$POST)?\s*(?:是|为|作为)\s*(?:转出|付款)(?:账户|帐户|账号|帐号)?"""
+        """^(?:$POST)?\s*(?:是|为|作为)\s*(?:转出|付款)(?:账户|帐户|账号|帐号|资产)?"""
     )
     private val roleDestinationSuffixRegex = Regex(
-        """^(?:$POST)?\s*(?:是|为|作为)\s*(?:转入|收款)(?:账户|帐户|账号|帐号)?"""
+        """^(?:$POST)?\s*(?:是|为|作为)\s*(?:转入|收款)(?:账户|帐户|账号|帐号|资产)?"""
     )
     private val noFromSourceSuffixRegex = Regex(
         """^(?:$POST)?\s*(?:往|向|转出到|转出至|转入到|转入至|转到|转向|转至|转出|转账|转帐|转(?!入|给))"""
@@ -69,15 +69,15 @@ internal object AiRecordLocalTransferAccounts {
         """(?:往|向|转到|转向|转至|转入|转出到|转出至|转入到|转入至|转给|付给|发给|到|至)"""
     )
     private val confirmationCueSuffix = Regex(
-        """\s*(?:都|就)?(?:是|为|作为|算)\s*(?:我的|本地|应用里的)?\s*(?:账户|帐户|账号|帐号|银行卡)(?:吧|啊|哦|呀)?\s*[。.!！?？;；~～]*$"""
+        """\s*(?:都|就)?(?:是|为|作为|算)\s*(?:我的|本地|应用里的)?\s*(?:账户|帐户|账号|帐号|资产|银行卡)(?:吧|啊|哦|呀)?\s*[。.!！?？;；~～]*$"""
     )
     private val separatorRegex = Regex("""[和与及跟、，,]""")
     private val wrappers = listOf(
-        "账户里的钱", "帐户里的钱", "我名下的", "本人名下的", "账户里的", "帐户里的",
-        "里面的钱", "里面的", "本人", "自己", "我的", "账户", "帐户", "账号", "帐号",
+        "账户里的钱", "帐户里的钱", "资产里的钱", "我名下的", "本人名下的", "账户里的", "帐户里的",
+        "资产里的", "里面的钱", "里面的", "本人", "自己", "我的", "账户", "帐户", "资产", "账号", "帐号",
         "里的钱", "里的", "里面", "里", "的"
     ).sortedByDescending { it.length }
-    private val boundaryChars = "从由把将往向到至转出入给和与及跟或用我的里中账户帐户账号帐号请帮记笔再然后今昨前刚是就都也作为在吧啊哦呀"
+    private val boundaryChars = "从由把将往向到至转出入给和与及跟或用我的里中账户帐户账号帐号资产请帮记笔再然后今昨前刚是就都也作为在吧啊哦呀"
     private val punctuation = "，,。.；;！!？?：:、（）()[]{}<>《》「」『』“”‘’\"'"
 
     /**

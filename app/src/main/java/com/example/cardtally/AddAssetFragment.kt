@@ -19,6 +19,7 @@ import com.example.cardtally.state.AssetFormState
 import com.example.cardtally.state.AssetType
 import com.example.cardtally.util.AmountKeypadController
 import com.example.cardtally.util.AmountKeypadCompletionMode
+import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.Money
 import com.example.cardtally.util.AssetTypeIconCatalog
 import com.example.cardtally.util.BankIconCatalog
@@ -58,10 +59,10 @@ class AddAssetFragment : Fragment() {
     private lateinit var chipGroupType: ChipGroup
     private lateinit var btnSave: Button
     private lateinit var switchIncludeTotal: SwitchCompat
-    private lateinit var cardAssetAvailability: View
-    private lateinit var textAssetAvailabilitySummary: TextView
     private lateinit var databaseHelper: DatabaseHelper
     private var editingAsset: Asset? = null
+    private var originalBalanceMinor: Long? = null
+    private var editorDialog: android.app.Dialog? = null
     private var selectedTypeLabel: String? = null
     private var selectedIconName: String? = null
     private val isEditMode: Boolean
@@ -80,11 +81,9 @@ class AddAssetFragment : Fragment() {
         chipGroupType = view.findViewById(R.id.chip_group_type)
         btnSave = view.findViewById(R.id.btn_save)
         switchIncludeTotal = view.findViewById(R.id.switch_include_total)
-        cardAssetAvailability = view.findViewById(R.id.card_asset_availability)
-        textAssetAvailabilitySummary = view.findViewById(R.id.text_asset_availability_summary)
         val textTitle = view.findViewById<TextView>(R.id.text_title)
         val btnDelete = view.findViewById<Button>(R.id.btn_delete)
-        AmountKeypadController(
+        val keypad = AmountKeypadController(
             requireContext(),
             editAmount,
             view.findViewById(R.id.layout_amount_keypad),
@@ -95,14 +94,23 @@ class AddAssetFragment : Fragment() {
             allowNegative = true,
             completionMode = AmountKeypadCompletionMode.SAVE_ASSET,
             primaryLabel = { btnSave.text.toString() }
-        ).bind()
+        )
+        keypad.bind()
+        editName.setOnFocusChangeListener { _, focused ->
+            if (focused && view.findViewById<View>(R.id.layout_amount_keypad).visibility == View.VISIBLE) {
+                keypad.hide()
+            }
+        }
 
         databaseHelper = DatabaseHelper(requireContext())
         val loadedAsset = arguments?.getLong(KEY_EDIT_ASSET_ID, 0L)
             ?.takeIf { it != 0L }
             ?.let { id -> databaseHelper.getAllAssets().firstOrNull { it.id == id } }
+        // A bank picker round trip can recreate just the view and restore its old input fields.
+        if (editingAsset == null) originalBalanceMinor = loadedAsset?.let { Money.toMinor(it.amount) }
         editingAsset = loadedAsset
         if (isEditMode && loadedAsset == null) {
+            Toast.makeText(requireContext(), R.string.asset_edit_conflict, Toast.LENGTH_LONG).show()
             view.post { parentFragmentManager.popBackStack() }
             return view
         }
@@ -110,21 +118,13 @@ class AddAssetFragment : Fragment() {
             textTitle.text = getString(R.string.asset_title_edit)
             btnSave.text = getString(R.string.asset_update_cta)
             btnDelete.visibility = View.VISIBLE
-            btnDelete.setOnClickListener { archiveAsset() }
-            cardAssetAvailability.visibility = View.VISIBLE
-            updateAvailabilitySummary()
-            cardAssetAvailability.setOnClickListener {
-                val asset = editingAsset ?: return@setOnClickListener
-                val dialogAsset = asset.copy(
-                    name = editName.text.toString().trim().ifEmpty { asset.name }
-                )
-                AssetAvailabilityDialog.forAsset(
-                    requireContext(),
-                    databaseHelper,
-                    dialogAsset
-                ) {
-                    if (isAdded) updateAvailabilitySummary()
-                }
+            btnDelete.setOnClickListener {
+                if (editorDialog?.isShowing == true) return@setOnClickListener
+                editorDialog = AppDialogs.confirm(
+                    requireContext(), getString(R.string.asset_dialog_archive_title),
+                    getString(R.string.asset_dialog_archive_message, editingAsset?.name),
+                    getString(R.string.asset_dialog_archive_confirm), ::archiveAsset, getString(R.string.dialog_cancel)
+                ).also { it.show() }
             }
         }
 
@@ -142,7 +142,8 @@ class AddAssetFragment : Fragment() {
             initialType,
             initialLabel,
             initialIconName,
-            loadedAsset?.includeInTotal ?: true
+            loadedAsset?.includeInTotal ?: true,
+            originalBalanceMinor
         )
         val restoredState = AssetFormState.readFrom(
                 savedInstanceState,
@@ -175,6 +176,12 @@ class AddAssetFragment : Fragment() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         currentState().writeTo(outState)
+    }
+
+    override fun onDestroyView() {
+        editorDialog?.dismiss()
+        editorDialog = null
+        super.onDestroyView()
     }
 
     override fun onResume() {
@@ -215,14 +222,7 @@ class AddAssetFragment : Fragment() {
         }
 
         val formState = currentState()
-        val asset = editingAsset?.apply {
-            this.name = name
-            this.amount = amount
-            this.type = type
-            this.includeInTotal = switchIncludeTotal.isChecked
-            this.categoryLabel = formState.assetTypeLabel
-            this.categoryIconName = formState.assetTypeIconName
-        } ?: Asset(
+        val asset = (editingAsset ?: Asset()).copy(
             name = name,
             amount = amount,
             type = type,
@@ -231,7 +231,16 @@ class AddAssetFragment : Fragment() {
             includeInTotal = switchIncludeTotal.isChecked
         )
         val saved = if (isEditMode) {
-            databaseHelper.updateAsset(asset) > 0
+            // Without a baseline, an old restored draft can save metadata only at the live balance.
+            val expected = originalBalanceMinor ?: Money.toMinor(amount)
+            when (expected?.let { databaseHelper.saveAssetEdit(asset, it) }) {
+                DatabaseHelper.AssetEditResult.SAVED -> true
+                DatabaseHelper.AssetEditResult.CONFLICT -> {
+                    Toast.makeText(requireContext(), R.string.asset_edit_conflict, Toast.LENGTH_LONG).show()
+                    return
+                }
+                else -> false
+            }
         } else {
             databaseHelper.addAsset(asset) != -1L
         }
@@ -251,15 +260,6 @@ class AddAssetFragment : Fragment() {
         }
     }
 
-    private fun updateAvailabilitySummary() {
-        val assetId = editingAsset?.id ?: return
-        textAssetAvailabilitySummary.text = AssetAvailabilityDialog.assetScopeSummary(
-            requireContext(),
-            databaseHelper,
-            assetId
-        )
-    }
-
     private fun currentState(): AssetFormState {
         val type = when (chipGroupType.checkedChipId) {
             R.id.chip_bank -> AssetType.BANK
@@ -273,7 +273,8 @@ class AddAssetFragment : Fragment() {
             type,
             selectedTypeLabel.orEmpty(),
             selectedIconName.orEmpty(),
-            switchIncludeTotal.isChecked
+            switchIncludeTotal.isChecked,
+            originalBalanceMinor
         )
     }
 
@@ -281,6 +282,7 @@ class AddAssetFragment : Fragment() {
         Money.evaluateYuanExpression(expression, allowNegative = true)?.let(Money::toMajorDouble)
 
     private fun applyState(state: AssetFormState) {
+        originalBalanceMinor = state.originalBalanceMinor
         selectedTypeLabel = state.assetTypeLabel
         selectedIconName = state.assetTypeIconName
         editName.setText(state.assetName)
@@ -309,8 +311,14 @@ class AddAssetFragment : Fragment() {
             resources.getIdentifier(it, "drawable", requireContext().packageName)
         }?.takeIf { it != 0 } ?: fallbackIcon
         val typeLabel = view.findViewById<TextView>(R.id.text_selected_asset_type)
-        typeLabel.text = bank?.let { BankIconCatalog.displayLabel(requireContext(), label, it) } ?: label
+        typeLabel.text = bank?.let { BankIconCatalog.displayLabel(requireContext(), label, it) } ?: when (label) {
+            "现金" -> getString(R.string.asset_type_cash)
+            "支付宝" -> getString(R.string.asset_type_alipay)
+            "微信钱包", "微信" -> getString(R.string.asset_type_wechat)
+            else -> label
+        }
         val typeRow = typeLabel.parent as View
+        view.findViewById<View>(R.id.asset_bank_chevron).visibility = if (bank != null) View.VISIBLE else View.GONE
         typeRow.isClickable = bank != null
         typeRow.isFocusable = bank != null
         typeRow.contentDescription = bank?.let {
@@ -343,7 +351,7 @@ class AddAssetFragment : Fragment() {
     private fun archiveAsset() {
         editingAsset?.let {
             databaseHelper.archiveAsset(it.id)
-            Toast.makeText(requireContext(), "已归档", Toast.LENGTH_SHORT).show()
+            Toast.makeText(requireContext(), R.string.toast_asset_archived, Toast.LENGTH_SHORT).show()
             parentFragmentManager.popBackStack()
         }
     }

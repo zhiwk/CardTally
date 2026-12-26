@@ -9,7 +9,7 @@
 | [单图识别与展示图](task/ai-image.md) | `AgentFragment` | ai-single-image-record / 范围、未授权；待补充卡模块 |
 | [AI 账单工具与结构化分析](task/ai-tools.md) | `RecordToolProtocol` | ai-record-tools、ai-structured-record-analysis；business_rules §3 已废弃 |
 | [页面、主题、图片与图标](task/appearance.md) | `ThemeHelper` | 根 DESIGN 分册索引；dark-appearance、wallpaper-appearance |
-| [共享账户选择器与转账](task/asset-picker.md) | `AssetPickerSheetFragment` | business_rules §9–11；DESIGN / Default expense/income account picker |
+| [共享资产选择器与转账](task/asset-picker.md) | `AssetPickerSheetFragment` | business_rules §9–11；DESIGN / Default expense/income asset picker |
 | [资产、余额历史与名称](task/assets.md) | `AssetFragment` | business_rules §7、11、12；asset-balance-history、card-bank-identity |
 | [完整备份、恢复与兼容](task/backup.md) | `BackupArchiveManager` | complete-backup-boundary / 范围、合并规则及扩展 |
 | [分类目录、编辑与合并](task/categories.md) | `DefaultCategoryCatalog` | business_rules §2、8；merged-category-catalog、manual-category-merge |

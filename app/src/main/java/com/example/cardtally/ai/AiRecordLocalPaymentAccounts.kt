@@ -219,7 +219,7 @@ internal object AiRecordLocalPaymentAccounts {
 
     private fun stripAccountSuffixes(name: String, label: String): String {
         val suffixes = listOf(
-            label, "信用卡", "储蓄卡", "借记卡", "银行卡", "账户", "帐户", "账号", "帐号",
+            label, "信用卡", "储蓄卡", "借记卡", "银行卡", "账户", "帐户", "账号", "帐号", "资产",
             "余额", "里的钱", "钱包", "卡"
         ).filter { it.isNotBlank() }.distinct().sortedByDescending { it.length }
         var value = name

@@ -136,7 +136,7 @@ class RecordToolProtocolTest {
         assertTrue(prompt.contains("amount_approximate"))
         assertTrue(prompt.contains("do not call record_options or query_records"))
         assertTrue(prompt.contains("only analyze_records is available"))
-        assertTrue(prompt.contains("do not send category/account option catalogs"))
+        assertTrue(prompt.contains("do not send category/asset option catalogs"))
         assertTrue(prompt.contains("core meal scope is explicitly excluded"))
         assertTrue(prompt.contains("Never map a payment channel"))
         assertTrue(prompt.contains("native confirmation sheet" ))
@@ -278,7 +278,7 @@ class RecordToolProtocolTest {
             "2026-12-25", temporaryDirectoryIds = true
         ).getString("content")
         assertTrue(prompt.contains("temporary opaque tokens"))
-        assertTrue(prompt.contains("never infer an account from a payment brand"))
+        assertTrue(prompt.contains("never infer an asset from a payment brand"))
         assertFalse(prompt.contains("Wallet"))
         assertFalse(block.toString().contains("local_database_id"))
     }

@@ -3,6 +3,7 @@ package com.example.cardtally.database
 import android.content.ContentValues
 import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
+import com.example.cardtally.database.DatabaseHelper.AssetEditResult
 import com.example.cardtally.model.Asset
 import com.example.cardtally.model.AssetBalanceEvent
 import com.example.cardtally.util.Money
@@ -54,16 +55,24 @@ internal class AssetWriteRepository(
     }
 
     fun archive(id: Long) {
-        writableDatabase().update(
-            columns.table,
-            ContentValues().apply {
-                put(columns.archived, 1)
-                put(columns.archivedAt, System.currentTimeMillis())
-                put(columns.pinned, 0)
-            },
-            "${activeAssetScope()} AND ${columns.id} = ?",
-            arrayOf(id.toString())
-        )
+        val db = writableDatabase()
+        db.beginTransaction()
+        try {
+            val archived = db.update(
+                columns.table,
+                ContentValues().apply {
+                    put(columns.archived, 1)
+                    put(columns.archivedAt, System.currentTimeMillis())
+                    put(columns.pinned, 0)
+                },
+                "${activeAssetScope()} AND ${columns.id} = ? AND ${columns.archived} = 0",
+                arrayOf(id.toString())
+            ) == 1
+            if (archived) clearAvailabilityLinks(db, id)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun unarchive(id: Long): Boolean {
@@ -80,12 +89,10 @@ internal class AssetWriteRepository(
                 arrayOf(id.toString())
             ) == 1
             if (restored) {
-                // A restored active asset returns to the default "all ledgers" scope; preserve
-                // explicit ledger-side restrictions and only clear this asset's own side.
-                val args = arrayOf(id.toString())
-                db.delete("ledger_asset_override", "asset_id = ?", args)
-                db.delete("asset_ledger_allow", "asset_id = ?", args)
-                db.delete("asset_ledger_policy", "asset_id = ?", args)
+                // A restored asset is treated as new: only each ledger's current future-asset
+                // policy decides whether this asset becomes available. Clear any stale per-asset
+                // ledger allow/override entries as well as legacy asset-side restrictions.
+                clearAvailabilityLinks(db, id)
             }
             db.setTransactionSuccessful()
             restored
@@ -94,29 +101,39 @@ internal class AssetWriteRepository(
         }
     }
 
-    fun update(asset: Asset): Int {
+    fun update(asset: Asset): Int = if (update(asset, null) == AssetEditResult.SAVED) 1 else 0
+
+    fun update(asset: Asset, expectedBalanceMinor: Long?): AssetEditResult {
         val db = writableDatabase()
         val amount = requireNotNull(Money.toMinor(asset.amount))
-        val selection = "${activeAssetScope()} AND ${columns.id} = ?"
+        val selection = "${activeAssetScope()} AND ${columns.id} = ?" +
+            if (expectedBalanceMinor != null) " AND ${columns.archived} = 0" else ""
         val args = arrayOf(asset.id.toString())
         db.beginTransaction()
         return try {
             // Read the persisted balance here: editors may already have mutated their Asset instance.
             val before = db.query(columns.table, arrayOf(columns.amount), selection, args, null, null, null).use {
-                if (!it.moveToFirst()) return 0
+                if (!it.moveToFirst()) return if (expectedBalanceMinor != null) AssetEditResult.CONFLICT else AssetEditResult.FAILED
                 it.getLong(0)
             }
+            if (expectedBalanceMinor != null && before != expectedBalanceMinor) return AssetEditResult.CONFLICT
             Math.subtractExact(amount, before)
-            val updated = db.update(columns.table, assetValues(asset, amount), selection, args)
-            if (updated == 1 && before != amount) {
+            val values = assetValues(asset, amount)
+            if (expectedBalanceMinor != null) {
+                values.remove(columns.archived)
+                values.remove(columns.pinned)
+                if (before == amount) values.remove(columns.amount)
+            }
+            if (db.update(columns.table, values, selection, args) != 1) return AssetEditResult.FAILED
+            if (before != amount) {
                 AssetHistoryRepository.insertBalanceEvent(db, asset.id, AssetBalanceEvent.ADJUSTMENT, before, amount)
             }
             db.setTransactionSuccessful()
-            updated
+            AssetEditResult.SAVED
         } catch (_: SQLException) {
-            0
+            AssetEditResult.FAILED
         } catch (_: ArithmeticException) {
-            0
+            AssetEditResult.FAILED
         } finally {
             db.endTransaction()
         }

@@ -236,7 +236,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="资金账户"
+                        android:text="@string/asset_account_cash"
                         android:textColor="@color/onBackground_light"
                         android:textSize="14sp" />
                     <TextView
@@ -293,7 +293,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="信用账户"
+                        android:text="@string/asset_account_credit"
                         android:textColor="@color/onBackground_light"
                         android:textSize="14sp" />
                     <TextView
@@ -321,7 +321,7 @@
 
             <LinearLayout android:id="@+id/layout_recharge_section" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="0dp" android:orientation="vertical" android:visibility="gone">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:gravity="center_vertical" android:orientation="horizontal">
-                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="充值账户" android:textColor="@color/onBackground_light" android:textSize="14sp" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_account_topup" android:textColor="@color/onBackground_light" android:textSize="14sp" />
                     <TextView android:id="@+id/text_recharge_total" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/onSurfaceVariant_light" android:textSize="12sp" />
                 </LinearLayout>
                 <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" app:cardBackgroundColor="?attr/cardSurfaceColor" app:cardCornerRadius="12dp" app:cardElevation="0dp" app:strokeColor="@android:color/transparent" app:strokeWidth="0dp">
@@ -331,7 +331,7 @@
 
             <LinearLayout android:id="@+id/layout_investment_section" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="0dp" android:orientation="vertical" android:visibility="gone">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:gravity="center_vertical" android:orientation="horizontal">
-                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="理财账户" android:textColor="@color/onBackground_light" android:textSize="14sp" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_account_investment" android:textColor="@color/onBackground_light" android:textSize="14sp" />
                     <TextView android:id="@+id/text_investment_total" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/onSurfaceVariant_light" android:textSize="12sp" />
                 </LinearLayout>
                 <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" app:cardBackgroundColor="?attr/cardSurfaceColor" app:cardCornerRadius="12dp" app:cardElevation="0dp" app:strokeColor="@android:color/transparent" app:strokeWidth="0dp">
@@ -341,7 +341,7 @@
 
             <LinearLayout android:id="@+id/layout_receivable_section" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="0dp" android:orientation="vertical" android:visibility="gone">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:gravity="center_vertical" android:orientation="horizontal">
-                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="应收账户" android:textColor="@color/onBackground_light" android:textSize="14sp" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_account_receivable" android:textColor="@color/onBackground_light" android:textSize="14sp" />
                     <TextView android:id="@+id/text_receivable_total" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/onSurfaceVariant_light" android:textSize="12sp" />
                 </LinearLayout>
                 <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" app:cardBackgroundColor="?attr/cardSurfaceColor" app:cardCornerRadius="12dp" app:cardElevation="0dp" app:strokeColor="@android:color/transparent" app:strokeWidth="0dp">
@@ -351,7 +351,7 @@
 
             <LinearLayout android:id="@+id/layout_payable_section" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="0dp" android:orientation="vertical" android:visibility="gone">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:gravity="center_vertical" android:orientation="horizontal">
-                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="应付账户" android:textColor="@color/onBackground_light" android:textSize="14sp" />
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_account_payable" android:textColor="@color/onBackground_light" android:textSize="14sp" />
                     <TextView android:id="@+id/text_payable_total" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/onSurfaceVariant_light" android:textSize="12sp" />
                 </LinearLayout>
                 <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" app:cardBackgroundColor="?attr/cardSurfaceColor" app:cardCornerRadius="12dp" app:cardElevation="0dp" app:strokeColor="@android:color/transparent" app:strokeWidth="0dp">

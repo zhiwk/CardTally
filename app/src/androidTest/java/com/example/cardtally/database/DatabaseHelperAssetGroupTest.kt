@@ -18,7 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Global-asset identity and two-sided ledger availability contracts. */
+/** Global-asset identity and ledger-directed availability contracts. */
 @RunWith(AndroidJUnit4::class)
 class DatabaseHelperAssetGroupTest {
     private companion object {
@@ -109,12 +109,16 @@ class DatabaseHelperAssetGroupTest {
     }
 
     @Test
-    fun confirmedLedgerScopeSavesIdentityAndRangeTogetherAndPreservesArchivedRelations() {
+    fun confirmedLedgerScopeKeepsArchivedAssetsHiddenAndRejectsStaleDrafts() {
         val ledgerId = ledger("Editable")
         val active = account("Active", 40.0)
         val archived = account("Archived", 50.0)
+        val stalePreview = db.previewLedgerAssetScope(ledgerId, emptySet(), includeFuture = false)
         db.archiveAsset(archived)
-        assertTrue(db.isAssetAvailable(ledgerId, archived))
+        assertFalse(db.isAssetAvailable(ledgerId, archived))
+        assertTrue(db.getAllAssets(ledgerId).none { it.id == archived })
+        assertFalse(db.saveLedgerSettings(ledgerId, "Stale draft", "tabler_plane", stalePreview))
+        assertEquals("Editable", db.getLedgers().first { it.id == ledgerId }.name)
 
         val preview = db.previewLedgerAssetScope(ledgerId, emptySet(), includeFuture = false)
         assertEquals(listOf("Active"), preview.removedNames)
@@ -124,7 +128,8 @@ class DatabaseHelperAssetGroupTest {
         assertEquals("Renamed", db.getLedgers().first { it.id == ledgerId }.name)
         assertFalse(db.getLedgerIncludesFutureAssets(ledgerId))
         assertFalse(db.isAssetAvailable(ledgerId, active))
-        assertTrue(db.isAssetAvailable(ledgerId, archived))
+        assertFalse(db.isAssetAvailable(ledgerId, archived))
+        assertTrue(db.getAllAssets(ledgerId).none { it.id == archived })
         val future = account("Created later", 60.0)
         assertFalse(db.isAssetAvailable(ledgerId, future))
         assertEquals(50.0, db.getArchivedAssets().first { it.id == archived }.amount, 0.0)
@@ -483,22 +488,144 @@ class DatabaseHelperAssetGroupTest {
     }
 
     @Test
-    fun archivedAssetRestoresToDefaultAllLedgers() {
+    fun archivedAssetRestoresAccordingToCurrentLedgerFuturePolicyAndDropsOldExceptions() {
+        val master = db.getMasterLedgerId()
+        val autoAdd = ledger("Auto add")
+        val noAutoAddWithOldAllow = ledger("No auto add with old allow")
+        val noAutoAdd = ledger("No auto add")
+        val cash = account("Cash", 42.0)
+        val other = account("Other", 13.0)
+
+        val autoAddPreview = db.previewLedgerAssetScope(autoAdd, setOf(other), includeFuture = true)
+        assertTrue(db.saveLedgerSettings(autoAdd, "Auto add", "tabler_book", autoAddPreview))
+        val noAutoAddWithOldAllowPreview = db.previewLedgerAssetScope(
+            noAutoAddWithOldAllow, setOf(cash, other), includeFuture = false
+        )
+        assertTrue(db.saveLedgerSettings(
+            noAutoAddWithOldAllow, "No auto add with old allow", "tabler_book", noAutoAddWithOldAllowPreview
+        ))
+        val noAutoAddPreview = db.previewLedgerAssetScope(noAutoAdd, setOf(other), includeFuture = false)
+        assertTrue(db.saveLedgerSettings(noAutoAdd, "No auto add", "tabler_book", noAutoAddPreview))
+
+        // Legacy asset-side restrictions also wrote per-ledger override rows. These rows have no
+        // source marker, so archival intentionally clears all of this asset's old link state.
+        db.updateAssetLedgerAvailability(cash, allLedgers = false, ledgerIds = setOf(master))
+        db.writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO ledger_asset_override(ledger_id, asset_id, allowed) VALUES (?, ?, 0)",
+            arrayOf(autoAdd, cash)
+        )
+        db.writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO ledger_asset_override(ledger_id, asset_id, allowed) VALUES (?, ?, 1)",
+            arrayOf(noAutoAddWithOldAllow, cash)
+        )
+        assertFalse("explicit ledger denial is active before archival",
+            db.isAssetAvailable(autoAdd, cash))
+        assertFalse(db.getLedgerIncludesFutureAssets(noAutoAddWithOldAllow))
+        assertTrue(db.getLedgerAssetAllowList(noAutoAddWithOldAllow)?.contains(cash) == true)
+        assertTrue(db.isAssetAvailable(noAutoAddWithOldAllow, cash))
+        assertEquals(1, availabilityRowsForAsset("asset_ledger_policy", cash))
+        assertTrue(availabilityRowsForAsset("asset_ledger_allow", cash) > 0)
+        assertTrue(availabilityRowsForAsset("ledger_asset_allow", cash) > 0)
+        assertTrue(availabilityRowsForAsset("ledger_asset_override", cash) > 0)
+
+        val recordId = db.addRecord(
+            Record(date = "2026-12-26", amount = 5.0, category = "Food", assetId = cash)
+        )
+        assertTrue(recordId > 0L)
+        val balanceBeforeArchive = db.getAllAssets().first { it.id == cash }.amount
+
+        db.archiveAsset(cash)
+        assertFalse(db.isAssetAvailable(master, cash))
+        assertFalse(db.isAssetAvailable(autoAdd, cash))
+        assertFalse(db.isAssetAvailable(noAutoAddWithOldAllow, cash))
+        assertFalse(db.isAssetAvailable(noAutoAdd, cash))
+        assertTrue(db.getLedgerAvailableAssets(master).none { it.id == cash })
+        listOf(master, autoAdd, noAutoAddWithOldAllow, noAutoAdd).forEach { ledgerId ->
+            assertTrue(db.getAllAssets(ledgerId).none { it.id == cash })
+        }
+        assertTrue(db.addRecord(
+            Record(date = "2026-12-26", amount = 2.0, category = "Food", assetId = cash)
+        ) < 0L)
+        assertEquals(0, availabilityRowsForAsset("ledger_asset_override", cash))
+        assertEquals(0, availabilityRowsForAsset("ledger_asset_allow", cash))
+        assertEquals(0, availabilityRowsForAsset("asset_ledger_allow", cash))
+        assertEquals(0, availabilityRowsForAsset("asset_ledger_policy", cash))
+        assertTrue(db.getLedgerIncludesFutureAssets(autoAdd))
+        assertFalse(db.getLedgerIncludesFutureAssets(noAutoAddWithOldAllow))
+        assertFalse(db.getLedgerIncludesFutureAssets(noAutoAdd))
+
+        assertTrue(db.getArchivedAssets().any { it.id == cash && it.isArchived })
+        assertEquals(1_300L, db.getTotalAssetsMinor())
+        assertTrue(db.unarchiveAsset(cash))
+        assertTrue(db.isAssetAvailable(master, cash))
+        assertTrue(db.isAssetAvailable(autoAdd, cash))
+        assertFalse(db.isAssetAvailable(noAutoAddWithOldAllow, cash))
+        assertFalse(db.isAssetAvailable(noAutoAdd, cash))
+        assertTrue(db.getAllAssets(autoAdd).any { it.id == cash })
+        assertTrue(db.getAllAssets(noAutoAddWithOldAllow).none { it.id == cash })
+        assertTrue(db.getAllAssets(noAutoAdd).none { it.id == cash })
+        assertTrue(db.getAllAssets(autoAdd).any { it.id == other })
+        assertTrue(db.getAllAssets(noAutoAddWithOldAllow).any { it.id == other })
+        assertTrue(db.getAllAssets(noAutoAdd).any { it.id == other })
+        assertTrue(db.getLedgerIncludesFutureAssets(autoAdd))
+        assertFalse(db.getLedgerIncludesFutureAssets(noAutoAddWithOldAllow))
+        assertFalse(db.getLedgerIncludesFutureAssets(noAutoAdd))
+        assertEquals(balanceBeforeArchive, db.getAllAssets().first { it.id == cash }.amount, 0.0)
+        assertEquals(cash, db.getRecordById(recordId)?.assetId)
+        assertEquals(5.0, db.getRecordById(recordId)?.amount ?: 0.0, 0.0)
+        assertEquals(5_000L, db.getTotalAssetsMinor())
+    }
+
+    @Test
+    fun unarchiveActiveAssetDoesNotResetNormalAssetPolicies() {
         val master = db.getMasterLedgerId()
         val second = ledger("Second")
-        val third = ledger("Third")
         val cash = account("Cash", 42.0)
         db.updateAssetLedgerAvailability(cash, allLedgers = false, ledgerIds = setOf(master))
         assertFalse(db.isAssetAvailable(second, cash))
+        assertEquals(1, availabilityRowsForAsset("asset_ledger_policy", cash))
+        assertTrue(availabilityRowsForAsset("ledger_asset_override", cash) > 0)
+
+        assertFalse(db.unarchiveAsset(cash))
+
+        assertFalse(db.isAssetLedgerScopeAll(cash))
+        assertFalse(db.isAssetAvailable(second, cash))
+        assertEquals(1, availabilityRowsForAsset("asset_ledger_policy", cash))
+        assertTrue(availabilityRowsForAsset("asset_ledger_allow", cash) > 0)
+        assertTrue(availabilityRowsForAsset("ledger_asset_override", cash) > 0)
+    }
+
+    @Test
+    fun restoredAssetMayHaveNoAvailableLedgerWhenAllFutureAutoAddIsOff() {
+        val ledgers = listOf(db.getMasterLedgerId(), ledger("No future assets"))
+        val cash = account("Cash", 42.0)
+        ledgers.forEach { ledgerId ->
+            val existing = db.getLedgers().first { it.id == ledgerId }
+            val preview = db.previewLedgerAssetScope(ledgerId, emptySet(), includeFuture = false)
+            assertTrue(db.saveLedgerSettings(ledgerId, existing.name, existing.iconName, preview))
+            assertFalse(db.getLedgerIncludesFutureAssets(ledgerId))
+        }
+
         db.archiveAsset(cash)
-        assertTrue(db.getAllAssets().isEmpty())
-        assertTrue(db.getArchivedAssets().any { it.id == cash && it.isArchived })
-        assertEquals(0L, db.getTotalAssetsMinor())
+        assertTrue(ledgers.all { !db.isAssetAvailable(it, cash) })
         assertTrue(db.unarchiveAsset(cash))
-        assertTrue(db.isAssetAvailable(master, cash))
-        assertTrue(db.isAssetAvailable(second, cash))
-        assertTrue(db.isAssetAvailable(third, cash))
+
+        assertTrue(db.getAllAssets().any { it.id == cash })
+        assertTrue(ledgers.all { !db.isAssetAvailable(it, cash) })
+        assertTrue(ledgers.all { db.getAllAssets(it).none { asset -> asset.id == cash } })
         assertEquals(4_200L, db.getTotalAssetsMinor())
+    }
+
+    private fun availabilityRowsForAsset(table: String, assetId: Long): Int {
+        require(table in setOf(
+            "ledger_asset_override", "ledger_asset_allow", "asset_ledger_allow", "asset_ledger_policy"
+        ))
+        return db.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM $table WHERE asset_id = ?",
+            arrayOf(assetId.toString())
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
     }
 
     @Test
@@ -538,7 +665,7 @@ class DatabaseHelperAssetGroupTest {
     }
 
     @Test
-    fun specifiedScopePreviewListsRemovedPairsAndSyncsBothEndpointsAtomically() {
+    fun specifiedLedgerScopePreviewListsRemovedPairsAndSavesAtomically() {
         val targetLedger = ledger("Target")
         val cash = account("Cash", 50.0)
         val bank = account("Bank", 100.0)
@@ -554,8 +681,8 @@ class DatabaseHelperAssetGroupTest {
         assertTrue(db.applyAssetAvailabilityChange(preview))
 
         assertEquals(setOf(cash), db.getLedgerAssetAllowList(targetLedger))
-        assertTrue(targetLedger in db.getAssetLedgerAllowList(cash).orEmpty())
-        assertFalse(targetLedger in db.getAssetLedgerAllowList(bank).orEmpty())
+        assertTrue(db.isAssetAvailable(targetLedger, cash))
+        assertFalse(db.isAssetAvailable(targetLedger, bank))
     }
 
     @Test
@@ -563,7 +690,7 @@ class DatabaseHelperAssetGroupTest {
         val targetLedger = ledger("Target")
         val cash = account("Cash", 50.0)
         val specified = db.previewAssetLedgerAvailability(
-            cash, allLedgers = false, ledgerIds = setOf(masterId())
+            cash, allLedgers = false, ledgerIds = setOf(db.getMasterLedgerId())
         )
         assertEquals(listOf("Target"), specified.removedNames)
         assertTrue(db.isAssetAvailable(targetLedger, cash))
@@ -582,18 +709,50 @@ class DatabaseHelperAssetGroupTest {
     }
 
     @Test
+    fun explicitLedgerSelectionAndNewLedgerDefaultAreIndependentAndRevalidated() {
+        val cash = account("Cash", 50.0)
+        val master = db.getMasterLedgerId()
+        val second = ledger("Second")
+        val partial = db.previewAssetLedgerScope(cash, setOf(master), includeFuture = true)
+        assertEquals(listOf("Second"), partial.removedNames)
+        assertEquals(listOf("Second"), partial.explicitOverrideDeniedNames)
+        assertTrue(db.isAssetAvailable(second, cash))
+        assertTrue(db.applyAssetAvailabilityChange(partial))
+        assertFalse(db.isAssetAvailable(second, cash))
+        assertTrue(cash in db.getNewLedgerDefaultAssetIds())
+        val third = ledger("Third")
+        assertTrue(db.isAssetAvailable(third, cash))
+
+        db.updateLedgerAssetAvailability(second, allAssets = false, assetIds = emptySet())
+        val all = setOf(master, second, third)
+        val explicit = db.previewAssetLedgerScope(cash, all, includeFuture = false)
+        assertEquals(listOf("Second"), explicit.explicitOverrideAllowedNames)
+        assertTrue(db.applyAssetAvailabilityChange(explicit))
+        assertTrue(all.all { db.isAssetAvailable(it, cash) })
+        assertFalse(cash in db.getNewLedgerDefaultAssetIds())
+        val futureOnly = db.previewAssetLedgerScope(cash, all, includeFuture = true)
+        assertTrue(futureOnly.hasChanges)
+        assertTrue(futureOnly.addedNames.isEmpty() && futureOnly.removedNames.isEmpty())
+        db.archiveAsset(cash)
+        assertFalse(db.applyAssetAvailabilityChange(futureOnly))
+        assertFalse(db.isAssetLedgerScopeAll(cash))
+        assertFalse(db.applyAssetAvailabilityChange(db.previewAssetLedgerScope(cash, emptySet(), true)))
+    }
+
+    @Test
     fun staleAvailabilityPreviewRefusesToApplyWithoutOverwritingConcurrentScope() {
         val targetLedger = ledger("Target")
         val cash = account("Cash", 50.0)
         val preview = db.previewLedgerAssetAvailability(
             targetLedger, allAssets = false, assetIds = setOf(cash)
         )
-        db.updateAssetLedgerAvailability(cash, allLedgers = false, ledgerIds = setOf(masterId()))
+        db.updateAssetLedgerAvailability(cash, allLedgers = false, ledgerIds = setOf(db.getMasterLedgerId()))
 
         assertFalse(db.applyAssetAvailabilityChange(preview))
-        assertTrue(db.isLedgerAssetScopeAll(targetLedger))
+        assertTrue(db.getLedgerIncludesFutureAssets(targetLedger))
+        assertFalse(db.isLedgerAssetScopeAll(targetLedger))
         assertFalse(db.isAssetAvailable(targetLedger, cash))
-        assertTrue(db.isAssetAvailable(masterId(), cash))
+        assertTrue(db.isAssetAvailable(db.getMasterLedgerId(), cash))
     }
 
     private fun overrideCount(ledgerId: Long, assetId: Long): Int =

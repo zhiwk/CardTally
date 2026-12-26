@@ -5,7 +5,7 @@
 Category management expense/income tabs use the Statistics type-selector visual language: a single 12dp neutral `cardSurfaceColor` fill, transparent tab children, centered 16sp labels, bold `colorOnSurface` for the selected tab, `editorial_text_muted` for the other, and a centered 28dp × 2dp underline moving with native 180ms tab selection.
 Category tabs retain their 48dp touch height and native tab accessibility.
 
-- **Structure:** one outlined 8–10dp container with two to five choices; compact filter buttons sit in one scroll-free wrapping cluster or open a deeper filter sheet.
+- **Structure:** one outlined 8–10dp container with two to five choices; compact filter buttons sit in one scroll-free wrapping cluster or open a deeper filter sheet. A compact filter trigger keeps a 48dp touch target, real centered vector chevron with text spacing and no text arrow glyph; the opened single-choice sheet uses one aligned icon column, text start and trailing check, with any option explanation directly beneath that option.
 - **Variants:** two-way record type, Ledger Statistics/Details, chart mode, period presets, filter trigger.
 - **States:** default, pressed, focused, selected, disabled, error for invalid range.
 - **Accessibility:** tablist/tabs for view switching; radio group for mutually exclusive values. Selection is text/shape/weight plus tint.
@@ -30,14 +30,14 @@ Category tabs retain their 48dp touch height and native tab accessibility.
 - **Accessibility:** modal dialog semantics, initial focus on heading or selected value, focus trapped, Back closes, dismiss action named, focus returns to trigger.
 - **Motion:** secondary surface slides upward 24dp while fading over 260ms; scrim fades over 180ms. Reduced motion uses a 120ms fade with no translation.
 
-### Default expense/income account picker
-- Excluded-from-total accounts display an independent 14sp status badge immediately to the right of their name with a 4dp gap, using warning_container/warning_primary and 6dp corners.
+### Default expense/income asset picker
+- Excluded-from-total assets display an independent 14sp status badge immediately to the right of their name with a 4dp gap, using warning_container/warning_primary and 6dp corners.
   Wording is 不计入 / Excluded.
   Use a start-packed horizontal chain: reserve the badge's full content width and constrain/ellipsize the single-line name first, so short names keep the badge adjacent and long names never push it offscreen.
-  The badge is never ellipsized or hidden for an excluded account; allow its height to grow for enlarged text and include the status in the accessible row description.
-  Normal accounts and the No asset action hide this badge on every bind.
+  The badge is never ellipsized or hidden for an excluded asset; allow its height to grow for enlarged text and include the status in the accessible row description.
+  Normal assets and the No asset action hide this badge on every bind.
   This is informational only: no balance, selection or inclusion rule changes.
-- Default account settings have a dedicated Material bottom sheet, not the full asset-management page.
+- Default asset settings have a dedicated Material bottom sheet, not the full asset-management page.
   Use an opaque themed surface with 24dp top corners, a drag handle, a 22sp purpose-specific title and 14sp concise help, plus a 48dp close target.
   Fit content for small pools; cap height at 75% of available window height and scroll the list.
   Keep the header/search outside the list and respect system navigation insets/keyboard resizing.
@@ -45,15 +45,15 @@ Category tabs retain their 48dp touch height and native tab accessibility.
   Preserve bank/brand artwork colors and the excluded-from-total indication.
   Use a quiet neutral selected surface and a trailing check, with checkable accessibility state.
   No management actions, independent row cards, marquee or fake loading.
-- Show search for more than five accounts (and while a saved query is active); match account names, category labels and localized bank names.
-  Group accounts in the asset page's Funds, Credit, Top-up, Investment, Receivable and Payable order, with quiet 14sp section headings rather than nested cards.
+- Show search for more than five assets (and while a saved query is active); match asset names, category labels and localized bank names.
+  Group assets in the asset page's Funds, Credit, Top-up, Investment, Receivable and Payable order, with quiet 14sp section headings rather than nested cards.
   Hide empty groups, including during search.
-  Pinned accounts lead only within their own type, preserving stored order within pinned/unpinned subsets; do not duplicate them in a separate pinned section.
-  A freshly opened sheet starts at the list head (the No asset action when available, otherwise the first group header), never automatically at the selected account.
-  Preserve the selected account's highlight/check without reordering it.
+  Pinned assets lead only within their own type, preserving stored order within pinned/unpinned subsets; do not duplicate them in a separate pinned section.
+  A freshly opened sheet starts at the list head (the No asset action when available, otherwise the first group header), never automatically at the selected asset.
+  Preserve the selected asset's highlight/check without reordering it.
   Retain query/list restoration across recreation rather than forcibly scrolling back to the head.
 - AssetPickerSheetFragment shares the grouped presentation between default settings and record entry/edit/recurring pickers; concrete fragments retain separate result keys.
-  Tap a valid account to return its immutable ID; only the default Settings host saves a default preference.
+  Tap a valid asset to return its immutable ID; only the default Settings host saves a default preference.
   Back, scrim, close or swipe dismisses without saving.
   Empty pools/search results have clear distinct guidance.
 - Optional ordinary income/expense entries alone may prepend the existing No asset action (ID 0 at their result boundary).

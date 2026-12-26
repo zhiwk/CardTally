@@ -146,7 +146,7 @@ class LedgerSetupFormTest {
     }
 
     @Test
-    fun newLedgerForm_defaultsToAssetSideAllowedAccountsAndSelectAllTogglesAllActive() {
+    fun newLedgerForm_defaultsRespectLegacyRestrictionsAndSelectAllTogglesAllActive() {
         val master = databaseHelper.getMasterLedgerId()
         val allowedId = account("ZzVerificationAllowed")
         val restrictedId = account("ZzVerificationRestricted")
@@ -163,7 +163,7 @@ class LedgerSetupFormTest {
                 checkbox(accountRow(view, "ZzVerificationAllowed")).isChecked
             )
             assertFalse(
-                "an explicit asset-side restriction is not expanded by default",
+                "a stored legacy restriction is not expanded by default",
                 checkbox(accountRow(view, "ZzVerificationRestricted")).isChecked
             )
             assertTrue(
@@ -188,6 +188,33 @@ class LedgerSetupFormTest {
             )
             assertTrue("future-account policy is independent of select all", view.findViewById<MaterialSwitch>(R.id.ledger_setup_future).isChecked)
         }
+    }
+
+    @Test
+    fun newLedgerForm_explicitlyCheckingLegacyRestrictedAssetOpensOnlyThatPair() {
+        val master = databaseHelper.getMasterLedgerId()
+        val restrictedId = account("ZzVerificationRestricted")
+        databaseHelper.updateAssetLedgerAvailability(
+            restrictedId,
+            allLedgers = false,
+            ledgerIds = setOf(master)
+        )
+
+        launchSetup { fragment ->
+            val view = requireNotNull(fragment.view)
+            assertFalse(checkbox(accountRow(view, "ZzVerificationRestricted")).isChecked)
+            view.findViewById<EditText>(R.id.ledger_setup_name).setText(syntheticLedgerName)
+            accountRow(view, "ZzVerificationRestricted").performClick()
+            view.findViewById<View>(R.id.button_ledger_setup_save).performClick()
+            assertEquals(View.VISIBLE, view.findViewById<View>(R.id.ledger_setup_preview).visibility)
+            view.findViewById<View>(R.id.ledger_setup_preview_confirm).performClick()
+        }
+
+        val ledger = databaseHelper.getLedgers().single { it.name == syntheticLedgerName }
+        assertTrue("ledger-side confirmation must control the effective pair",
+            databaseHelper.isAssetAvailable(ledger.id, restrictedId))
+        assertTrue("new ledger future-asset policy remains independent",
+            databaseHelper.getLedgerIncludesFutureAssets(ledger.id))
     }
 
     @Test
@@ -279,7 +306,7 @@ class LedgerSetupFormTest {
     }
 
     @Test
-    fun editLedgerForm_loadsEffectiveScopeAndArchivedAccountsStayPreserved() {
+    fun editLedgerForm_loadsEffectiveScopeAndKeepsArchivedAssetsHidden() {
         val ledgerId = databaseHelper.addLedger("ZzVerificationOriginal")
         val activeId = account("ZzVerificationActive")
         val excludedId = account("ZzVerificationExcluded")
@@ -287,7 +314,7 @@ class LedgerSetupFormTest {
         databaseHelper.archiveAsset(archivedId)
         val preview = databaseHelper.previewLedgerAssetScope(ledgerId, setOf(activeId), includeFuture = true)
         assertTrue(databaseHelper.saveLedgerSettings(ledgerId, "ZzVerificationOriginal", "tabler_book", preview))
-        assertTrue(databaseHelper.isAssetAvailable(ledgerId, archivedId))
+        assertFalse(databaseHelper.isAssetAvailable(ledgerId, archivedId))
 
         launchEdit(ledgerId) { fragment ->
             val view = requireNotNull(fragment.view)
@@ -317,7 +344,8 @@ class LedgerSetupFormTest {
         assertEquals("ZzVerificationRenamed", databaseHelper.getLedgers().first { it.id == ledgerId }.name)
         assertTrue(databaseHelper.isAssetAvailable(ledgerId, activeId))
         assertFalse(databaseHelper.isAssetAvailable(ledgerId, excludedId))
-        assertTrue("editing active accounts must keep archived relationships", databaseHelper.isAssetAvailable(ledgerId, archivedId))
+        assertFalse("ledger edits must not make archived assets available",
+            databaseHelper.isAssetAvailable(ledgerId, archivedId))
     }
 
     @Test
@@ -327,7 +355,7 @@ class LedgerSetupFormTest {
         val keptId = account("ZzVerificationKept")
         val archivedId = account("ZzVerificationArchived")
         databaseHelper.archiveAsset(archivedId)
-        assertTrue(databaseHelper.isAssetAvailable(ledgerId, archivedId))
+        assertFalse(databaseHelper.isAssetAvailable(ledgerId, archivedId))
 
         launchEdit(ledgerId) { fragment ->
             val view = requireNotNull(fragment.view)
@@ -364,7 +392,8 @@ class LedgerSetupFormTest {
         assertFalse(databaseHelper.isAssetAvailable(ledgerId, activeId))
         assertTrue(databaseHelper.isAssetAvailable(ledgerId, keptId))
         assertFalse(databaseHelper.getLedgerIncludesFutureAssets(ledgerId))
-        assertTrue("confirming active scope must keep archived relationships", databaseHelper.isAssetAvailable(ledgerId, archivedId))
+        assertFalse("confirming active scope must not make archived assets available",
+            databaseHelper.isAssetAvailable(ledgerId, archivedId))
         assertEquals(0, databaseHelper.getLedgerRecordCount(ledgerId))
     }
 

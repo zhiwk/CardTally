@@ -1,151 +1,104 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
-<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="?attr/pageBackgroundColor"
-    tools:context=".AddAssetFragment">
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="?attr/pageBackgroundColor">
 
-    <LinearLayout
-        android:id="@+id/appbar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="56dp"
-        android:background="@android:color/transparent"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="12dp">
-        <ImageButton
-            android:id="@+id/btn_back"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+    <LinearLayout android:id="@+id/appbar"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingHorizontal="12dp" android:minHeight="56dp" android:gravity="center_vertical">
+        <ImageButton android:id="@+id/btn_back"
+            android:layout_width="48dp" android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/content_description_back"
-            android:padding="12dp"
-            android:src="@drawable/ic_arrow_back"
-            app:tint="?attr/colorOnSurface" />
-        <TextView
-            android:id="@+id/text_title"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:maxLines="1"
-            android:text="@string/asset_title_add"
-            android:textColor="?attr/colorOnSurface"
-            android:textSize="22sp"
-            android:textStyle="bold" />
-        <View android:layout_width="48dp" android:layout_height="48dp" />
+            android:padding="12dp" android:src="@drawable/ic_arrow_back" app:tint="?attr/colorOnSurface" />
+        <TextView android:id="@+id/text_title"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:accessibilityHeading="true" android:gravity="center" android:text="@string/asset_title_add"
+            android:textColor="?attr/colorOnSurface" android:textSize="22sp" android:textStyle="bold" />
+        <Space android:layout_width="48dp" android:layout_height="48dp" />
     </LinearLayout>
 
     <androidx.core.widget.NestedScrollView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_marginTop="56dp"
-        android:clipToPadding="false"
-        android:fillViewport="true"
-        android:paddingBottom="24dp">
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="16dp">
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:clipToPadding="false" android:paddingHorizontal="16dp" android:paddingBottom="24dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:paddingTop="12dp" android:orientation="vertical">
 
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/card_form"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                app:cardBackgroundColor="?attr/cardSurfaceColor"
-                app:cardCornerRadius="@dimen/card_corner_radius_medium"
-                app:cardElevation="0dp"
-                app:strokeWidth="0dp">
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="20dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/asset_form_account_info" android:textColor="?attr/colorOnSurfaceVariant" android:textSize="14sp" />
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:gravity="center_vertical" android:orientation="horizontal">
-                        <FrameLayout android:layout_width="56dp" android:layout_height="56dp" android:background="@drawable/bg_circle_primary_container" android:backgroundTint="@color/warning_container">
-                            <ImageView android:id="@+id/image_asset_type" android:layout_width="28dp" android:layout_height="28dp" android:layout_gravity="center" android:src="@drawable/tabler_cash" app:tint="@color/warning_primary" />
-                        </FrameLayout>
-                        <TextView android:id="@+id/text_selected_asset_type" android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="20dp" android:text="@string/asset_type_cash" android:textColor="?attr/colorOnSurface" android:textSize="16sp" />
-                    </LinearLayout>
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_form_account_name" android:textColor="?attr/colorOnSurface" android:textSize="16sp" />
-                        <EditText android:id="@+id/edit_name" android:layout_width="140dp" android:layout_height="wrap_content" android:background="@null" android:gravity="end" android:hint="@string/asset_form_account_name" android:inputType="textCapWords" android:maxLines="1" android:padding="0dp" android:textColor="?attr/colorOnSurface" android:textColorHint="?attr/colorOnSurfaceVariant" android:textSize="15sp" />
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/outlineVariant_light" />
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_form_account_balance" android:textColor="?attr/colorOnSurface" android:textSize="16sp" />
-                        <EditText android:id="@+id/edit_amount" android:layout_width="140dp" android:layout_height="wrap_content" android:background="@null" android:gravity="end" android:hint="￥0.00" android:inputType="text" android:padding="0dp" android:textColor="?attr/colorOnSurface" android:textColorHint="?attr/colorOnSurfaceVariant" android:textSize="15sp" />
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/outlineVariant_light" />
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_form_note" android:textColor="?attr/colorOnSurface" android:textSize="16sp" />
-                        <EditText android:id="@+id/edit_note" android:layout_width="140dp" android:layout_height="wrap_content" android:background="@null" android:gravity="end" android:hint="@string/asset_form_note_optional" android:inputType="text" android:maxLines="1" android:padding="0dp" android:textColor="?attr/colorOnSurface" android:textColorHint="?attr/colorOnSurfaceVariant" android:textSize="15sp" />
-                    </LinearLayout>
+            <LinearLayout android:id="@+id/card_form"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_surface" android:padding="16dp" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:minHeight="52dp" android:gravity="center_vertical">
+                    <FrameLayout android:layout_width="48dp" android:layout_height="48dp"
+                        android:background="@drawable/bg_circle_primary_container" android:backgroundTint="@color/warning_container">
+                        <ImageView android:id="@+id/image_asset_type"
+                            android:layout_width="28dp" android:layout_height="28dp" android:layout_gravity="center"
+                            android:importantForAccessibility="no" />
+                    </FrameLayout>
+                    <TextView android:id="@+id/text_selected_asset_type"
+                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp" android:textColor="?attr/colorOnSurface"
+                        android:textSize="17sp" android:textStyle="bold" />
+                    <ImageView android:id="@+id/asset_bank_chevron"
+                        android:layout_width="20dp" android:layout_height="20dp"
+                        android:importantForAccessibility="no" android:visibility="gone"
+                        android:src="@drawable/ic_chevron_right" app:tint="?attr/colorOnSurfaceVariant" />
                 </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp" android:labelFor="@+id/edit_name"
+                    android:text="@string/asset_form_account_name" android:textSize="14sp"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+                <EditText android:id="@id/edit_name" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:minHeight="48dp" android:padding="0dp"
+                    android:inputType="textCapWords" android:maxLines="1" android:imeOptions="actionNext"
+                    android:background="@null" android:hint="@string/asset_name_hint"
+                    android:textColor="?attr/colorOnSurface" android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="16sp" />
+                <View android:layout_width="match_parent" android:layout_height="1dp"
+                    android:background="?attr/colorOutlineVariant" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:labelFor="@+id/edit_amount"
+                    android:text="@string/asset_form_account_balance" android:textSize="14sp"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+                <EditText android:id="@id/edit_amount" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:minHeight="48dp" android:padding="0dp"
+                    android:inputType="text" android:singleLine="true" android:fontFeatureSettings="tnum"
+                    android:background="@null" android:hint="@string/recurring_amount_default"
+                    android:textColor="?attr/colorOnSurface" android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="22sp" android:textStyle="bold" />
+            </LinearLayout>
 
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/card_asset_usage"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                app:cardBackgroundColor="?attr/cardSurfaceColor"
-                app:cardCornerRadius="@dimen/card_corner_radius_medium"
-                app:cardElevation="0dp"
-                app:strokeWidth="0dp">
-                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="20dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="@string/asset_form_usage_statistics" android:textColor="?attr/colorOnSurfaceVariant" android:textSize="14sp" />
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="56dp" android:gravity="center_vertical" android:orientation="horizontal">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/asset_form_include_in_total" android:textColor="?attr/colorOnSurface" android:textSize="16sp" />
-                        <androidx.appcompat.widget.SwitchCompat android:id="@+id/switch_include_total" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" />
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="?attr/colorOutlineVariant" />
-                    <LinearLayout
-                        android:id="@+id/card_asset_availability"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="64dp"
-                        android:background="?attr/selectableItemBackground"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingVertical="12dp">
-                        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
-                            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/asset_form_availability_label" android:textColor="?attr/colorOnSurface" android:textSize="16sp" />
-                            <TextView android:id="@+id/text_asset_availability_summary" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="?attr/colorOnSurfaceVariant" android:textSize="13sp" />
-                        </LinearLayout>
-                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:layout_marginStart="8dp" android:importantForAccessibility="no" android:src="@drawable/ic_arrow_right" app:tint="?attr/colorOnSurfaceVariant" />
-                    </LinearLayout>
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+            <LinearLayout android:id="@+id/card_asset_usage"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="12dp" android:orientation="vertical"
+                android:background="@drawable/bg_card_surface" android:paddingHorizontal="16dp">
+                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/switch_include_total"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:minHeight="60dp" android:paddingVertical="8dp" android:checked="true"
+                    android:text="@string/asset_form_include_in_total" android:textSize="16sp"
+                    android:textColor="?attr/colorOnSurface" app:switchPadding="12dp" />
+            </LinearLayout>
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btn_save"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:minHeight="52dp"
-                android:text="@string/asset_save_cta"
-                android:textAllCaps="false"
-                android:textColor="@color/onPrimary_light"
-                android:textSize="16sp"
-                app:backgroundTint="@color/buttonPrimary_light"
-                app:cornerRadius="12dp" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_save"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="16dp" android:minHeight="52dp" android:text="@string/asset_save_cta"
+                android:textAllCaps="false" android:textSize="16sp" app:cornerRadius="12dp" app:elevation="0dp" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_delete"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:text="@string/menu_asset_archive" android:textAllCaps="false"
+                android:textColor="?attr/colorOnSurfaceVariant" android:visibility="gone" />
 
-            <com.google.android.material.chip.ChipGroup android:id="@+id/chip_group_type" android:layout_width="1dp" android:layout_height="1dp" android:visibility="gone">
-                <com.google.android.material.chip.Chip android:id="@+id/chip_cash" android:layout_width="wrap_content" android:layout_height="wrap_content" />
-                <com.google.android.material.chip.Chip android:id="@+id/chip_bank" android:layout_width="wrap_content" android:layout_height="wrap_content" />
-                <com.google.android.material.chip.Chip android:id="@+id/chip_alipay" android:layout_width="wrap_content" android:layout_height="wrap_content" />
-                <com.google.android.material.chip.Chip android:id="@+id/chip_wechat" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+            <com.google.android.material.chip.ChipGroup android:id="@+id/chip_group_type"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                app:singleSelection="true" android:visibility="gone">
+                <com.google.android.material.chip.Chip android:id="@+id/chip_cash" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checkable="true" />
+                <com.google.android.material.chip.Chip android:id="@+id/chip_bank" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checkable="true" />
+                <com.google.android.material.chip.Chip android:id="@+id/chip_alipay" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checkable="true" />
+                <com.google.android.material.chip.Chip android:id="@+id/chip_wechat" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checkable="true" />
             </com.google.android.material.chip.ChipGroup>
-            <com.google.android.material.button.MaterialButton android:id="@+id/btn_delete" android:layout_width="1dp" android:layout_height="1dp" android:visibility="gone" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
     <include layout="@layout/layout_amount_keypad" />
-</androidx.coordinatorlayout.widget.CoordinatorLayout>
+</LinearLayout>

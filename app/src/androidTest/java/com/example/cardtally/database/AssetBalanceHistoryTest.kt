@@ -59,6 +59,27 @@ class AssetBalanceHistoryTest {
         assertTrue(helper.getAllRecords().isEmpty())
     }
 
+    @Test fun editorRejectsStaleBalancesAndArchivedAssetsWithoutCreatingAdjustments() {
+        val id = helper.addAsset(Asset(name = "Wallet", amount = 500.0))
+        val draft = helper.getAllAssets().single().copy(name = "Draft")
+        helper.addRecord(Record(date = helper.getCurrentDate(), amount = 10.0,
+            category = "餐饮", assetId = id, assetSource = "Wallet"))
+        assertEquals(DatabaseHelper.AssetEditResult.CONFLICT, helper.saveAssetEdit(draft, 50_000L))
+        assertEquals(DatabaseHelper.AssetEditResult.CONFLICT, helper.saveAssetEdit(draft.copy(amount = 700.0), 50_000L))
+        val live = helper.getAllAssets().single()
+        assertEquals("Wallet", live.name)
+        assertEquals(490.0, live.amount, 0.0)
+        assertEquals(DatabaseHelper.AssetEditResult.SAVED, helper.saveAssetEdit(live.copy(name = "Current"), 49_000L))
+        assertEquals(1, events(id).size)
+        assertEquals(DatabaseHelper.AssetEditResult.SAVED, helper.saveAssetEdit(live.copy(amount = 510.0), 49_000L))
+        assertEquals(listOf(2_000L, 50_000L), events(id).map { it.deltaMinor })
+        helper.archiveAsset(id)
+        assertEquals(DatabaseHelper.AssetEditResult.CONFLICT, helper.saveAssetEdit(draft, 51_000L))
+        assertTrue(helper.getAllAssets().isEmpty())
+        assertEquals(510.0, helper.getArchivedAssets().single().amount, 0.0)
+        assertEquals(2, events(id).size)
+    }
+
     @Test fun billAddEditDeleteAndTransferDoNotProduceManualAdjustments() {
         val first = helper.addAsset(Asset(name = "First", amount = 500.0))
         val second = helper.addAsset(Asset(name = "Second", amount = 100.0))
@@ -85,6 +106,7 @@ class AssetBalanceHistoryTest {
         assertEquals(-1L, helper.addAsset(Asset(name = "Must not persist", amount = 200.0)))
         val asset = helper.getAllAssets().single()
         assertEquals(0, helper.updateAsset(asset.copy(amount = 600.0)))
+        assertEquals(DatabaseHelper.AssetEditResult.FAILED, helper.saveAssetEdit(asset.copy(amount = 600.0), 50_000L))
         assertEquals(500.0, helper.getAllAssets().single().amount, 0.0)
         assertEquals(1, events(id).size)
     }

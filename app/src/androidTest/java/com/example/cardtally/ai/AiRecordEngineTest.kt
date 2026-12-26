@@ -137,6 +137,31 @@ class AiRecordEngineTest {
         assertEquals(0.0, balance(destination), 0.0)
     }
 
+    @Test fun archivedAssetIsAbsentFromAiChoicesAndRestoreFollowsLedgerFuturePolicy() {
+        val master = db.getMasterLedgerId()
+        val masterLedger = db.getLedgers().first { it.id == master }
+        val noAutoAdd = db.previewLedgerAssetScope(master, emptySet(), includeFuture = false)
+        assertTrue(db.saveLedgerSettings(master, masterLedger.name, masterLedger.iconName, noAutoAdd))
+        val autoAddLedger = db.addLedger("AI auto-add ledger")
+
+        db.archiveAsset(assetId)
+        assertFalse(db.isAssetAvailable(master, assetId))
+        assertFalse(db.isAssetAvailable(autoAddLedger, assetId))
+        assertTrue(db.getLedgerAvailableAssets(master).none { it.id == assetId })
+        assertThrows(IllegalArgumentException::class.java) { plan("create_record", creation()) }
+
+        assertTrue(db.unarchiveAsset(assetId))
+        assertFalse(db.isAssetAvailable(master, assetId))
+        assertTrue(db.isAssetAvailable(autoAddLedger, assetId))
+        assertThrows(IllegalArgumentException::class.java) { plan("create_record", creation()) }
+        DatabaseHelper(context, autoAddLedger).use { ledgerDb ->
+            val ledgerEngine = AiRecordEngine(context, ledgerDb) { clock }
+            assertNotNull(ledgerEngine.prepare(
+                RecordToolProtocol.Call("auto-add", "create_record", creation().toString())
+            ))
+        }
+    }
+
     @Test fun changedOrExpiredPreview_cannotApplyABalanceEffect() {
         val expired = plan("create_record", creation())
         val expiredOp = register(expired)

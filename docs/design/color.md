@@ -53,7 +53,7 @@ Other status colors are pale containers with dark readable foregrounds, never br
 | Selection / foreground | `primaryContainer_light` / `onPrimaryContainer_light` | `#183E43` / `#A8EEF5` |
 | Expense / income | `expense_primary` / `income_primary` | `#FF8C83` / `#76D99A` |
 
-Keep existing spacing, corner radii, typography, and account/category behavior across appearances. Bank and application brand artwork keeps its original colors and proportions. Use semantic resources for ordinary icons and surfaces; literal white/black is reserved for artwork, masks, and photo viewers.
+Keep existing spacing, corner radii, typography, and asset/category behavior across appearances. Bank and application brand artwork keeps its original colors and proportions. Use semantic resources for ordinary icons and surfaces; literal white/black is reserved for artwork, masks, and photo viewers.
 
 ### Color state rules
 

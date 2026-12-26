@@ -47,6 +47,50 @@ class AssetHistoryRefreshTest {
     }
 
     @Test
+    fun captureKeepsNormalLaidOutEntryAnchorWithPositiveOffset() {
+        val keys = listOf(null, null, "bill:5")
+        val anchor = AssetHistoryRefresh.captureScrollAnchor(
+            firstVisiblePosition = 0,
+            rowEntryKeys = keys,
+            rowTopAt = { position -> when (position) { 0 -> 0; 1 -> 336; 2 -> 420; else -> null } },
+            paddingTop = 0
+        )
+        assertEquals(AssetHistoryScrollAnchor("bill:5", fallbackPosition = 2, offset = 420), anchor)
+    }
+
+    @Test
+    fun captureUsesVisibleHeaderWhenFirstEntryIsNotLaidOut() {
+        val keys = listOf(null, null, "bill:5")
+        val anchor = AssetHistoryRefresh.captureScrollAnchor(
+            firstVisiblePosition = 0,
+            rowEntryKeys = keys,
+            rowTopAt = { position -> when (position) { 0 -> -24; 1 -> 336; else -> null } },
+            paddingTop = 0
+        )
+        assertEquals(AssetHistoryScrollAnchor(null, fallbackPosition = 0, offset = -24), anchor)
+    }
+
+    @Test
+    fun captureOnEmptyHistoryResetsAnchorToZero() {
+        val anchor = AssetHistoryRefresh.captureScrollAnchor(
+            firstVisiblePosition = 0,
+            rowEntryKeys = listOf(null),
+            rowTopAt = { 180 },
+            paddingTop = 0
+        )
+        assertEquals(AssetHistoryScrollAnchor(null, fallbackPosition = 0, offset = 0), anchor)
+    }
+
+    @Test
+    fun restoreEmptyHistoryResetsToTopZero() {
+        val positiveBillOffset = AssetHistoryScrollAnchor("bill:5", fallbackPosition = 2, offset = 420)
+        assertEquals(0 to 0, AssetHistoryRefresh.restorePosition(listOf(null), 1, positiveBillOffset))
+        assertEquals(0 to 0, AssetHistoryRefresh.restorePosition(listOf(null), 1, null))
+        val headerAnchor = AssetHistoryScrollAnchor(null, fallbackPosition = 0, offset = -24)
+        assertEquals(0 to -24, AssetHistoryRefresh.restorePosition(listOf(null, null, "bill:5"), 3, headerAnchor))
+    }
+
+    @Test
     fun restoreKeepsPreviouslyLoadedPageCountWithFirstPageFloor() {
         assertEquals(1, AssetHistoryRefresh.pageCountToRestore(0))
         assertEquals(1, AssetHistoryRefresh.pageCountToRestore(-3))

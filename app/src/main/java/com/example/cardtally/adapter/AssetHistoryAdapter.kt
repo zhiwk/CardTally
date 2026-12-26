@@ -22,8 +22,17 @@ import com.example.cardtally.util.ThemeColorHelper
 import java.math.BigDecimal
 
 /** Only the asset-detail screen combines bills with non-editable balance history. */
-class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionListener) :
-    RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+class AssetHistoryAdapter(
+    private val listener: DateGroupAdapter.OnRecordActionListener,
+    private val headerProvider: HeaderProvider? = null
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+    interface HeaderProvider {
+        fun onCreateHeaderViewHolder(parent: ViewGroup): RecyclerView.ViewHolder
+        fun onBindHeaderViewHolder(holder: RecyclerView.ViewHolder)
+        fun onHeaderViewAttached(holder: RecyclerView.ViewHolder) {}
+        fun onHeaderViewDetached(holder: RecyclerView.ViewHolder) {}
+    }
 
     private sealed class Row {
         data class Header(val group: DateGroup) : Row()
@@ -35,16 +44,21 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
     private var categoryPaths: Map<Long, String> = emptyMap()
     private var assetNames: Map<Long, String> = emptyMap()
     private var currentAssetId: Long? = null
+    private var balancesVisible = true
+    private val headerCount: Int
+        get() = if (headerProvider == null) 0 else 1
 
     fun submit(
         entries: List<AssetHistoryEntry>, categoryIcons: Map<Long, String>,
         categoryPaths: Map<Long, String>, assetNames: Map<Long, String>,
-        currentAssetId: Long? = null
+        currentAssetId: Long? = null,
+        balancesVisible: Boolean = true
     ) {
         this.categoryIcons = categoryIcons
         this.categoryPaths = categoryPaths
         this.assetNames = assetNames
         this.currentAssetId = currentAssetId?.takeIf { it > 0L }
+        this.balancesVisible = balancesVisible
         rows = buildList {
             entries.groupBy { it.date }.toSortedMap(compareByDescending { it }).forEach { (date, items) ->
                 // Initializations/adjustments never contribute to the date's income/expense totals.
@@ -55,21 +69,35 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
         notifyDataSetChanged()
     }
 
-    override fun getItemCount(): Int = rows.size
+    override fun getItemCount(): Int = rows.size + headerCount
+
+    private fun contentRowAt(position: Int): Row? = rows.getOrNull(position - headerCount)
 
     fun entryKeyAtRow(position: Int): String? =
-        (rows.getOrNull(position) as? Row.Item)?.let { AssetHistoryRefresh.entryKey(it.entry) }
+        (contentRowAt(position) as? Row.Item)?.let { AssetHistoryRefresh.entryKey(it.entry) }
 
-    fun rowEntryKeys(): List<String?> = rows.map { row ->
-        (row as? Row.Item)?.let { AssetHistoryRefresh.entryKey(it.entry) }
+    fun rowEntryKeys(): List<String?> = buildList {
+        repeat(headerCount) { add(null) }
+        rows.forEach { row ->
+            add((row as? Row.Item)?.let { AssetHistoryRefresh.entryKey(it.entry) })
+        }
     }
 
-    override fun getItemViewType(position: Int): Int = when (val row = rows[position]) {
-        is Row.Header -> 0
-        is Row.Item -> if (row.entry is AssetHistoryEntry.Bill) 1 else 2
+    private fun requireContentRowAt(position: Int): Row =
+        contentRowAt(position) ?: error("No history row at $position")
+
+    override fun getItemViewType(position: Int): Int {
+        if (position < headerCount) return VIEW_TYPE_HEADER
+        return when (val row = requireContentRowAt(position)) {
+            is Row.Header -> 0
+            is Row.Item -> if (row.entry is AssetHistoryEntry.Bill) 1 else 2
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        if (viewType == VIEW_TYPE_HEADER) {
+            return requireNotNull(headerProvider).onCreateHeaderViewHolder(parent)
+        }
         val view = LayoutInflater.from(parent.context).inflate(
             if (viewType == 0) R.layout.item_date_header else R.layout.item_record, parent, false)
         return when (viewType) {
@@ -80,7 +108,11 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-        when (val row = rows[position]) {
+        if (position < headerCount) {
+            headerProvider?.onBindHeaderViewHolder(holder)
+            return
+        }
+        when (val row = requireContentRowAt(position)) {
             is Row.Header -> (holder as DateGroupAdapter.DateHeaderViewHolder).bind(row.group)
             is Row.Item -> when (val entry = row.entry) {
                 is AssetHistoryEntry.Bill -> {
@@ -91,7 +123,9 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
                         categoryPathsById = categoryPaths, assetNamesById = assetNames)
                     bindAssetFlow(recordHolder.itemView, entry.record)
                 }
-                is AssetHistoryEntry.Balance -> (holder as BalanceViewHolder).bind(entry.event, row.first, row.last)
+                is AssetHistoryEntry.Balance -> (holder as BalanceViewHolder).bind(
+                    entry.event, row.first, row.last, balancesVisible
+                )
             }
         }
     }
@@ -164,7 +198,18 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
         }
     }
 
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+        super.onViewAttachedToWindow(holder)
+        if (holder.itemViewType == VIEW_TYPE_HEADER) headerProvider?.onHeaderViewAttached(holder)
+    }
+
+    override fun onViewDetachedFromWindow(holder: RecyclerView.ViewHolder) {
+        if (holder.itemViewType == VIEW_TYPE_HEADER) headerProvider?.onHeaderViewDetached(holder)
+        super.onViewDetachedFromWindow(holder)
+    }
+
     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        if (holder.itemViewType == VIEW_TYPE_HEADER) headerProvider?.onHeaderViewDetached(holder)
         if (holder is BalanceViewHolder) holder.recycle()
         super.onViewRecycled(holder)
     }
@@ -172,18 +217,23 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
     private class BalanceViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         private val layoutController = RecordRowLayoutController(view)
 
-        fun bind(event: AssetBalanceEvent, first: Boolean, last: Boolean) {
+        fun bind(event: AssetBalanceEvent, first: Boolean, last: Boolean, balancesVisible: Boolean) {
             val context = itemView.context
             val title = context.getString(if (event.kind == AssetBalanceEvent.INITIAL)
                 R.string.asset_balance_initial else R.string.asset_balance_adjustment)
-            val delta = (if (event.deltaMinor < 0) "-" else if (event.deltaMinor > 0) "+" else "") +
-                "¥" + BigDecimal.valueOf(event.deltaMinor, 2).abs().toPlainString()
-            val change = context.getString(R.string.asset_balance_change,
+            val delta = if (balancesVisible) {
+                (if (event.deltaMinor < 0) "-" else if (event.deltaMinor > 0) "+" else "") +
+                    "¥" + BigDecimal.valueOf(event.deltaMinor, 2).abs().toPlainString()
+            } else "***"
+            val change = if (balancesVisible) context.getString(R.string.asset_balance_change,
                 BigDecimal.valueOf(event.balanceBeforeMinor, 2).toPlainString(),
-                BigDecimal.valueOf(event.balanceAfterMinor, 2).toPlainString())
+                BigDecimal.valueOf(event.balanceAfterMinor, 2).toPlainString()) else ""
             itemView.findViewById<TextView>(R.id.text_category).text = title
             itemView.findViewById<TextView>(R.id.text_time).apply { text = event.date; visibility = View.VISIBLE }
-            itemView.findViewById<TextView>(R.id.text_description).apply { text = change; visibility = View.VISIBLE }
+            itemView.findViewById<TextView>(R.id.text_description).apply {
+                text = change
+                visibility = if (balancesVisible) View.VISIBLE else View.GONE
+            }
             itemView.findViewById<TextView>(R.id.text_amount).apply {
                 text = delta
                 setTextColor(ThemeColorHelper.resolveColor(context, com.google.android.material.R.attr.colorOnSurface))
@@ -199,7 +249,8 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
             itemView.findViewById<View>(R.id.card_content).apply {
                 isClickable = false
                 isFocusable = false
-                contentDescription = "$title，${event.date}，$delta，$change"
+                contentDescription = if (balancesVisible) "$title，${event.date}，$delta，$change"
+                    else context.getString(R.string.asset_balance_event_hidden, title, event.date)
                 val radius = 12f * resources.displayMetrics.density
                 val top = if (first) radius else 0f
                 val bottom = if (last) radius else 0f
@@ -213,5 +264,9 @@ class AssetHistoryAdapter(private val listener: DateGroupAdapter.OnRecordActionL
         }
 
         fun recycle() = layoutController.detach()
+    }
+
+    private companion object {
+        const val VIEW_TYPE_HEADER = 3
     }
 }

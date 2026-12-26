@@ -276,7 +276,7 @@ class QuickRecordLayoutTest {
             transferCard.visibility = View.VISIBLE
             categoryCard.visibility = View.GONE
             keypad.visibility = View.GONE
-            screen.findViewById<TextView>(R.id.text_asset_value).text = "较长的资产账户名称用于验证静态换行"
+            screen.findViewById<TextView>(R.id.text_asset_value).text = "较长的资产名称用于验证静态换行"
             screen.findViewById<TextView>(R.id.text_source_asset_balance).text = "当前余额 ¥123,456,789,012.34"
 
             fun measureAndLayout(heightDp: Int) {

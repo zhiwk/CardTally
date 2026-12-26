@@ -39,9 +39,22 @@ class AssetHistoryAdapterTest {
             adapter.onBindViewHolder(row, 2)
             assertEquals(context.getString(R.string.asset_balance_initial), row.itemView.findViewById<TextView>(R.id.text_category).text)
             assertEquals("+¥500.00", row.itemView.findViewById<TextView>(R.id.text_amount).text)
+            adapter.submit(listOf(adjustment, initial), emptyMap(), emptyMap(), emptyMap(), balancesVisible = false)
+            for (position in 1..2) {
+                adapter.onBindViewHolder(row, position)
+                assertEquals("***", row.itemView.findViewById<TextView>(R.id.text_amount).text)
+                val description = row.itemView.findViewById<TextView>(R.id.text_description)
+                assertTrue(description.text.isEmpty())
+                assertEquals(View.GONE, description.visibility)
+                val title = row.itemView.findViewById<TextView>(R.id.text_category).text
+                assertEquals(context.getString(R.string.asset_balance_event_hidden, title, "2026-11-01"),
+                    row.itemView.findViewById<View>(R.id.card_content).contentDescription)
+            }
             adapter.submit(listOf(balance(AssetBalanceEvent.ADJUSTMENT, 60_000, 40_000)), emptyMap(), emptyMap(), emptyMap())
             adapter.onBindViewHolder(row, 1)
             assertEquals("-¥200.00", row.itemView.findViewById<TextView>(R.id.text_amount).text)
+            assertEquals(View.VISIBLE, row.itemView.findViewById<View>(R.id.text_description).visibility)
+            assertTrue(row.itemView.findViewById<View>(R.id.card_content).contentDescription.contains("-¥200.00"))
         }
     }
 
@@ -53,7 +66,7 @@ class AssetHistoryAdapterTest {
             val adapter = AssetHistoryAdapter(listener { opened = it.id })
             adapter.submit(listOf(balance(AssetBalanceEvent.ADJUSTMENT, 50_000, 60_000),
                 AssetHistoryEntry.Bill(Record(id = 42, date = "2026-11-01", category = "餐饮", type = 0, amount = 20.0,
-                    ledgerName = "Fixture ledger"))), emptyMap(), emptyMap(), emptyMap())
+                    ledgerName = "Fixture ledger"))), emptyMap(), emptyMap(), emptyMap(), balancesVisible = false)
             val header = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
             adapter.onBindViewHolder(header, 0)
             assertEquals(context.getString(R.string.ledger_day_income_expense, 20.0, 0.0),
@@ -61,6 +74,7 @@ class AssetHistoryAdapterTest {
             val bill = adapter.onCreateViewHolder(parent, adapter.getItemViewType(2))
             adapter.onBindViewHolder(bill, 2)
             assertEquals("Fixture ledger", bill.itemView.findViewById<TextView>(R.id.text_ledger).text)
+            assertTrue(bill.itemView.findViewById<TextView>(R.id.text_amount).text.contains("20"))
             bill.itemView.findViewById<View>(R.id.card_content).performClick()
             assertEquals(42L, opened)
         }
@@ -137,6 +151,53 @@ class AssetHistoryAdapterTest {
             adapter.onBindViewHolder(row, 2)
             assertEquals("+¥8.00", row.itemView.findViewById<TextView>(R.id.text_amount).text.toString())
             assertEquals("Ledger B", row.itemView.findViewById<TextView>(R.id.text_ledger).text.toString())
+        }
+    }
+
+    @Test fun optionalHeaderOffsetsEntryPositionsAndKeepsKeysAligned() {
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_CardTally_Light)
+            val parent = FrameLayout(context)
+            var headerBound = 0
+            val adapter = AssetHistoryAdapter(
+                listener { },
+                object : AssetHistoryAdapter.HeaderProvider {
+                    override fun onCreateHeaderViewHolder(parent: android.view.ViewGroup): androidx.recyclerview.widget.RecyclerView.ViewHolder =
+                        object : androidx.recyclerview.widget.RecyclerView.ViewHolder(View(context)) {}
+                    override fun onBindHeaderViewHolder(holder: androidx.recyclerview.widget.RecyclerView.ViewHolder) {
+                        headerBound++
+                    }
+                }
+            )
+            adapter.submit(listOf(AssetHistoryEntry.Bill(Record(id = 42, date = "2026-11-01",
+                category = "餐饮", type = 0, amount = 20.0, ledgerName = "Fixture ledger"))),
+                emptyMap(), emptyMap(), emptyMap())
+            assertEquals(3, adapter.itemCount)
+            assertNull(adapter.entryKeyAtRow(0))
+            assertNull(adapter.entryKeyAtRow(1))
+            assertEquals("bill:42", adapter.entryKeyAtRow(2))
+            assertEquals(listOf(null, null, "bill:42"), adapter.rowEntryKeys())
+            assertEquals(3, adapter.getItemViewType(0))
+            val header = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+            adapter.onBindViewHolder(header, 0)
+            assertEquals(1, headerBound)
+        }
+    }
+
+    @Test fun missingHistoryRowFailsConsistentlyForViewTypeAndBind() {
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_CardTally_Light)
+            val adapter = AssetHistoryAdapter(listener { })
+            adapter.submit(emptyList(), emptyMap(), emptyMap(), emptyMap())
+            val typeError = runCatching { adapter.getItemViewType(0) }.exceptionOrNull()
+            val bindError = runCatching {
+                adapter.onBindViewHolder(
+                    object : androidx.recyclerview.widget.RecyclerView.ViewHolder(View(context)) {}, 0
+                )
+            }.exceptionOrNull()
+            assertNotNull(typeError)
+            assertNotNull(bindError)
+            assertEquals(typeError?.message, bindError?.message)
         }
     }
 

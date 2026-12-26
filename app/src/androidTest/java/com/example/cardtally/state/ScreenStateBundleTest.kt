@@ -71,6 +71,11 @@ class ScreenStateBundleTest {
         // Then: drafts override loaded values and retain stable asset ID
         assertEquals(addState, AssetFormState.readFrom(Bundle(bundle), AssetFormState.DEFAULT))
         assertEquals(editState, EditAssetState.readFrom(Bundle(bundle), AssetFormState.DEFAULT))
+        val live = addState.copy(originalBalanceMinor = 9_900L)
+        assertNull(AssetFormState.readFrom(Bundle(bundle), live).originalBalanceMinor)
+        val edited = addState.copy(originalBalanceMinor = 8_000L)
+        edited.writeTo(bundle)
+        assertEquals(edited, AssetFormState.readFrom(Bundle(bundle), live))
 
         bundle.putString("state_asset_type", "crypto")
         assertEquals(AssetType.CASH, AssetFormState.readFrom(bundle, AssetFormState.DEFAULT).assetType)

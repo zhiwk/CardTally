@@ -2059,6 +2059,10 @@ class DatabaseHelper(
     ): AssetAvailabilityChangePreview =
         assetAvailabilityRepository.previewAssetChange(assetId, allLedgers, ledgerIds)
 
+    /** The editor chooses existing ledgers separately from the default for new ones. */
+    fun previewAssetLedgerScope(assetId: Long, ledgerIds: Set<Long>, includeFuture: Boolean) =
+        assetAvailabilityRepository.previewAssetChange(assetId, false, ledgerIds, includeFuture)
+
     /** Returns false when any relevant policy/object changed after the preview was shown. */
     fun applyAssetAvailabilityChange(preview: AssetAvailabilityChangePreview): Boolean =
         assetAvailabilityRepository.applyChange(preview)
@@ -2073,6 +2077,13 @@ class DatabaseHelper(
 
     fun updateAsset(asset: Asset): Int =
         AppDiagnostics.operation(DiagnosticEvent.ASSET_EDIT, { it > 0 }) { assetWriteRepository.update(asset) }
+
+    enum class AssetEditResult { SAVED, CONFLICT, FAILED }
+
+    fun saveAssetEdit(asset: Asset, expectedBalanceMinor: Long): AssetEditResult =
+        AppDiagnostics.operation(DiagnosticEvent.ASSET_EDIT, { it == AssetEditResult.SAVED }) {
+            assetWriteRepository.update(asset, expectedBalanceMinor)
+        }
 
     fun adjustAssetBalance(assetId: Long, newBalanceYuan: Double): Boolean {
         val minor = Money.toMinor(newBalanceYuan) ?: return false

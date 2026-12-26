@@ -75,7 +75,7 @@ internal object RecordClarificationProtocol {
         RegexOption.IGNORE_CASE
     )
     private val accountSupplement = Regex(
-        """账户|帐户|银行卡|信用卡|储蓄卡|借记卡|医保卡|会员卡|用卡|刷卡|现金|零钱|余额|钱包|支付宝|微信|花呗|白条|云闪付|银联|不关联|不要关联|不用账户|没有账户|无账户|\baccount\b|\bcash\b|\bcard\b|\bwallet\b|\bbank\b|\balipay\b|\bwechat\b""",
+        """账户|帐户|资产|银行卡|信用卡|储蓄卡|借记卡|医保卡|会员卡|用卡|刷卡|现金|零钱|余额|钱包|支付宝|微信|花呗|白条|云闪付|银联|不关联|不要关联|不用账户|没有账户|无账户|不用资产|没有资产|无资产|\baccount\b|\basset\b|\bcash\b|\bcard\b|\bwallet\b|\bbank\b|\balipay\b|\bwechat\b""",
         RegexOption.IGNORE_CASE
     )
     private val typeSupplement = Regex(

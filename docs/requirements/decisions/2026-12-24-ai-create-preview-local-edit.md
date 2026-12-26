@@ -7,8 +7,8 @@
 ## 范围
 
 - 只覆盖 AI `create_record` 新增预览，来源含普通模型建议、图片识别候选和本机待补充卡。修改/删除预览不显示编辑入口。
-- 在当前原生 Material 半屏确认 BottomSheet 标题行显示“编辑”。不导航、不关闭后另开完整记账页、不堆叠第二个整屏表单；同一 sheet 切换到可滚动紧凑编辑行：类型、日期、金额、备注、叶子分类、账户，转账另外有转入账户与手续费。字段只在本机暂存，完成后返回同一 sheet 的重新计算预览。
-- 日期/金额、分类树和真实账户继续复用当前项目的本机 DatePicker/金额验证、`CategorySheetUi`/`RecordCategoryGroupAdapter`、`RecordAssetPickerBottomSheetFragment`；账户池、账本与 ID 有效性继续按真实当前范围校验。转账必须保留不同转出/转入账户和非负手续费；切换收支/转账先清不兼容分类、对端账户与 fee。视觉候选卡只允许支出/收入。用户近似措辞的 `amountHint` 不会预填为确认金额。
+- 在当前原生 Material 半屏确认 BottomSheet 标题行显示“编辑”。不导航、不关闭后另开完整记账页、不堆叠第二个整屏表单；同一 sheet 切换到可滚动紧凑编辑行：类型、日期、金额、备注、叶子分类、资产，转账另外有转入资产与手续费。字段只在本机暂存，完成后返回同一 sheet 的重新计算预览。
+- 日期/金额、分类树和真实资产继续复用当前项目的本机 DatePicker/金额验证、`CategorySheetUi`/`RecordCategoryGroupAdapter`、`RecordAssetPickerBottomSheetFragment`；资产池、账本与 ID 有效性继续按真实当前范围校验。转账必须保留不同转出/转入资产和非负手续费；切换收支/转账先清不兼容分类、对端资产与 fee。视觉候选卡只允许支出/收入。用户近似措辞的 `amountHint` 不会预填为确认金额。
 - “放弃修改”撤销本次编辑草稿并恢复进入编辑时的预览；“完成并预览”须把编辑后的现有 `create_record` call 重新经 `AiRecordEngine.prepare` 校验，刷新记录快照、叶子分类、余额差额、共享影响和明细，并让旧 proposal 失效。旧 audit 只以 rejected 终结，无 confirmed_at；新的 fingerprint 使用新的 operation ID 进入 proposed。最终仍只有一次原生“确认记账”执行记录写入。
 - 编辑不会改变 API/账本/会话归属或触发模型请求。普通模型新增建议一旦采用本机编辑，预览 disclosure 改为本机更正，不在确认后续发工具消息或把编辑字段、结果回传；视觉候选及本机补充路径一律已有本机确认边界且不外发。用户明确放弃编辑后恢复原始预览的既有披露/流转契约。
 - 历史/过期卡、停止、离页、配置/账本/会话变化、工具开关关闭、资产归档、重复点击、键盘/弹窗关闭等情形均 fail closed；取消/滑下/Back/外点继续走原 rejected/cancelled 路径，编辑中的任何值都不是写入授权。确认前再以当前 ledger、session、config、TTL、资产/分类状态和新 Plan fingerprint 校验；事务成功才消费本机卡片和写收据，失败不得留可重放/重复入账授权。

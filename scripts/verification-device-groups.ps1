@@ -16,7 +16,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.LedgerSetupFormTest',
         'com.example.cardtally.LedgerManagementFragmentTest'
     ) },
-    @{ Name = 'main-layout'; Expected = 39; TimeoutSeconds = 300; Classes = @(
+    @{ Name = 'main-layout'; Expected = 44; TimeoutSeconds = 300; Classes = @(
         'com.example.cardtally.AiNavigationStyleTest',
         'com.example.cardtally.AppDialogsContractTest',
         'com.example.cardtally.AssetHistoryAdapterTest',
@@ -37,7 +37,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.RecordRowLayoutMeasurementTest',
         'com.example.cardtally.state.ScreenStateBundleTest'
     ) },
-    @{ Name = 'asset-groups'; Expected = 30; TimeoutSeconds = 150; Classes = @(
+    @{ Name = 'asset-groups'; Expected = 34; TimeoutSeconds = 150; Classes = @(
         'com.example.cardtally.database.AssetBalanceHistoryTest',
         'com.example.cardtally.database.DatabaseHelperAssetGroupTest',
         'com.example.cardtally.database.DatabaseHelperNegativeAssetTest'
@@ -52,7 +52,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.database.DatabaseHelperRecursiveCategoryMigrationTest',
         'com.example.cardtally.database.DatabaseHelperBetaSchemaTest'
     ) },
-    @{ Name = 'record-db'; Expected = 35; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'record-db'; Expected = 36; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.RecordArchivedAssetEditTest',
         'com.example.cardtally.database.DatabaseHelperRecordDeletionTest',
         'com.example.cardtally.database.DatabaseHelperTransferFeeTest',

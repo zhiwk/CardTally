@@ -2,7 +2,9 @@ package com.example.cardtally
 
 import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import android.widget.TextView
+import androidx.core.view.descendants
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
@@ -253,27 +255,45 @@ class AssetRecordsRefreshTest {
     }
 
     @Test
-    fun assetDetailShowsCompactScopeAndHistoryFilterEntries() {
+    fun assetDetailOmitsAvailabilityScopeAndKeepsHistoryFilterInteractive() {
         mark("scope-filter:start")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val prefs = context.getSharedPreferences("asset_page_preferences", Context.MODE_PRIVATE)
+            val key = "asset_amounts_visible"
+            val previous = prefs.all[key] as? Boolean
+            try {
+                prefs.edit().putBoolean(key, false).apply()
+                openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+                onActivity(scenario, "hidden-balance") { activity ->
+                    val root = currentAssetFragment(activity).requireView()
+                    val balance = root.findViewById<TextView>(R.id.text_asset_balance)
+                    assertEquals("***", balance.text.toString())
+                    assertFalse(balance.isClickable)
+                    assertTrue(root.descendants.filterIsInstance<TextView>().none {
+                        it.text.toString() == "适用账本" || it.text.toString() == "Applicable ledgers"
+                    })
+                }
+            } finally {
+                if (previous == null) prefs.edit().remove(key).apply()
+                else prefs.edit().putBoolean(key, previous).apply()
+            }
             openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
             onActivity(scenario, "scope-filter-assert") { activity ->
                 val fragment = currentAssetFragment(activity)
                 val root = fragment.requireView()
                 assertEquals("Flow fixture wallet",
                     root.findViewById<TextView>(R.id.text_asset_info).text.toString())
-                assertTrue(root.findViewById<TextView>(R.id.text_asset_availability).text.isNotBlank())
+                assertTrue(root.findViewById<TextView>(R.id.text_asset_total_inclusion).text.isNotBlank())
+                assertFalse(root.findViewById<View>(R.id.text_asset_total_inclusion).isClickable)
+                assertTrue(root.descendants.filterIsInstance<TextView>().none {
+                    it.text.toString() == "适用账本" || it.text.toString() == "Applicable ledgers"
+                })
+                assertEquals(previous == false,
+                    root.findViewById<TextView>(R.id.text_asset_balance).text.toString() == "***")
                 assertTrue(root.findViewById<TextView>(R.id.text_asset_history_ledger_filter).text.isNotBlank())
-                root.findViewById<View>(R.id.text_asset_availability).performClick()
-            }
-            waitIdle("idle-after-scope-sheet")
-            onActivity(scenario, "close-scope-sheet") { activity ->
-                activity.onBackPressedDispatcher.onBackPressed()
-            }
-            waitIdle("idle-after-close-scope-sheet")
-            onActivity(scenario, "history-filter-open") { activity ->
-                currentAssetFragment(activity).requireView()
-                    .findViewById<View>(R.id.text_asset_history_ledger_filter).performClick()
+                assertFalse(root.findViewById<TextView>(R.id.text_asset_history_ledger_filter)
+                    .text.contains("⌄"))
+                assertTrue(root.findViewById<View>(R.id.button_asset_history_ledger_filter).performClick())
             }
             waitIdle("idle-after-filter-sheet")
             onActivity(scenario, "scope-filter-still-mounted") { activity ->
@@ -281,6 +301,110 @@ class AssetRecordsRefreshTest {
             }
         }
         mark("scope-filter:done")
+    }
+
+    @Test
+    fun historyFilterListsAllCurrentLedgersAndRecoversRemovedSelectionToAll() {
+        val noHistoryLedgerId = databaseHelper.addLedger("Ledger without asset history")
+        databaseHelper.updateLedgerAssetAvailability(noHistoryLedgerId, allAssets = false, assetIds = emptySet())
+        assertFalse(databaseHelper.isAssetAvailable(noHistoryLedgerId, assetId))
+        val unlinkedRecordId = addRecords(1).single()
+        databaseHelper.writableDatabase.execSQL(
+            "UPDATE records SET ledger_id = 0 WHERE id = ?",
+            arrayOf(unlinkedRecordId)
+        )
+        val initialLedgerNames = databaseHelper.getLedgers().map { it.name }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            onActivity(scenario, "all-history-ledger-options") { activity ->
+                val fragment = currentAssetFragment(activity)
+                assertEquals(
+                    listOf(activity.getString(R.string.asset_history_filter_all)) + initialLedgerNames,
+                    fragment.historyFilterLedgerNamesForTest()
+                )
+                fragment.selectHistoryLedgerForTest(noHistoryLedgerId)
+                assertEquals(
+                    "Ledger without asset history",
+                    fragment.requireView().findViewById<TextView>(R.id.text_asset_history_ledger_filter)
+                        .text.toString()
+                )
+                assertEquals(
+                    activity.getString(R.string.asset_history_filter_empty),
+                    fragment.requireView().findViewById<TextView>(R.id.text_empty).text.toString()
+                )
+            }
+
+            scenario.recreate()
+            onActivity(scenario, "selected-empty-ledger-restored") { activity ->
+                val fragment = currentAssetFragment(activity)
+                assertEquals(
+                    "Ledger without asset history",
+                    fragment.requireView().findViewById<TextView>(R.id.text_asset_history_ledger_filter)
+                        .text.toString()
+                )
+                assertEquals(
+                    activity.getString(R.string.asset_history_filter_empty),
+                    fragment.requireView().findViewById<TextView>(R.id.text_empty).text.toString()
+                )
+            }
+
+            assertTrue(databaseHelper.deleteLedgers(setOf(noHistoryLedgerId)))
+            scenario.recreate()
+            onActivity(scenario, "removed-ledger-falls-back-to-all") { activity ->
+                val fragment = currentAssetFragment(activity)
+                assertEquals(
+                    activity.getString(R.string.asset_history_filter_all),
+                    fragment.requireView().findViewById<TextView>(R.id.text_asset_history_ledger_filter)
+                        .text.toString()
+                )
+                assertEquals(
+                    activity.getString(R.string.asset_records_empty),
+                    fragment.requireView().findViewById<TextView>(R.id.text_empty).text.toString()
+                )
+                assertEquals(
+                    View.GONE,
+                    fragment.requireView().findViewById<View>(R.id.text_empty).visibility
+                )
+                assertTrue(currentAdapter(activity).rowEntryKeys().contains("bill:$unlinkedRecordId"))
+                assertEquals(
+                    listOf(activity.getString(R.string.asset_history_filter_all)) +
+                        databaseHelper.getLedgers().map { it.name },
+                    fragment.historyFilterLedgerNamesForTest()
+                )
+            }
+        }
+    }
+
+    @Test
+    fun deletingLastRecordResetsEmptyHistoryToTopWithoutCarriedOffset() {
+        mark("setup-record:start")
+        val recordId = addRecords(1).single()
+        mark("setup-record:done")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            onActivity(scenario, "open-detail") { activity ->
+                activity.supportFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, RecordDetailFragment.newInstance(recordId))
+                    .addToBackStack(null)
+                    .commit()
+            }
+            waitIdle("idle-after-open-detail")
+            onActivity(scenario, "delete-and-pop") { activity ->
+                databaseHelper.deleteRecord(recordId)
+                activity.supportFragmentManager.popBackStack()
+            }
+            waitIdle("idle-after-refresh")
+            onActivity(scenario, "assert-empty-history-top") { activity ->
+                val recycler = currentRecycler(activity)
+                val adapter = currentAdapter(activity)
+                assertTrue(adapter.rowEntryKeys().all { it == null })
+                assertEquals(1, adapter.itemCount)
+                val manager = recycler.layoutManager as LinearLayoutManager
+                val header = manager.findViewByPosition(0)
+                assertNotNull("empty-state header must be laid out", header)
+                assertEquals(recycler.paddingTop, header!!.top)
+            }
+        }
     }
 
     @Test

@@ -22,12 +22,46 @@ object AssetHistoryRefresh {
 
     fun pageCountToRestore(previousLoadedPages: Int): Int = previousLoadedPages.coerceAtLeast(1)
 
+    fun captureScrollAnchor(
+        firstVisiblePosition: Int,
+        rowEntryKeys: List<String?>,
+        rowTopAt: (Int) -> Int?,
+        paddingTop: Int = 0
+    ): AssetHistoryScrollAnchor? {
+        if (firstVisiblePosition < 0 || rowEntryKeys.isEmpty()) return null
+        if (rowEntryKeys.none { it != null }) {
+            return AssetHistoryScrollAnchor(entryKey = null, fallbackPosition = 0, offset = 0)
+        }
+        val start = firstVisiblePosition.coerceIn(0, rowEntryKeys.lastIndex)
+        var entryPosition = start
+        while (entryPosition < rowEntryKeys.size && rowEntryKeys[entryPosition] == null) {
+            entryPosition++
+        }
+        if (entryPosition < rowEntryKeys.size) {
+            rowTopAt(entryPosition)?.let { top ->
+                return AssetHistoryScrollAnchor(
+                    entryKey = rowEntryKeys[entryPosition],
+                    fallbackPosition = entryPosition,
+                    offset = top - paddingTop
+                )
+            }
+        }
+        val top = rowTopAt(start)
+        return AssetHistoryScrollAnchor(
+            entryKey = rowEntryKeys[start],
+            fallbackPosition = start,
+            offset = if (top != null) top - paddingTop else 0
+        )
+    }
+
     fun restorePosition(
         rowEntryKeys: List<String?>,
         rowCount: Int,
         anchor: AssetHistoryScrollAnchor?
     ): Pair<Int, Int>? {
-        if (anchor == null || rowCount <= 0) return null
+        if (rowCount <= 0) return null
+        if (rowEntryKeys.none { it != null }) return 0 to 0
+        if (anchor == null) return null
         val key = anchor.entryKey
         if (key != null) {
             val index = rowEntryKeys.indexOf(key)

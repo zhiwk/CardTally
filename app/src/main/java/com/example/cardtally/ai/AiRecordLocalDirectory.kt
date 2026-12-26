@@ -123,7 +123,7 @@ internal class AiRecordLocalDirectory(
             Regex("""收款|到账|入账|收到|转入|credit(?:ed)?|received""", RegexOption.IGNORE_CASE)
         }
         val accountRole = Regex(
-            """账户|帐户|账号|帐号|钱包|卡|account|card|wallet""",
+            """账户|帐户|资产|账号|帐号|钱包|卡|account|asset|card|wallet""",
             RegexOption.IGNORE_CASE
         )
         return asset.id.takeIf {
@@ -154,7 +154,7 @@ internal class AiRecordLocalDirectory(
         if (!containsAccountName(text, asset.name)) return false
         val name = Regex.escape(asset.name.trim())
         val accountCue = Regex(
-            """(?:我的|本人(?:名下)?的|自己(?:名下)?的|my|own)?\s*$name\s*(?:账户|帐户|账号|帐号|钱包|卡|account|card|wallet)(?:里|中)?""",
+            """(?:我的|本人(?:名下)?的|自己(?:名下)?的|my|own)?\s*$name\s*(?:账户|帐户|资产|账号|帐号|钱包|卡|account|asset|card|wallet)(?:里|中)?""",
             RegexOption.IGNORE_CASE
         )
         val accountMatch = accountCue.find(text) ?: return false
