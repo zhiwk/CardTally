@@ -12,11 +12,11 @@ $deviceTestGroups = @(
         'com.example.cardtally.EntryAmountLayoutTest',
         'com.example.cardtally.AssetExclusionBadgeTest'
     ) },
-    @{ Name = 'ledger-form'; Expected = 15; TimeoutSeconds = 210; Classes = @(
+    @{ Name = 'ledger-form'; Expected = 18; TimeoutSeconds = 210; Classes = @(
         'com.example.cardtally.LedgerSetupFormTest',
         'com.example.cardtally.LedgerManagementFragmentTest'
     ) },
-    @{ Name = 'main-layout'; Expected = 44; TimeoutSeconds = 300; Classes = @(
+    @{ Name = 'main-layout'; Expected = 45; TimeoutSeconds = 300; Classes = @(
         'com.example.cardtally.AiNavigationStyleTest',
         'com.example.cardtally.AppDialogsContractTest',
         'com.example.cardtally.AssetHistoryAdapterTest',
@@ -37,7 +37,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.RecordRowLayoutMeasurementTest',
         'com.example.cardtally.state.ScreenStateBundleTest'
     ) },
-    @{ Name = 'asset-groups'; Expected = 37; TimeoutSeconds = 150; Classes = @(
+    @{ Name = 'asset-groups'; Expected = 42; TimeoutSeconds = 180; Classes = @(
         'com.example.cardtally.database.AssetBalanceHistoryTest',
         'com.example.cardtally.database.DatabaseHelperAssetGroupTest',
         'com.example.cardtally.database.DatabaseHelperLedgerArchiveTest',

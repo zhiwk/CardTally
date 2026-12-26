@@ -50,6 +50,7 @@ class LedgerManagementFragment : Fragment() {
     private lateinit var selectionHint: TextView
     private lateinit var selectionAction: com.google.android.material.button.MaterialButton
     private lateinit var archiveAction: com.google.android.material.button.MaterialButton
+    private lateinit var deleteAction: com.google.android.material.button.MaterialButton
     private var selectionMode = false
     private val selectedIds = linkedSetOf<Long>()
     private var activeDialog: Dialog? = null
@@ -77,6 +78,7 @@ class LedgerManagementFragment : Fragment() {
         selectionHint = root.findViewById(R.id.ledger_management_selection_reason)
         selectionAction = root.findViewById(R.id.button_ledger_management_selection_action)
         archiveAction = root.findViewById(R.id.button_ledger_management_archive_selected)
+        deleteAction = root.findViewById(R.id.button_ledger_management_delete_selected)
 
         root.findViewById<View>(R.id.button_ledger_management_back).setOnClickListener {
             requireActivity().onBackPressedDispatcher.onBackPressed()
@@ -101,9 +103,8 @@ class LedgerManagementFragment : Fragment() {
             render()
         }
         selectionAction.setOnClickListener { actOnSelection() }
-        archiveAction.setOnClickListener {
-            selectedIds.singleOrNull()?.let(::confirmArchiveLedger)
-        }
+        archiveAction.setOnClickListener { confirmArchiveLedgers(selectedIds.toSet()) }
+        deleteAction.setOnClickListener { confirmDeleteLedgers(selectedIds.toSet()) }
         render()
         return root
     }
@@ -119,7 +120,7 @@ class LedgerManagementFragment : Fragment() {
         selectedIds.retainAll(ledgers.map { it.id }.toSet())
         val archivedLedgers = database.getArchivedLedgers()
         selectButton.setImageResource(
-            if (selectionMode) R.drawable.ic_ledger_selection_cancel else R.drawable.ic_ledger_merge_select
+            if (selectionMode) R.drawable.ic_ledger_selection_cancel else R.drawable.ic_ledger_select_multiple
         )
         selectButton.contentDescription =
             getString(if (selectionMode) R.string.ledger_direct_cancel else R.string.ledger_direct_select)
@@ -128,20 +129,14 @@ class LedgerManagementFragment : Fragment() {
         selectionHeader.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
         selectionActions.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
         selectionCount.text = getString(R.string.ledger_direct_selected_count, selectedIds.size)
-        val lastLedgerSelected = selectedIds.size == 1 && ledgers.size <= 1
-        selectionHint.setText(
-            if (lastLedgerSelected) R.string.ledger_direct_last_protected
-            else R.string.ledger_direct_selection_hint
-        )
-        selectionAction.isEnabled = selectedIds.size >= 2 || (selectedIds.size == 1 && ledgers.size > 1)
-        archiveAction.isEnabled = selectedIds.size == 1 && ledgers.size > 1
-        selectionAction.text = getString(
-            if (selectedIds.size >= 2) R.string.ledger_direct_merge_selected
-            else if (selectedIds.size == 1 && ledgers.size > 1) R.string.ledger_direct_delete_selected
-            else if (lastLedgerSelected) R.string.ledger_direct_last_protected
-            else R.string.ledger_direct_select_action_hint
-        )
+        selectionHint.setText(R.string.ledger_direct_selection_hint)
+        selectionAction.isEnabled = selectedIds.size >= 2
+        archiveAction.isEnabled = selectedIds.isNotEmpty() && selectedIds.size < ledgers.size
+        deleteAction.isEnabled = selectedIds.isNotEmpty() && selectedIds.size < ledgers.size
+        deleteAction.contentDescription = getString(R.string.ledger_direct_delete_selected)
         selectionAction.alpha = if (selectionAction.isEnabled) 1f else .48f
+        archiveAction.alpha = if (archiveAction.isEnabled) 1f else .48f
+        deleteAction.alpha = if (deleteAction.isEnabled) 1f else .48f
 
         list.removeAllViews()
         val currentId = LedgerSession.getCurrentId(requireContext()) ?: database.getDefaultLedgerId()
@@ -336,30 +331,65 @@ class LedgerManagementFragment : Fragment() {
     }
 
     private fun actOnSelection() {
-        when {
-            selectedIds.size >= 2 -> chooseBatchMergeTarget(selectedIds.toSet())
-            selectedIds.size == 1 -> confirmDeleteLedgers(selectedIds.toSet())
-            else -> Unit
-        }
+        if (selectedIds.size >= 2) chooseBatchMergeTarget(selectedIds.toSet())
     }
 
     private fun confirmDeleteLedgers(deleting: Set<Long>) {
-        val ledgers = database.getLedgers()
-        if (deleting.isEmpty() || deleting.size >= ledgers.size || !deleting.all { id -> ledgers.any { it.id == id } }) return
-        val namesAndCounts = ledgers.filter { it.id in deleting }.joinToString("\n") {
-            getString(R.string.ledger_direct_delete_item, it.name, database.getLedgerRecordCount(it.id))
+        val preview = database.previewLedgerDeletion(deleting) ?: return
+        val expectedRecordCounts = preview.selectedLedgers.associate { it.ledgerId to it.recordCount }
+        val expectedRecurringCounts = preview.selectedLedgers.associate { it.ledgerId to it.recurringCount }
+        val namesAndCounts = preview.selectedLedgers.joinToString("\n") {
+            val futureAssetSetting = when {
+                !it.futureAssetSettingExplicit ->
+                    getString(R.string.ledger_direct_delete_future_assets_implicit)
+                it.futureAssetsAutomaticallyIncluded ->
+                    getString(R.string.ledger_direct_delete_future_assets_enabled)
+                else -> getString(R.string.ledger_direct_delete_future_assets_disabled)
+            }
+            getString(
+                R.string.ledger_direct_delete_item,
+                it.ledgerName,
+                it.recordCount,
+                it.recurringCount,
+                futureAssetSetting
+            )
         }
+        val currentId = LedgerSession.getCurrentId(requireContext()) ?: database.getDefaultLedgerId()
+        val selectedCurrent = preview.selectedLedgers.firstOrNull { it.ledgerId == currentId }
+        val currentOutcome = selectedCurrent?.let { current ->
+            val fallback = preview.survivingActiveLedgers.firstOrNull()?.ledgerName ?: return
+            getString(R.string.ledger_direct_delete_current_fallback, current.ledgerName, fallback)
+        } ?: getString(R.string.ledger_direct_delete_current_unchanged)
         showDialog(AppDialogs.confirm(
             context = requireContext(),
             title = getString(R.string.ledger_direct_delete_title),
-            message = getString(R.string.ledger_direct_delete_message, namesAndCounts),
+            message = getString(
+                R.string.ledger_direct_delete_message,
+                namesAndCounts,
+                preview.totalRecordCount,
+                preview.totalRecurringCount,
+                formatLedgerDeletionImpact(preview),
+                currentOutcome
+            ),
             confirmLabel = getString(R.string.ledger_direct_delete_confirm),
             cancelLabel = getString(R.string.dialog_cancel),
             dangerous = true,
             onConfirm = {
-                if (database.deleteLedgers(deleting)) {
-                    if (LedgerSession.getCurrentId(requireContext()) in deleting) {
-                        database.getLedgers().firstOrNull()?.id?.let { LedgerSession.setCurrentId(requireContext(), it) }
+                val currentId = LedgerSession.getCurrentId(requireContext()) ?: database.getDefaultLedgerId()
+                if (database.deleteLedgers(
+                        deleting,
+                        expectedRecordCounts,
+                        expectedRecurringCounts,
+                        preview.fingerprint
+                    )
+                ) {
+                    RecurringRecordScheduler.schedule(requireContext())
+                    if (currentId in deleting) {
+                        val activeIds = database.getLedgers().map { it.id }.toSet()
+                        val nextId = preview.survivingActiveLedgers.firstOrNull {
+                            it.ledgerId in activeIds
+                        }?.ledgerId ?: activeIds.firstOrNull()
+                        nextId?.let { LedgerSession.setCurrentId(requireContext(), it) }
                     }
                     selectionMode = false
                     selectedIds.clear()
@@ -369,23 +399,148 @@ class LedgerManagementFragment : Fragment() {
         ))
     }
 
-    private fun confirmArchiveLedger(ledgerId: Long) {
-        val ledger = database.getLedgers().firstOrNull { it.id == ledgerId } ?: return
-        if (database.getLedgers().size <= 1) return
+    private fun formatLedgerDeletionImpact(
+        preview: DatabaseHelper.LedgerDeletionPreview
+    ): String = buildList {
+        if (preview.assets.isEmpty()) {
+            add(getString(R.string.ledger_direct_delete_assets_none))
+        } else {
+            add(getString(R.string.ledger_direct_delete_assets_heading))
+            preview.assets.forEach { asset ->
+                val label = asset.assetName?.let { name ->
+                    if (asset.archived) getString(R.string.ledger_direct_delete_archived_asset, name) else name
+                } ?: getString(R.string.ledger_direct_delete_missing_asset, asset.assetId)
+                val deleted = asset.deletedRecordReferences
+                    .joinToString { reference ->
+                        getString(
+                            R.string.ledger_direct_delete_asset_reference,
+                            reference.ledgerName ?: getString(R.string.ledger_direct_delete_unknown_ledger, reference.ledgerId),
+                            reference.recordCount
+                        )
+                    }.ifBlank { getString(R.string.ledger_direct_delete_none) }
+                val retained = asset.retainedRecordReferences
+                    .joinToString { reference ->
+                        val referenceLedgerName = reference.ledgerName
+                            ?: getString(R.string.ledger_direct_delete_unknown_ledger, reference.ledgerId)
+                        val archivedMarker = if (reference.archived == true) {
+                            getString(R.string.ledger_direct_delete_archived_marker)
+                        } else ""
+                        getString(
+                            R.string.ledger_direct_delete_asset_reference,
+                            referenceLedgerName + archivedMarker,
+                            reference.recordCount
+                        )
+                    }.ifBlank { getString(R.string.ledger_direct_delete_none) }
+                val removedScope = asset.removedScopeReferences
+                    .joinToString { it.ledgerName }
+                    .ifBlank { getString(R.string.ledger_direct_delete_none) }
+                val consequence = if (asset.assetExists) {
+                    getString(R.string.ledger_direct_delete_asset_retained)
+                } else {
+                    getString(R.string.ledger_direct_delete_missing_asset_consequence)
+                }
+                add(
+                    getString(
+                        R.string.ledger_direct_delete_asset_item,
+                        label,
+                        deleted,
+                        retained,
+                        removedScope,
+                        consequence
+                    )
+                )
+            }
+        }
+        if (preview.legacyAssetReferences.isNotEmpty()) {
+            add(getString(R.string.ledger_direct_delete_legacy_assets_heading))
+            preview.legacyAssetReferences.forEach { reference ->
+                add(
+                    getString(
+                        R.string.ledger_direct_delete_legacy_asset_reference,
+                        reference.ledgerName,
+                        reference.snapshotName,
+                        reference.recordReferenceCount
+                    )
+                )
+            }
+        }
+        if (preview.sharedPoolLinks.isNotEmpty()) {
+            add(getString(R.string.ledger_direct_delete_shared_pool_heading))
+            preview.sharedPoolLinks.forEach { link ->
+                val sourceName = link.sourceLedgerName
+                    ?: getString(R.string.ledger_direct_delete_unknown_ledger, link.sourceLedgerId)
+                val memberName = link.memberLedgerName
+                    ?: getString(R.string.ledger_direct_delete_unknown_ledger, link.memberLedgerId)
+                add(
+                    getString(
+                        R.string.ledger_direct_delete_shared_pool_link,
+                        sourceName,
+                        memberName
+                    )
+                )
+            }
+        }
+        if (preview.retainedLegacyAssetLinks.isNotEmpty()) {
+            add(getString(R.string.ledger_direct_delete_legacy_links_retained_heading))
+            preview.retainedLegacyAssetLinks.forEach { link ->
+                val assetLabel = link.assetName
+                    ?: getString(R.string.ledger_direct_delete_missing_asset, link.assetId)
+                val retainedLinks = link.retainedLedgerLinks.joinToString { reference ->
+                    val name = reference.ledgerName
+                        ?: getString(R.string.ledger_direct_delete_unknown_ledger, reference.ledgerId)
+                    val archivedMarker = if (reference.archived == true) {
+                        getString(R.string.ledger_direct_delete_archived_marker)
+                    } else ""
+                    getString(
+                        R.string.ledger_direct_delete_legacy_link_reference,
+                        name + archivedMarker,
+                        reference.linkCount
+                    )
+                }.ifBlank { getString(R.string.ledger_direct_delete_none) }
+                add(
+                    getString(
+                        R.string.ledger_direct_delete_legacy_link_retained,
+                        link.selectedLedgerName,
+                        assetLabel,
+                        retainedLinks
+                    )
+                )
+            }
+        }
+    }.joinToString("\n")
+
+    private fun confirmArchiveLedgers(ledgerIds: Set<Long>) {
+        val ledgers = database.getLedgers()
+        val selected = ledgers.filter { it.id in ledgerIds }
+        if (selected.isEmpty() || selected.size != ledgerIds.size || selected.size >= ledgers.size) return
+        val expectedRecordCounts = selected.associate { it.id to database.getLedgerRecordCount(it.id) }
+        val expectedRecurringCounts = selected.associate { it.id to database.getLedgerRecurringRecordCount(it.id) }
+        val details = selected.joinToString("\n") {
+            getString(
+                R.string.ledger_direct_archive_item,
+                it.name,
+                expectedRecordCounts.getValue(it.id),
+                expectedRecurringCounts.getValue(it.id)
+            )
+        }
+        val recordTotal = expectedRecordCounts.values.sum()
+        val recurringTotal = expectedRecurringCounts.values.sum()
         showDialog(AppDialogs.confirm(
             context = requireContext(),
-            title = getString(R.string.ledger_direct_archive_title),
+            title = getString(R.string.ledger_direct_archive_selected_title),
             message = getString(
-                R.string.ledger_direct_archive_message,
-                ledger.name,
-                database.getLedgerRecordCount(ledger.id)
+                R.string.ledger_direct_archive_selected_message,
+                details,
+                recordTotal,
+                recurringTotal
             ),
-            confirmLabel = getString(R.string.ledger_direct_archive_confirm),
+            confirmLabel = getString(R.string.ledger_direct_archive_selected),
             cancelLabel = getString(R.string.dialog_cancel),
             onConfirm = {
-                if (database.archiveLedger(ledgerId)) {
+                val currentId = LedgerSession.getCurrentId(requireContext()) ?: database.getDefaultLedgerId()
+                if (database.archiveLedgers(ledgerIds, expectedRecordCounts, expectedRecurringCounts)) {
                     RecurringRecordScheduler.schedule(requireContext())
-                    if (LedgerSession.getCurrentId(requireContext()) == ledgerId) {
+                    if (currentId in ledgerIds) {
                         database.getLedgers().firstOrNull()?.id?.let {
                             LedgerSession.setCurrentId(requireContext(), it)
                         }
@@ -444,19 +599,29 @@ class LedgerManagementFragment : Fragment() {
         }
         val target = ledgers.firstOrNull { it.id == targetId } ?: return
         val sourceRows = ledgers.filter { it.id in sources }
+        val expectedRecordCounts = sourceRows.associate { it.id to database.getLedgerRecordCount(it.id) }
+        val expectedRecurringCounts = sourceRows.associate { it.id to database.getLedgerRecurringRecordCount(it.id) }
         val details = sourceRows.joinToString("\n") {
-            getString(R.string.ledger_direct_merge_item, it.name, database.getLedgerRecordCount(it.id))
+            getString(
+                R.string.ledger_direct_merge_item,
+                it.name,
+                expectedRecordCounts.getValue(it.id),
+                expectedRecurringCounts.getValue(it.id)
+            )
         }
-        val totalRecords = sourceRows.sumOf { database.getLedgerRecordCount(it.id) }
+        val totalRecords = expectedRecordCounts.values.sum()
+        val totalRecurring = expectedRecurringCounts.values.sum()
         showDialog(AppDialogs.confirm(
             context = requireContext(),
             title = getString(R.string.ledger_direct_merge_title),
-            message = getString(R.string.ledger_direct_merge_message, details, target.name, totalRecords),
+            message = getString(R.string.ledger_direct_merge_message, details, target.name, totalRecords, totalRecurring),
             confirmLabel = getString(R.string.ledger_direct_merge_confirm),
             cancelLabel = getString(R.string.dialog_cancel),
             onConfirm = {
-                if (database.mergeLedgersInto(sources, target.id)) {
-                    if (LedgerSession.getCurrentId(requireContext()) in sources) {
+                val currentId = LedgerSession.getCurrentId(requireContext()) ?: database.getDefaultLedgerId()
+                if (database.mergeLedgersInto(sources, target.id, expectedRecordCounts, expectedRecurringCounts)) {
+                    RecurringRecordScheduler.schedule(requireContext())
+                    if (currentId in sources) {
                         LedgerSession.setCurrentId(requireContext(), target.id)
                     }
                     selectionMode = false

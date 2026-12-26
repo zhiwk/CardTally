@@ -14,7 +14,7 @@
             android:padding="8dp" android:src="@drawable/ic_add" android:tint="?attr/colorOnSurface" />
         <ImageButton android:id="@+id/button_ledger_management_manage" android:layout_width="48dp" android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="@string/ledger_direct_select"
-            android:padding="12dp" android:src="@drawable/ic_ledger_merge_select" android:tint="?attr/colorOnSurface"
+            android:padding="12dp" android:src="@drawable/ic_ledger_select_multiple" android:tint="?attr/colorOnSurface"
             android:visibility="gone" />
     </LinearLayout>
     <LinearLayout android:id="@+id/ledger_management_selection_header" android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -36,9 +36,12 @@
         android:paddingTop="8dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:paddingBottom="8dp">
         <com.google.android.material.button.MaterialButton android:id="@+id/button_ledger_management_selection_action"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-            android:text="@string/ledger_direct_select_action_hint" />
+            android:text="@string/ledger_direct_merge_selected" />
         <com.google.android.material.button.MaterialButton android:id="@+id/button_ledger_management_archive_selected"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
             android:text="@string/ledger_direct_archive_selected" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/button_ledger_management_delete_selected"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:text="@string/ledger_direct_delete_selected" android:textColor="?attr/colorError" />
     </LinearLayout>
 </LinearLayout>

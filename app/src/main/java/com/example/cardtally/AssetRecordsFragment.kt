@@ -372,7 +372,7 @@ class AssetRecordsFragment : Fragment() {
         dialog.show()
     }
 
-    private fun currentHistoryLedgers() = databaseHelper.getLedgersIncludingArchived()
+    private fun currentHistoryLedgers() = databaseHelper.getLedgers()
 
     private fun updateHistoryLedgerFilterLabel() {
         val label = when {
@@ -452,6 +452,8 @@ class AssetRecordsFragment : Fragment() {
             else R.string.asset_excluded_badge
         )
         header.assetInfo.text = summary.name
+        header.assetInfo.contentDescription = summary.name
+        header.assetInfo.isSelected = true
         header.assetType.text = summary.typeText
         AssetTypeIconCatalog.bindIcon(
             header.assetIcon, summary.iconRes, 28, requireContext().getColor(R.color.primary)

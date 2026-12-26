@@ -1,6 +1,7 @@
 package com.example.cardtally
 
 import android.content.Context
+import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -371,6 +372,100 @@ class AssetRecordsRefreshTest {
                         databaseHelper.getLedgers().map { it.name },
                     fragment.historyFilterLedgerNamesForTest()
                 )
+            }
+        }
+    }
+
+    @Test
+    fun archivedLedgerIsHiddenFromFilterButHistoryRemainsInAllOnArchivedAssetDetail() {
+        val archivedLedgerId = databaseHelper.addLedger("Archived history ledger")
+        val archivedRecordId = databaseHelper.addRecord(Record(
+            date = "2026-08-20",
+            amount = 20.0,
+            type = 0,
+            category = categoryName,
+            categoryId = categoryId,
+            assetId = assetId,
+            assetSource = "Flow fixture wallet",
+            ledgerId = archivedLedgerId
+        ))
+        assertTrue(databaseHelper.archiveAsset(assetId))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            onActivity(scenario, "select-ledger-before-archive") { activity ->
+                val fragment = currentAssetFragment(activity)
+                val activeNames = databaseHelper.getLedgers().map { it.name }
+                assertTrue(activeNames.contains("Archived history ledger"))
+                fragment.selectHistoryLedgerForTest(archivedLedgerId)
+                assertEquals(
+                    "Archived history ledger",
+                    fragment.requireView().findViewById<TextView>(R.id.text_asset_history_ledger_filter)
+                        .text.toString()
+                )
+                assertTrue(databaseHelper.archiveLedger(archivedLedgerId))
+            }
+            scenario.recreate()
+            onActivity(scenario, "archived-asset-history-filter") { activity ->
+                val fragment = currentAssetFragment(activity)
+                assertTrue(databaseHelper.getArchivedAssets().any { it.id == assetId })
+                assertTrue(fragment.requireView()
+                    .findViewById<View>(R.id.text_asset_archived_status).visibility == View.VISIBLE)
+                assertEquals(
+                    activity.getString(R.string.asset_history_filter_all),
+                    fragment.requireView().findViewById<TextView>(R.id.text_asset_history_ledger_filter)
+                        .text.toString()
+                )
+                assertEquals(
+                    listOf(activity.getString(R.string.asset_history_filter_all)) +
+                        databaseHelper.getLedgers().map { it.name },
+                    fragment.historyFilterLedgerNamesForTest()
+                )
+                assertFalse(fragment.historyFilterLedgerNamesForTest().contains("Archived history ledger"))
+                assertTrue(currentAdapter(activity).rowEntryKeys().contains("bill:$archivedRecordId"))
+            }
+        }
+    }
+
+    @Test
+    fun assetDetailKeepsInclusionBesideSingleLineMarqueeNameAcrossRebind() {
+        val longName = "Everyday savings account with a deliberately long display name"
+        val asset = databaseHelper.getAllAssets().first { it.id == assetId }
+        assertTrue(databaseHelper.updateAsset(asset.copy(name = longName)) > 0)
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            onActivity(scenario, "long-asset-title") { activity ->
+                val root = currentAssetFragment(activity).requireView()
+                val name = root.findViewById<TextView>(R.id.text_asset_info)
+                val inclusion = root.findViewById<TextView>(R.id.text_asset_total_inclusion)
+                assertEquals(longName, name.contentDescription.toString())
+                assertEquals(TextUtils.TruncateAt.MARQUEE, name.ellipsize)
+                assertEquals(1, name.maxLines)
+                assertTrue(name.isSelected)
+                assertFalse(name.isFocusable)
+                assertFalse(name.isFocused)
+                assertTrue(name.width > 0)
+                assertTrue(inclusion.isShown)
+                assertTrue(name.right < inclusion.left)
+            }
+
+            val shortName = "现金"
+            val updatedAsset = databaseHelper.getAllAssets().first { it.id == assetId }
+            assertTrue(databaseHelper.updateAsset(updatedAsset.copy(name = shortName)) > 0)
+            scenario.recreate()
+            onActivity(scenario, "short-asset-title-after-rebind") { activity ->
+                val root = currentAssetFragment(activity).requireView()
+                val name = root.findViewById<TextView>(R.id.text_asset_info)
+                val inclusion = root.findViewById<TextView>(R.id.text_asset_total_inclusion)
+                assertEquals(shortName, name.text.toString())
+                assertEquals(shortName, name.contentDescription.toString())
+                assertTrue(name.width > 0)
+                assertTrue(inclusion.isShown)
+                assertTrue(name.right < inclusion.left)
+                val gapDp = (inclusion.left - name.right) /
+                    activity.resources.displayMetrics.density
+                assertTrue(gapDp in 7f..9f)
+                assertTrue(inclusion.text.isNotBlank())
             }
         }
     }

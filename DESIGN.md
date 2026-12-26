@@ -19,6 +19,7 @@
 - [图片背景、遮罩与图库](docs/design/wallpaper.md)
 - [设计原则与禁用模式](docs/design/principles.md)
 - [录入、快捷分类、账本与资产管理](docs/design/entry.md)
+- [资产详情名称与计入状态标题行](docs/design/asset-detail-header.md)
 - [浅深色、语义色与交互状态](docs/design/color.md)
 - [字体、金额、中英文与大字](docs/design/typography.md)
 - [间距、形状、图标、密度与响应布局](docs/design/layout.md)

@@ -50,13 +50,42 @@
                     android:layout_weight="1"
                     android:orientation="vertical">
 
-                    <TextView
-                        android:id="@+id/text_asset_info"
+                    <com.example.cardtally.AssetDetailTitleRow
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:textColor="?attr/colorOnSurface"
-                        android:textSize="17sp"
-                        android:textStyle="bold" />
+                        android:layoutDirection="ltr">
+
+                        <TextView
+                            android:id="@+id/text_asset_info"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:ellipsize="marquee"
+                            android:focusable="false"
+                            android:focusableInTouchMode="false"
+                            android:marqueeRepeatLimit="marquee_forever"
+                            android:maxLines="1"
+                            android:singleLine="true"
+                            android:textColor="?attr/colorOnSurface"
+                            android:textSize="17sp"
+                            android:textStyle="bold"
+                            android:layoutDirection="ltr"
+                            android:textDirection="locale"
+                            android:accessibilityTraversalBefore="@id/text_asset_total_inclusion" />
+
+                        <TextView
+                            android:id="@+id/text_asset_total_inclusion"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_asset_excluded_label"
+                            android:paddingHorizontal="8dp"
+                            android:paddingVertical="3dp"
+                            android:singleLine="true"
+                            android:textColor="@color/warning_primary"
+                            android:textSize="14sp"
+                            android:layoutDirection="ltr"
+                            android:textDirection="locale" />
+                    </com.example.cardtally.AssetDetailTitleRow>
 
                     <TextView
                         android:id="@+id/text_asset_type"
@@ -77,17 +106,6 @@
                 android:textColor="?attr/colorOnSurfaceVariant"
                 android:textSize="14sp"
                 android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/text_asset_total_inclusion"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/bg_asset_excluded_label"
-                android:paddingHorizontal="8dp"
-                android:paddingVertical="3dp"
-                android:textColor="@color/warning_primary"
-                android:textSize="14sp" />
 
             <TextView
                 android:id="@+id/text_asset_balance"

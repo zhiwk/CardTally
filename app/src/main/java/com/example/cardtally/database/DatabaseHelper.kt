@@ -431,6 +431,82 @@ class DatabaseHelper(
         internal val expectedRevision: String
     )
 
+    data class LedgerDeletionLedgerImpact(
+        val ledgerId: Long,
+        val ledgerName: String,
+        val recordCount: Int,
+        val recurringCount: Int,
+        val futureAssetsAutomaticallyIncluded: Boolean,
+        val futureAssetSettingExplicit: Boolean
+    )
+
+    data class LedgerDeletionLedgerReference(
+        val ledgerId: Long,
+        val ledgerName: String?,
+        val recordCount: Int,
+        val archived: Boolean?
+    )
+
+    data class LedgerDeletionScopeReference(
+        val ledgerId: Long,
+        val ledgerName: String,
+        val ruleCount: Int
+    )
+
+    data class LedgerDeletionAssetImpact(
+        val assetId: Long,
+        val assetName: String?,
+        val assetExists: Boolean,
+        val archived: Boolean,
+        val removedScopeReferences: List<LedgerDeletionScopeReference>,
+        val deletedRecordReferences: List<LedgerDeletionLedgerReference>,
+        val retainedRecordReferences: List<LedgerDeletionLedgerReference>
+    )
+
+    data class LedgerDeletionLegacyAssetReference(
+        val ledgerId: Long,
+        val ledgerName: String,
+        val snapshotName: String,
+        val recordReferenceCount: Int
+    )
+
+    data class LedgerDeletionSharedPoolLink(
+        val sourceLedgerId: Long,
+        val sourceLedgerName: String?,
+        val memberLedgerId: Long,
+        val memberLedgerName: String?,
+        val sourceWillBeDeleted: Boolean,
+        val memberWillBeDeleted: Boolean
+    )
+
+    data class LedgerDeletionLegacyAssetLinkReference(
+        val ledgerId: Long,
+        val ledgerName: String?,
+        val linkCount: Int,
+        val archived: Boolean?
+    )
+
+    data class LedgerDeletionLegacyAssetLink(
+        val selectedLedgerId: Long,
+        val selectedLedgerName: String,
+        val assetId: Long,
+        val assetName: String?,
+        val retainedLedgerLinks: List<LedgerDeletionLegacyAssetLinkReference>
+    )
+
+    data class LedgerDeletionPreview internal constructor(
+        val selectedLedgers: List<LedgerDeletionLedgerImpact>,
+        val survivingActiveLedgers: List<LedgerDeletionLedgerImpact>,
+        val assets: List<LedgerDeletionAssetImpact>,
+        val legacyAssetReferences: List<LedgerDeletionLegacyAssetReference>,
+        val sharedPoolLinks: List<LedgerDeletionSharedPoolLink>,
+        val retainedLegacyAssetLinks: List<LedgerDeletionLegacyAssetLink>,
+        internal val fingerprint: String
+    ) {
+        val totalRecordCount: Int get() = selectedLedgers.sumOf { it.recordCount }
+        val totalRecurringCount: Int get() = selectedLedgers.sumOf { it.recurringCount }
+    }
+
     class AssetOperationException(
         val error: AssetOperationError
     ) : IllegalArgumentException(error.name)
@@ -679,7 +755,12 @@ class DatabaseHelper(
             assetPinned = COLUMN_ASSET_IS_PINNED,
             assetIncludeInTotal = COLUMN_ASSET_INCLUDE_IN_TOTAL,
             recordsTable = TABLE_RECORDS,
+            recordId = COLUMN_ID,
             recordLedgerId = COLUMN_LEDGER_ID,
+            recordAssetId = COLUMN_RECORD_ASSET_ID,
+            recordDestinationAssetId = COLUMN_RECORD_DESTINATION_ASSET_ID,
+            recordAssetSource = COLUMN_ASSET_SOURCE,
+            recordDestinationAssetSource = COLUMN_DESTINATION_ASSET_SOURCE,
             recurringTable = TABLE_RECURRING_RECORDS,
             recurringId = COLUMN_RECURRING_ID,
             recurringLedgerId = COLUMN_LEDGER_ID,
@@ -1133,9 +1214,27 @@ class DatabaseHelper(
 
     fun getLedgerRecordCount(ledgerId: Long): Int = ledgerReadRepository.getLedgerRecordCount(ledgerId)
 
+    fun getLedgerRecurringRecordCount(ledgerId: Long): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_RECURRING_RECORDS WHERE ledger_id = ?",
+            arrayOf(ledgerId.toString())
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
+    fun previewLedgerDeletion(ledgerIds: Set<Long>): LedgerDeletionPreview? =
+        ledgerWriteRepository.previewLedgerDeletion(ledgerIds)
+
     fun archiveLedger(ledgerId: Long): Boolean =
         AppDiagnostics.operation(DiagnosticEvent.LEDGER_ARCHIVE, { it }) {
             ledgerWriteRepository.archiveLedger(ledgerId)
+        }
+
+    fun archiveLedgers(
+        ledgerIds: Set<Long>,
+        expectedRecordCounts: Map<Long, Int>? = null,
+        expectedRecurringCounts: Map<Long, Int>? = null
+    ): Boolean =
+        AppDiagnostics.operation(DiagnosticEvent.LEDGER_ARCHIVE, { it }) {
+            ledgerWriteRepository.archiveLedgers(ledgerIds, expectedRecordCounts, expectedRecurringCounts)
         }
 
     fun restoreLedger(ledgerId: Long): Boolean =
@@ -1143,10 +1242,20 @@ class DatabaseHelper(
             ledgerWriteRepository.restoreLedger(ledgerId)
         }
 
-    /** Deletes ledgers and their records while retaining a shared pool for surviving ledgers. */
-    fun deleteLedgers(ledgerIds: Set<Long>): Boolean =
+    /** Deletes selected ledgers and their records while preserving global asset rows and balances. */
+    fun deleteLedgers(
+        ledgerIds: Set<Long>,
+        expectedRecordCounts: Map<Long, Int>? = null,
+        expectedRecurringCounts: Map<Long, Int>? = null,
+        expectedImpactFingerprint: String? = null
+    ): Boolean =
         AppDiagnostics.operation(DiagnosticEvent.LEDGER_DELETE, { it }) {
-            ledgerWriteRepository.deleteLedgers(ledgerIds).also { deleted ->
+            ledgerWriteRepository.deleteLedgers(
+                ledgerIds,
+                expectedRecordCounts,
+                expectedRecurringCounts,
+                expectedImpactFingerprint
+            ).also { deleted ->
                 if (deleted) ledgerIds.forEach {
                     com.example.cardtally.util.DefaultRecordAssetPreferences.clearLedger(appContext, it)
                 }
@@ -1927,9 +2036,19 @@ class DatabaseHelper(
         ledgerWriteRepository.mergeLedgerInto(sourceLedgerId, targetLedgerId)
 
     /** Atomically merges all source ledgers into the retained target. */
-    fun mergeLedgersInto(sourceLedgerIds: Set<Long>, targetLedgerId: Long): Boolean =
+    fun mergeLedgersInto(
+        sourceLedgerIds: Set<Long>,
+        targetLedgerId: Long,
+        expectedRecordCounts: Map<Long, Int>? = null,
+        expectedRecurringCounts: Map<Long, Int>? = null
+    ): Boolean =
         AppDiagnostics.operation(DiagnosticEvent.LEDGER_MERGE, { it }) {
-            ledgerWriteRepository.mergeLedgersInto(sourceLedgerIds, targetLedgerId).also { merged ->
+            ledgerWriteRepository.mergeLedgersInto(
+                sourceLedgerIds,
+                targetLedgerId,
+                expectedRecordCounts,
+                expectedRecurringCounts
+            ).also { merged ->
                 if (merged) sourceLedgerIds.forEach {
                     com.example.cardtally.util.DefaultRecordAssetPreferences.clearLedger(appContext, it)
                 }
