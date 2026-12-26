@@ -972,14 +972,28 @@ class AiSessionEntryTest {
                 val activeRow = requireNotNull(activeRecycler.getChildAt(0))
                 assertEquals(
                     activity.getString(R.string.agent_session_ux_actions),
-                    activeRow.findViewById<TextView>(R.id.button_agent_session_actions).contentDescription
+                    activeRow.findViewById<View>(R.id.button_agent_session_actions).contentDescription
                 )
+                assertEquals(1, activeRow.findViewById<TextView>(R.id.text_agent_session_title).maxLines)
+                assertEquals(2, activeRow.findViewById<TextView>(R.id.text_agent_session_preview).maxLines)
+                assertEquals("AI 回复：之前的回答",
+                    activeRow.findViewById<TextView>(R.id.text_agent_session_preview).text.toString())
+                val actionButton = activeRow.findViewById<View>(R.id.button_agent_session_actions)
+                assertEquals(View.VISIBLE, actionButton.visibility)
+                val minTouchSize = (48f * activity.resources.displayMetrics.density).toInt()
+                assertTrue(actionButton.width >= minTouchSize)
+                assertTrue(actionButton.height >= minTouchSize)
                 view.findViewById<View>(R.id.button_agent_archived_sessions).performClick()
                 assertTrue(agent.showingArchivedSessionsForTest())
                 assertEquals(context.getString(R.string.agent_archived_sessions_title),
                     view.findViewById<TextView>(R.id.text_agent_sessions_title).text.toString())
-                assertEquals(1, view.findViewById<androidx.recyclerview.widget.RecyclerView>(
-                    R.id.recycler_agent_sessions).adapter!!.itemCount)
+                val archivedRecycler = view.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                assertEquals(1, archivedRecycler.adapter!!.itemCount)
+                val archivedRow = requireNotNull(archivedRecycler.getChildAt(0))
+                assertEquals(View.GONE,
+                    archivedRow.findViewById<View>(R.id.button_agent_session_actions).visibility)
+                assertEquals(0, archivedRow.findViewById<TextView>(R.id.text_agent_session_title).paddingEnd)
             }
         }
     }

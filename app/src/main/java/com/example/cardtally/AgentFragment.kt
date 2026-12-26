@@ -88,7 +88,6 @@ import com.example.cardtally.util.CategorySheetUi
 import com.example.cardtally.util.RecordCategoryDisplay
 import com.example.cardtally.util.recordDeletionBlockedMessage
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.snackbar.Snackbar
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -108,7 +107,7 @@ class AgentFragment : Fragment() {
     private lateinit var recyclerSessions: RecyclerView
     private lateinit var textSessionsTitle: TextView
     private lateinit var textSessionsEmpty: TextView
-    private lateinit var buttonArchivedSessions: MaterialButton
+    private lateinit var buttonArchivedSessions: View
     private lateinit var buttonDrawerNewSession: View
     private lateinit var layoutConfigMissing: View
     private lateinit var layoutSessionDrawer: View
@@ -3207,10 +3206,14 @@ class AgentFragment : Fragment() {
         textSessionsTitle.setText(
             if (showingArchivedSessions) R.string.agent_archived_sessions_title else R.string.agent_sessions_title
         )
-        buttonArchivedSessions.setText(
-            if (showingArchivedSessions) R.string.agent_archived_sessions_back
-            else R.string.agent_archived_sessions_entry
-        )
+        val archiveEntryLabel = if (showingArchivedSessions) {
+            R.string.agent_archived_sessions_back
+        } else {
+            R.string.agent_archived_sessions_entry
+        }
+        view?.findViewById<TextView>(R.id.text_agent_archived_sessions_entry)
+            ?.setText(archiveEntryLabel)
+        buttonArchivedSessions.contentDescription = getString(archiveEntryLabel)
         val allLedgers = databaseHelper.getLedgersIncludingArchived()
         val activeLedgerIds = databaseHelper.getLedgers().mapTo(mutableSetOf()) { it.id }
         val ledgerById = allLedgers.associateBy { it.id }
@@ -3250,28 +3253,24 @@ class AgentFragment : Fragment() {
 
     private fun sessionPreview(last: AiChatMessage?): String {
         if (last == null) return getString(R.string.agent_session_empty_state)
-        val speaker = getString(
-            if (last.role == AiChatRole.USER) R.string.agent_session_speaker_user
-            else R.string.agent_session_speaker_ai
-        )
-        val content = if (last.clarification != null) {
-            getString(R.string.ai_clarification_caption)
+        val content = AiReplyPresentation.display(requireContext(), last).text
+            .takeIf { it.isNotBlank() }
+            ?: if (last.clarification != null) {
+                getString(R.string.ai_clarification_caption)
+            } else {
+                receiptPreviewText(last).takeIf { it.isNotBlank() }
+                    ?: if (last.role == AiChatRole.USER && last.localThumbnail != null) {
+                        getString(R.string.agent_session_preview_image)
+                    } else {
+                        getString(R.string.agent_session_empty_state)
+                    }
+            }
+        val safeContent = content.replace('\n', ' ').trim()
+        return if (last.role == AiChatRole.USER) {
+            getString(R.string.agent_session_preview_user, safeContent)
         } else {
-            AiReplyPresentation.display(requireContext(), last).text
-                .takeIf { it.isNotBlank() }
-                ?: receiptPreviewText(last)
-                .takeIf { it.isNotBlank() }
-                ?: if (last.role == AiChatRole.USER && last.localThumbnail != null) {
-                    getString(R.string.agent_session_preview_image)
-                } else {
-                    getString(R.string.agent_session_empty_state)
-                }
+            getString(R.string.agent_session_preview_ai, safeContent)
         }
-        return getString(
-            R.string.agent_session_preview_with_speaker,
-            speaker,
-            content.replace('\n', ' ').trim()
-        )
     }
 
     private fun showSessionActionsForItem(item: AgentSessionListItem) {

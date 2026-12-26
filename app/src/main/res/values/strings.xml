@@ -398,7 +398,6 @@
     <string name="agent_role_you">YOU</string>
     <string name="agent_sample_user_message">帮我记录一笔晚餐，35元</string>
     <string name="agent_assistant_follow_up">好的，已为你识别到支出 <b>35元</b>。这笔费用是属于 <b>餐饮美食</b> 类别吗？</string>
-    <string name="agent_chronicle">财务纪事</string>
     <string name="agent_insight_title">洞察：慢生活中的财务呼吸</string>
     <string name="agent_insight_body">本周，你的“悦己”消费占比有所提升。在繁忙的都市节奏中，适度的财务投入为生活带来了质感。目前的支出流向依然健康，建议保持这一份优雅的节制。</string>
     <string name="agent_risk_title">今日超支风险</string>
@@ -435,7 +434,7 @@
     <string name="agent_image_viewer_close">关闭图片预览</string>
     <string name="agent_stop_content_description">停止回复</string>
     <string name="agent_stop_waiting_content_description">取消请求</string>
-    <string name="agent_sessions_title">对话</string>
+    <string name="agent_sessions_title">最近对话</string>
     <string name="agent_session_create_title">新建会话</string>
     <string name="agent_session_rename_title">重命名会话</string>
     <string name="agent_session_name_hint">输入会话名称</string>
@@ -443,9 +442,9 @@
     <string name="agent_session_rename_confirm">保存</string>
     <string name="agent_session_name_empty">请输入会话名称</string>
     <string name="agent_session_empty_state">还没有对话内容</string>
-    <string name="agent_archived_sessions_title">已归档会话</string>
-    <string name="agent_archived_sessions_entry">查看已归档会话</string>
-    <string name="agent_archived_sessions_back">返回会话列表</string>
+    <string name="agent_archived_sessions_title">已归档</string>
+    <string name="agent_archived_sessions_entry">已归档</string>
+    <string name="agent_archived_sessions_back">返回会话</string>
     <string name="agent_archived_sessions_empty">暂无已归档会话</string>
     <string name="agent_session_action_more">会话操作</string>
     <string name="agent_session_action_rename">重命名</string>

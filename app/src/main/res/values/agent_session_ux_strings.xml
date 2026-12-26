@@ -6,14 +6,13 @@
     <string name="agent_session_ux_row_description_with_time">%1$s。%2$s。更新时间：%3$s。%4$s</string>
     <string name="agent_session_ux_row_description_without_time">%1$s。%2$s。%3$s</string>
     <string name="agent_session_ux_row_with_ledger">%1$s。所属账本：%2$s</string>
-    <string name="agent_session_preview_with_speaker">%1$s · %2$s</string>
+    <string name="agent_session_preview_user">你：%1$s</string>
+    <string name="agent_session_preview_ai">AI 回复：%1$s</string>
     <string name="agent_session_preview_image">图片</string>
     <string name="agent_session_read_only_archived_ledger">该账本已归档，会话仅供查看</string>
     <string name="agent_session_ledger_unavailable">该会话所属账本已不可用，未切换当前账本</string>
     <string name="agent_session_ledger_header">账本：%1$s</string>
     <string name="agent_session_ledger_archived_suffix">（已归档）</string>
-    <string name="agent_session_speaker_user">你</string>
-    <string name="agent_session_speaker_ai">AI</string>
     <string name="agent_session_ledger_unassigned">待归属账本</string>
     <string name="agent_session_ledger_unavailable_short">账本不可用</string>
     <string name="agent_session_read_only_status">只读会话</string>

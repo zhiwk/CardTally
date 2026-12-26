@@ -427,7 +427,6 @@
     <string name="agent_role_you">You</string>
     <string name="agent_sample_user_message">Help me log a dinner expense for ¥35</string>
     <string name="agent_assistant_follow_up">Certainly. I detected an expense of <b>¥35</b>. Should I place it under <b>Dining</b>?</string>
-    <string name="agent_chronicle">THE CHRONICLE</string>
     <string name="agent_insight_title">Insight: The rhythm of slow living</string>
     <string name="agent_insight_body">This week, your personal indulgence spending has risen slightly. In a busy urban rhythm, measured spending can still enhance the quality of life. Your overall cash flow remains healthy, so a restrained and elegant pace is still recommended.</string>
     <string name="agent_risk_title">Today\'s overspending risk</string>
@@ -464,7 +463,7 @@
     <string name="agent_image_viewer_close">Close image preview</string>
     <string name="agent_stop_content_description">Stop response</string>
     <string name="agent_stop_waiting_content_description">Cancel request</string>
-    <string name="agent_sessions_title">Sessions</string>
+    <string name="agent_sessions_title">Recent chats</string>
     <string name="agent_session_create_title">New session</string>
     <string name="agent_session_rename_title">Rename session</string>
     <string name="agent_session_name_hint">Enter a session name</string>
@@ -472,9 +471,9 @@
     <string name="agent_session_rename_confirm">Save</string>
     <string name="agent_session_name_empty">Enter a session name</string>
     <string name="agent_session_empty_state">No messages yet</string>
-    <string name="agent_archived_sessions_title">Archived sessions</string>
-    <string name="agent_archived_sessions_entry">View archived sessions</string>
-    <string name="agent_archived_sessions_back">Back to sessions</string>
+    <string name="agent_archived_sessions_title">Archived</string>
+    <string name="agent_archived_sessions_entry">Archived</string>
+    <string name="agent_archived_sessions_back">Back to chats</string>
     <string name="agent_archived_sessions_empty">No archived sessions</string>
     <string name="agent_session_action_more">Session actions</string>
     <string name="agent_session_action_rename">Rename</string>

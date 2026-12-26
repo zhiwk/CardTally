@@ -52,11 +52,18 @@ class AgentSessionAdapter(
         val item = items[position]
 
         holder.textTitle.text = item.title
+        holder.textTitle.setPaddingRelative(
+            holder.textTitle.paddingStart,
+            holder.textTitle.paddingTop,
+            if (item.ledgerArchived) 0
+            else (48f * holder.itemView.resources.displayMetrics.density).toInt(),
+            holder.textTitle.paddingBottom
+        )
         holder.textPreview.text = item.preview
         holder.textLedger.text = item.ledgerName
         holder.textTimestamp.text = item.timestamp
         holder.textTimestamp.visibility = if (item.timestamp.isBlank()) View.INVISIBLE else View.VISIBLE
-        holder.viewIndicator.visibility = if (item.isCurrent) View.VISIBLE else View.INVISIBLE
+        holder.viewIndicator.visibility = if (item.isCurrent) View.VISIBLE else View.GONE
         val context = holder.itemView.context
         val selectionLabel = context.getString(
             if (item.isCurrent) R.string.agent_session_ux_current
@@ -120,7 +127,7 @@ class AgentSessionAdapter(
         }
         holder.actionButton.isEnabled = interactionsEnabled
         holder.actionButton.alpha = if (interactionsEnabled) 1f else 0.72f
-        holder.actionButton.visibility = if (item.ledgerArchived) View.INVISIBLE else View.VISIBLE
+        holder.actionButton.visibility = if (item.ledgerArchived) View.GONE else View.VISIBLE
         ViewCompat.setAccessibilityDelegate(holder.cardView, object : AccessibilityDelegateCompat() {
             override fun onInitializeAccessibilityNodeInfo(
                 host: View,
@@ -162,7 +169,7 @@ class AgentSessionAdapter(
         val textTimestamp: TextView = itemView.findViewById(R.id.text_agent_session_timestamp)
         val textPreview: TextView = itemView.findViewById(R.id.text_agent_session_preview)
         val textLedger: TextView = itemView.findViewById(R.id.text_agent_session_ledger)
-        val actionButton: TextView = itemView.findViewById(R.id.button_agent_session_actions)
+        val actionButton: View = itemView.findViewById(R.id.button_agent_session_actions)
     }
 
 }
