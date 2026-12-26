@@ -121,10 +121,9 @@
 
     <View
         android:id="@+id/view_agent_session_indicator"
-        android:layout_width="3dp"
-        android:layout_height="28dp"
+        android:layout_width="5dp"
+        android:layout_height="46dp"
         android:layout_gravity="start|center_vertical"
-        android:background="@drawable/bg_circle_primary_container"
-        android:backgroundTint="?attr/colorPrimary"
+        android:background="@drawable/bg_agent_session_selected_marker"
         android:visibility="gone" />
 </FrameLayout>

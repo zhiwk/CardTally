@@ -1348,6 +1348,7 @@ Type: %7$s · Destination: %8$s · Fee: ¥%9$s</string>
     <string name="category_continue">Continue</string>
     <string name="category_editor_save_failed">Action not completed. Check the category, depth limit or name and try again.</string>
     <string name="agent_session_unassigned">Unassigned · %1$s</string>
+    <string name="agent_session_assign_before_manage">Open the session and assign its ledger before managing it</string>
     <string name="agent_session_assign_title">Choose a ledger for this legacy session (once only)</string>
     <string name="agent_history_disclosure">Sessions belong to their original ledger. Sending text includes same-session text history selected by estimated budgets (including financial query content; near the threshold older history is compacted on-device into a summary while recent text stays verbatim, with no extra network request), even after changing API services or models. A custom prompt is sent with text and record-tool requests and never overrides fixed rules. Opening a session sends nothing. History, summaries and role-play are never current asset data or execution authorization.</string>
     <string name="agent_message_too_long">Message too long. Please use no more than 48000 characters.</string>

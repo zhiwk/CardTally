@@ -1,7 +1,7 @@
 # Every androidTest class must appear exactly once. The runner executes these
 # groups serially against the isolated verification application.
 $deviceTestGroups = @(
-    @{ Name = 'agent'; Expected = 105; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'agent'; Expected = 106; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.AgentLayoutIsolationTest',
         'com.example.cardtally.AgentReasoningMessageTest',
         'com.example.cardtally.AgentSendLifecycleTest',

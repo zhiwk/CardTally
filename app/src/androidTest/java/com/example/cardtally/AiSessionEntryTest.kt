@@ -2,6 +2,7 @@ package com.example.cardtally
 
 import android.app.AlertDialog
 import android.content.Context
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -226,6 +227,19 @@ class AiSessionEntryTest {
             clickText(requireNotNull(sheet.window).decorView, activity.getString(action))
         }
         instrumentation.waitForIdleSync()
+    }
+
+    private fun findSessionRow(
+        recycler: androidx.recyclerview.widget.RecyclerView,
+        title: String
+    ): View? {
+        for (index in 0 until recycler.childCount) {
+            val row = recycler.getChildAt(index)
+            if (row.findViewById<TextView>(R.id.text_agent_session_title).text.toString() == title) {
+                return row
+            }
+        }
+        return null
     }
 
     private fun sessions(): List<Long> = DatabaseHelper(context).use { helper ->
@@ -983,6 +997,16 @@ class AiSessionEntryTest {
                 val minTouchSize = (48f * activity.resources.displayMetrics.density).toInt()
                 assertTrue(actionButton.width >= minTouchSize)
                 assertTrue(actionButton.height >= minTouchSize)
+                val currentTitle = requireNotNull(DatabaseHelper(context).use {
+                    it.getAiChatSessionAcrossLedgers(agent.currentSessionIdForTest())
+                }).title
+                val selectedRow = requireNotNull(findSessionRow(activeRecycler, currentTitle))
+                val marker = selectedRow.findViewById<View>(R.id.view_agent_session_indicator)
+                assertEquals(View.VISIBLE, marker.visibility)
+                assertEquals((5f * activity.resources.displayMetrics.density).toInt(), marker.width)
+                assertEquals((46f * activity.resources.displayMetrics.density).toInt(), marker.height)
+                assertEquals(2,
+                    view.findViewById<ViewGroup>(R.id.button_agent_archived_sessions).childCount)
                 view.findViewById<View>(R.id.button_agent_archived_sessions).performClick()
                 assertTrue(agent.showingArchivedSessionsForTest())
                 assertEquals(context.getString(R.string.agent_archived_sessions_title),
@@ -994,6 +1018,175 @@ class AiSessionEntryTest {
                 assertEquals(View.GONE,
                     archivedRow.findViewById<View>(R.id.button_agent_session_actions).visibility)
                 assertEquals(0, archivedRow.findViewById<TextView>(R.id.text_agent_session_title).paddingEnd)
+            }
+        }
+    }
+
+    @Test
+    fun sessionActionMenusKeepDrawerSessionAndLedgerForCurrentAndOtherLedgerRows() {
+        val currentSession = seedUsedSession()
+        val homeLedgerId = LedgerSession.getCurrentId(context)
+        val (otherLedgerId, otherLedgerSession) = DatabaseHelper(context).use { helper ->
+            val ledgerId = helper.addLedger("菜单所属账本")
+            val sessionId = DatabaseHelper(context, ledgerId).use { other ->
+                val id = other.addAiChatSession("另一账本会话", createdAt = 10_000L)
+                other.addAiChatMessage(AiChatMessage(
+                    sessionId = id,
+                    role = AiChatRole.USER,
+                    content = "这条会话属于另一本账本",
+                    createdAt = 11_000L
+                ))
+                id
+            }
+            ledgerId to sessionId
+        }
+        LedgerSession.setCurrentId(context, homeLedgerId)
+        AiAssistantSettingsHelper.saveNewSessionOnEntry(context, false)
+        AiAssistantSettingsHelper.saveActiveSessionId(context, currentSession)
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            var drawerFirstPosition = -1
+            var drawerScrollOffset = -1
+            instrumentation.waitForIdleSync()
+            clickAiEntry(scenario)
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val root = agent.requireView()
+                val drawer = root.findViewById<View>(R.id.layout_agent_session_drawer)
+                root.findViewById<View>(R.id.button_agent_history).performClick()
+                val recycler = root.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                drawerFirstPosition = (recycler.layoutManager as androidx.recyclerview.widget.LinearLayoutManager)
+                    .findFirstVisibleItemPosition()
+                drawerScrollOffset = recycler.computeVerticalScrollOffset()
+                val otherRow = requireNotNull(findSessionRow(recycler, "另一账本会话"))
+                otherRow.findViewById<View>(R.id.button_agent_session_actions).performClick()
+                assertNotNull(agent.sessionActionSheetForTest())
+                assertEquals(View.VISIBLE, drawer.visibility)
+                assertEquals(currentSession, agent.currentSessionIdForTest())
+                assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
+                assertEquals(otherLedgerId,
+                    DatabaseHelper(context).use {
+                        it.getAiChatSessionAcrossLedgers(otherLedgerSession)?.ledgerId
+                    })
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                requireNotNull(agent.sessionActionSheetForTest()).cancel()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertEquals(View.VISIBLE,
+                    agent.requireView().findViewById<View>(R.id.layout_agent_session_drawer).visibility)
+                assertEquals(currentSession, agent.currentSessionIdForTest())
+                assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
+
+                val recycler = agent.requireView().findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                assertEquals(drawerFirstPosition,
+                    (recycler.layoutManager as androidx.recyclerview.widget.LinearLayoutManager)
+                        .findFirstVisibleItemPosition())
+                assertEquals(drawerScrollOffset, recycler.computeVerticalScrollOffset())
+                val currentRow = requireNotNull(findSessionRow(recycler, "既有会话"))
+                currentRow.findViewById<View>(R.id.button_agent_session_actions).performClick()
+                assertNotNull(agent.sessionActionSheetForTest())
+                assertEquals(View.VISIBLE,
+                    agent.requireView().findViewById<View>(R.id.layout_agent_session_drawer).visibility)
+                assertEquals(currentSession, agent.currentSessionIdForTest())
+                assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                requireNotNull(agent.sessionActionSheetForTest()).cancel()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val root = agent.requireView()
+                val recycler = root.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                val currentRow = requireNotNull(findSessionRow(recycler, "既有会话"))
+                assertTrue(currentRow.findViewById<View>(R.id.card_agent_session).performLongClick())
+                assertNotNull(agent.sessionActionSheetForTest())
+                assertEquals(View.VISIBLE,
+                    root.findViewById<View>(R.id.layout_agent_session_drawer).visibility)
+                assertEquals(currentSession, agent.currentSessionIdForTest())
+                assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                requireNotNull(agent.sessionActionSheetForTest()).cancel()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val root = agent.requireView()
+                val recycler = root.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                val otherRow = requireNotNull(findSessionRow(recycler, "另一账本会话"))
+                assertTrue(otherRow.findViewById<View>(R.id.card_agent_session)
+                    .performAccessibilityAction(R.id.action_agent_session_actions, null))
+                val sheet = requireNotNull(agent.sessionActionSheetForTest())
+                clickText(requireNotNull(sheet.window).decorView,
+                    activity.getString(R.string.agent_session_action_rename))
+                val renameDialog = requireNotNull(agent.sessionNameDialogForTest())
+                val input = requireNotNull(findEditText(requireNotNull(renameDialog.window).decorView))
+                input.setText("未切换账本的改名")
+                renameDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                assertEquals("未切换账本的改名", DatabaseHelper(context, otherLedgerId).use {
+                    it.getAiChatSessionById(otherLedgerSession)?.title
+                })
+                assertEquals(View.VISIBLE,
+                    root.findViewById<View>(R.id.layout_agent_session_drawer).visibility)
+                assertEquals(currentSession, agent.currentSessionIdForTest())
+                assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
+            }
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val recycler = agent.requireView().findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                requireNotNull(findSessionRow(recycler, "既有会话"))
+                    .findViewById<View>(R.id.button_agent_session_actions).performClick()
+                assertNotNull(agent.sessionActionSheetForTest())
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertNull(agent.sessionActionSheetForTest())
+                assertEquals(View.VISIBLE,
+                    agent.requireView().findViewById<View>(R.id.layout_agent_session_drawer).visibility)
+                assertEquals(currentSession, agent.currentSessionIdForTest())
+                assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
+            }
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val recycler = agent.requireView().findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                requireNotNull(findSessionRow(recycler, "未切换账本的改名"))
+                    .findViewById<View>(R.id.card_agent_session).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                assertEquals(otherLedgerSession, agent.currentSessionIdForTest())
+                assertEquals(otherLedgerId, LedgerSession.getCurrentId(context))
+                assertFalse(agent.sessionDrawerOpenForTest())
             }
         }
     }
