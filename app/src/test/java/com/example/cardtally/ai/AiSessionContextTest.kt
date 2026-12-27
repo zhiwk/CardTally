@@ -163,7 +163,7 @@ class AiSessionContextTest {
                 content = "较早答复$i " + "摘要内容".repeat(8),
                 reasoning = "SECRET_REASONING", localThumbnail = "0123456789abcdef0123456789abcdef",
                 toolCards = listOf(AiToolCard(AiToolCardType.QUERY, AiToolStatus.SUCCESS)),
-                analysis = AiChatAnalysis(0, "scope")
+                analysis = AiChatAnalysis(0, "scope", partial = false)
             )
         }
         val restored = AiSessionContext.history(
