@@ -20,7 +20,7 @@ import org.junit.runner.RunWith
 class AssetExclusionBadgeTest {
 
     @Test
-    fun activeAssetRowsKeepStatusBesideSingleLineMarqueeNameWhenRebound() {
+    fun activeAssetRowsShowOnlyExcludedStatusAndRestoreNameWidthWhenRebound() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val context = ContextThemeWrapper(
                 InstrumentationRegistry.getInstrumentation().targetContext,
@@ -66,16 +66,22 @@ class AssetExclusionBadgeTest {
             adapter.onBindViewHolder(holder, 1)
             assertEquals("正常账户", name.text.toString())
             assertEquals("正常账户", name.contentDescription.toString())
-            assertEquals(context.getString(R.string.asset_page_included_badge), inclusion.text.toString())
-            assertEquals(View.VISIBLE, inclusion.visibility)
+            assertEquals(View.GONE, inclusion.visibility)
+            assertEquals(TextUtils.TruncateAt.MARQUEE, name.ellipsize)
+            assertTrue(name.isSelected)
             assertEquals("现金", holder.itemView.findViewById<TextView>(R.id.text_asset_type).text)
             holder.itemView.measure(
                 View.MeasureSpec.makeMeasureSpec(rowWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
             holder.itemView.layout(0, 0, rowWidth, holder.itemView.measuredHeight)
-            val gapDp = (inclusion.left - name.right) / context.resources.displayMetrics.density
-            assertTrue(gapDp in 7f..9f)
+            assertTrue(name.width > 0)
+
+            adapter.onBindViewHolder(holder, 0)
+            assertEquals(View.VISIBLE, inclusion.visibility)
+            assertEquals(context.getString(R.string.asset_excluded_badge), inclusion.text.toString())
+            assertEquals(TextUtils.TruncateAt.MARQUEE, name.ellipsize)
+            assertTrue(name.isSelected)
 
             val archivedAdapter = AssetAdapter(
                 listOf(Asset(name = excludedAssetName, categoryLabel = "借出", includeInTotal = false)),

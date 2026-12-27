@@ -72,11 +72,9 @@ class AssetAdapter(
             holder.textAssetName.setSingleLine(true)
             holder.textAssetName.ellipsize = TextUtils.TruncateAt.MARQUEE
             holder.textAssetName.isSelected = true
-            holder.textAssetInclusion.text = context.getString(
-                if (asset.includeInTotal) R.string.asset_page_included_badge
-                else R.string.asset_excluded_badge
-            )
-            holder.textAssetInclusion.visibility = View.VISIBLE
+            holder.textAssetInclusion.text = context.getString(R.string.asset_excluded_badge)
+            holder.textAssetInclusion.visibility =
+                if (asset.includeInTotal) View.GONE else View.VISIBLE
         } else {
             holder.textAssetName.text = assetNameLabel(context, asset)
             holder.textAssetName.contentDescription = null
