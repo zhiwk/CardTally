@@ -278,7 +278,10 @@ class RecordToolProtocolTest {
             "2026-12-25", temporaryDirectoryIds = true
         ).getString("content")
         assertTrue(prompt.contains("temporary opaque tokens"))
-        assertTrue(prompt.contains("Never infer an asset from a payment brand"))
+        assertTrue(
+            prompt.replace(Regex("""\s+"""), " ")
+                .contains("Never infer an asset from a payment brand")
+        )
         assertFalse(prompt.contains("Wallet"))
         assertFalse(block.toString().contains("local_database_id"))
     }

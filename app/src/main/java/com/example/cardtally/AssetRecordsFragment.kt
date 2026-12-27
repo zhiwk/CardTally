@@ -284,8 +284,7 @@ class AssetRecordsFragment : Fragment() {
 
     private fun applyHeaderVisibility(header: HeaderViews) {
         header.archivedStatus.visibility = if (headerArchived) View.VISIBLE else View.GONE
-        header.recordActions.visibility = if (headerActionsVisible) View.VISIBLE else View.GONE
-        header.recordDivider.visibility = View.GONE
+        header.recordActionsCard.visibility = if (headerActionsVisible) View.VISIBLE else View.GONE
     }
 
     private fun openRecord() {
@@ -716,8 +715,7 @@ class AssetRecordsFragment : Fragment() {
         val archivedStatus: View = root.findViewById(R.id.text_asset_archived_status)
         val totalInclusion: TextView = root.findViewById(R.id.text_asset_total_inclusion)
         val balance: TextView = root.findViewById(R.id.text_asset_balance)
-        val recordActions: View = root.findViewById(R.id.asset_record_actions)
-        val recordDivider: View = root.findViewById(R.id.view_asset_record_divider)
+        val recordActionsCard: View = root.findViewById(R.id.asset_record_actions_card)
         val actionTransfer: View = root.findViewById(R.id.action_transfer)
         val actionRecord: View = root.findViewById(R.id.action_record)
         val filterButton: View = root.findViewById(R.id.button_asset_history_ledger_filter)

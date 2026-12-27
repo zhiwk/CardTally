@@ -268,6 +268,12 @@ class AssetRecordsRefreshTest {
                 onActivity(scenario, "hidden-balance") { activity ->
                     val root = currentAssetFragment(activity).requireView()
                     val balance = root.findViewById<TextView>(R.id.text_asset_balance)
+                    val actionCard = root.findViewById<View>(R.id.asset_record_actions_card)
+                    assertEquals(
+                        View.VISIBLE,
+                        actionCard.visibility
+                    )
+                    assertEquals(root, actionCard.parent)
                     assertEquals("***", balance.text.toString())
                     assertFalse(balance.isClickable)
                     assertTrue(root.descendants.filterIsInstance<TextView>().none {
@@ -407,9 +413,14 @@ class AssetRecordsRefreshTest {
             scenario.recreate()
             onActivity(scenario, "archived-asset-history-filter") { activity ->
                 val fragment = currentAssetFragment(activity)
+                val root = fragment.requireView()
                 assertTrue(databaseHelper.getArchivedAssets().any { it.id == assetId })
-                assertTrue(fragment.requireView()
-                    .findViewById<View>(R.id.text_asset_archived_status).visibility == View.VISIBLE)
+                assertTrue(root.findViewById<View>(R.id.text_asset_archived_status).visibility == View.VISIBLE)
+                assertEquals(
+                    View.GONE,
+                    root.findViewById<View>(R.id.asset_record_actions_card).visibility
+                )
+                assertEquals(root, root.findViewById<View>(R.id.asset_record_actions_card).parent)
                 assertEquals(
                     activity.getString(R.string.asset_history_filter_all),
                     fragment.requireView().findViewById<TextView>(R.id.text_asset_history_ledger_filter)

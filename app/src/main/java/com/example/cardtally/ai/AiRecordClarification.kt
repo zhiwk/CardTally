@@ -267,7 +267,7 @@ internal object RecordClarificationProtocol {
                 builder.append(tail, cursor, range.first)
                 cursor = range.last + 1
             }
-            builder.append(tail, cursor)
+            builder.append(tail, cursor, tail.length)
             var rest = builder.toString().trim()
                 .trim('，', ',', '。', '；', ';', '！', '!', '？', '?', ' ', '\t')
             listOf("转账", "转帐", "转入", "转出", "转").forEach {
