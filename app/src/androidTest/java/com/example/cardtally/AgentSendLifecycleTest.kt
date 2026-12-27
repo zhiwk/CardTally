@@ -21,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.platform.view.inspector.WindowInspectorCompat
 import com.example.cardtally.ai.AiChatArchivePolicy
 import com.example.cardtally.ai.AiChatAutoArchiveSettings
+import com.example.cardtally.ai.AiContextSettings
 import com.example.cardtally.ai.AiRecordAssistant
 import com.example.cardtally.ai.AiRecordAnalysis
 import com.example.cardtally.ai.AiVisionImageProcessor
@@ -89,6 +90,7 @@ class AgentSendLifecycleTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
     private var originalDirectorySharingPreference = true
+    private var originalContextSettings = AiContextSettings()
 
     /** Records how the sender was invoked and lets the test choose sync/async. */
     private class FakeSender(
@@ -207,6 +209,7 @@ class AgentSendLifecycleTest {
         IsolatedTestGuard.requireIsolatedBuild()
         originalDirectorySharingPreference =
             AiAssistantSettingsHelper.getTextDirectorySharingPreference(context)
+        originalContextSettings = AiAssistantSettingsHelper.getContextSettings(context)
         com.example.cardtally.util.AiChatThumbnailCoordinator.clearPendingForTest()
         context.deleteDatabase("CardTally.db")
         AiChatThumbnailStore.directory(context).deleteRecursively()
@@ -233,6 +236,7 @@ class AgentSendLifecycleTest {
         AiAssistantSettingsHelper.saveTextDirectorySharingPreference(
             context, originalDirectorySharingPreference
         )
+        AiAssistantSettingsHelper.saveContextSettings(context, originalContextSettings)
         AiAssistantSettingsHelper.saveNewSessionOnEntry(context, true)
         AiAssistantSettingsHelper.saveAutoArchiveSettings(
             context, AiChatAutoArchiveSettings(enabled = true, days = AiChatArchivePolicy.DEFAULT_DAYS)
@@ -418,7 +422,7 @@ class AgentSendLifecycleTest {
     }
 
     @Test
-    fun visionImageSendNeedsExplicitConsentAndCreatesOnlyLocalCandidateBeforeNativeReview() {
+    fun visionImageSendStartsFromSendTapAndCreatesOnlyLocalCandidateBeforeNativeReview() {
         val sender = CapturingSender()
         val imageUri = syntheticVisionImageUri()
         AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
@@ -427,20 +431,29 @@ class AgentSendLifecycleTest {
             requestUrl = "https://api.deepseek.com/v1/chat/completions"
         ))
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
 
         withAgent(
             sender,
             action = { fragment ->
                 fragment.setVisionImageForTest(imageUri)
+                assertEquals(
+                    context.getString(
+                        R.string.agent_image_preview_notice_with_directory,
+                        AiAssistantSettingsHelper.serviceDestinationLabel(
+                            AiAssistantSettingsHelper.getMiniMaxConfig(context)
+                        )
+                    ),
+                    fragment.requireView().findViewById<TextView>(
+                        R.id.text_agent_image_preview
+                    ).text.toString()
+                )
                 fragment.setComposerTextForTest("Recognize this receipt")
+                assertNull("selection and preview alone never send", sender.visionMessages)
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                assertTrue(fragment.visionConsentDialogForTest()?.isShowing == true)
-                assertNull("no request before the explicit send action", sender.visionMessages)
                 assertEquals(0, DatabaseHelper(context).use {
                     it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id)
                 })
-                fragment.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
             },
             between = {
                 assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
@@ -593,7 +606,7 @@ class AgentSendLifecycleTest {
     }
 
     @Test
-    fun visionDirectoryIsAttachedOnConfirmationWhenSharedPreferenceEnabled() {
+    fun visionDirectoryIsAttachedOnSendWhenSharedPreferenceEnabled() {
         val sender = CapturingSender()
         val imageUri = syntheticVisionImageUri()
         val testAssetId = DatabaseHelper(context).use {
@@ -611,10 +624,19 @@ class AgentSendLifecycleTest {
             sender,
             action = { fragment ->
                 fragment.setVisionImageForTest(imageUri)
+                assertEquals(
+                    context.getString(
+                        R.string.agent_image_preview_notice_with_directory,
+                        AiAssistantSettingsHelper.serviceDestinationLabel(
+                            AiAssistantSettingsHelper.getMiniMaxConfig(context)
+                        )
+                    ),
+                    fragment.requireView().findViewById<TextView>(
+                        R.id.text_agent_image_preview
+                    ).text.toString()
+                )
                 fragment.setComposerTextForTest("Recognize this receipt")
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                fragment.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
             },
             between = {
                 assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
@@ -631,7 +653,7 @@ class AgentSendLifecycleTest {
     }
 
     @Test
-    fun imageConfirmationCanOmitDirectoryForOneSendWithoutChangingSharedPreference() {
+    fun disabledDirectoryPreferenceOmitsDirectoryOnImageSend() {
         val sender = CapturingSender()
         val imageUri = syntheticVisionImageUri()
         AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
@@ -640,16 +662,25 @@ class AgentSendLifecycleTest {
             requestUrl = "https://api.deepseek.com/v1/chat/completions"
         ))
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
-        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, false)
 
         withAgent(
             sender,
             action = { fragment ->
                 fragment.setVisionImageForTest(imageUri)
+                assertEquals(
+                    context.getString(
+                        R.string.agent_image_preview_notice_without_directory,
+                        AiAssistantSettingsHelper.serviceDestinationLabel(
+                            AiAssistantSettingsHelper.getMiniMaxConfig(context)
+                        )
+                    ),
+                    fragment.requireView().findViewById<TextView>(
+                        R.id.text_agent_image_preview
+                    ).text.toString()
+                )
                 fragment.setComposerTextForTest("Recognize this receipt")
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                fragment.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
             },
             between = {
                 assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
@@ -660,7 +691,71 @@ class AgentSendLifecycleTest {
                 )
             },
             assertion = {
-                assertTrue(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
+                assertFalse(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
+            }
+        )
+    }
+
+    @Test
+    fun oversizedDirectoryDoesNotSendButStillPersistsTheSentImageThumbnail() {
+        val sender = CapturingSender()
+        val imageUri = syntheticVisionImageUri()
+        AiAssistantSettingsHelper.saveConfiguration(context, MiniMaxConfig(
+            apiKey = "test-key-no-network",
+            model = "deepseek-flash",
+            requestUrl = "https://api.deepseek.com/v1/chat/completions"
+        ))
+        AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
+        assertTrue(AiAssistantSettingsHelper.saveContextSettings(
+            context, AiContextSettings(windowTokens = 1_024)
+        ))
+        DatabaseHelper(context).use { helper ->
+            repeat(40) { index ->
+                assertTrue(
+                    helper.addCategory(Category(
+                        name = "超限目录选项${index}完整分类名称范围校验",
+                        type = 0
+                    )) > 0L
+                )
+            }
+            val payload = com.example.cardtally.ai.AiRecordLocalDirectory.current(helper)
+                .visionPayload()
+            assertTrue(
+                com.example.cardtally.ai.AiContextPolicy.estimateTokens(payload) > 256
+            )
+        }
+
+        withAgent(
+            sender,
+            action = { fragment ->
+                fragment.setVisionImageForTest(imageUri)
+                fragment.setComposerTextForTest("Recognize this receipt")
+                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
+            },
+            between = {
+                val savedUser = awaitUserThumbnail()
+                assertTrue(AiChatThumbnailStore.isValidToken(savedUser.localThumbnail))
+                assertNotNull(
+                    "oversized directory rejection keeps the locally sent image thumbnail",
+                    AiChatThumbnailStore.file(context, savedUser.localThumbnail)
+                )
+                assertNull(
+                    "oversized directory must prevent any vision request",
+                    sender.visionMessages
+                )
+                instrumentation.waitForIdleSync()
+            },
+            assertion = { fragment ->
+                assertTrue(
+                    assistantTexts(fragment).any {
+                        it.contains(context.getString(R.string.agent_image_directory_too_large))
+                    }
+                )
+                assertTrue(DatabaseHelper(context).use {
+                    it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id) == 0
+                })
+                File(requireNotNull(imageUri.path)).delete()
             }
         )
     }
@@ -690,14 +785,6 @@ class AgentSendLifecycleTest {
                 fragment.setVisionImageForTest(imageUri)
                 fragment.setComposerTextForTest("Recognize this receipt")
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                fragment.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
-                assertNull("cancelled consent cannot start a request", sender.visionMessages)
-                assertTrue("unsent preview never creates thumbnail files",
-                    AiChatThumbnailStore.directory(context).listFiles().isNullOrEmpty())
-                fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                fragment.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
             },
             between = {
                 assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
@@ -741,8 +828,6 @@ class AgentSendLifecycleTest {
                 fragment.setVisionImageForTest(imageUri)
                 fragment.setComposerTextForTest("Recognize this receipt")
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                fragment.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
             },
             between = {
                 assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
@@ -792,8 +877,6 @@ class AgentSendLifecycleTest {
                 fragment.setVisionImageForTest(imageUri)
                 fragment.setComposerTextForTest("Recognize this receipt, about 6")
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                fragment.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
             },
             between = {
                 assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
@@ -838,8 +921,6 @@ class AgentSendLifecycleTest {
                 agent.setVisionImageForTest(imageUri)
                 agent.setComposerTextForTest("Recognize this receipt")
                 agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
-                agent.visionConsentDialogForTest()!!
-                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
             }
             assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
             instrumentation.runOnMainSync {

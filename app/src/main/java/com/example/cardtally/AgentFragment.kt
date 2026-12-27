@@ -45,6 +45,7 @@ import com.example.cardtally.ai.AiRecordAuditStore
 import com.example.cardtally.ai.AiRecordClarificationFactory
 import com.example.cardtally.ai.AiRecordEngine
 import com.example.cardtally.ai.AiVisionImageProcessor
+import com.example.cardtally.ai.AgentVisionPickerGuard
 import com.example.cardtally.ai.OkHttpRecordToolTransport
 import com.example.cardtally.ai.RecordClarificationProtocol
 import com.example.cardtally.ai.RecordToolTransport
@@ -126,6 +127,7 @@ class AgentFragment : Fragment() {
     private lateinit var layoutComposerContainer: View
     private lateinit var imageStop: ImageView
     private lateinit var imagePreview: ImageView
+    private lateinit var imagePreviewNotice: TextView
     private lateinit var layoutImagePreview: View
     private lateinit var buttonChooseImage: View
 
@@ -167,28 +169,22 @@ class AgentFragment : Fragment() {
         }
         if (index >= 0) chatAdapter.replaceMessageAt(index, chatMessages[index])
     }
-    private var visionConsentGranted = false
-    private var visionConsentShareDirectory = false
     private val visionDirectoriesByRequest = mutableMapOf<Long, AiRecordLocalDirectory>()
-    private var consentedVisionUri: Uri? = null
-    private var consentedVisionConfig: MiniMaxConfig? = null
-    private var visionConsentDialog: androidx.appcompat.app.AlertDialog? = null
-    private var visionPickerSessionId = 0L
-    private var visionPickerLedgerId = 0L
-    private var visionPickerSelectionGeneration = 0L
-    private var visionSelectionGeneration = 0L
+    private val visionPickerGuard = AgentVisionPickerGuard()
+    private var visionPickerTargetGeneration = 0L
     private var textDirectoryConsentDialog: androidx.appcompat.app.AlertDialog? = null
     private val chooseVisionImage = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        val capturedSessionId = visionPickerSessionId
-        val capturedLedgerId = visionPickerLedgerId
-        visionPickerSessionId = 0L
-        visionPickerLedgerId = 0L
-        if (uri != null && isAdded && view != null &&
-            capturedSessionId == currentSessionId && capturedLedgerId == pageLedgerId &&
-            visionPickerSelectionGeneration == visionSelectionGeneration &&
+        val accepts = visionPickerGuard.accepts(
+            currentSessionId,
+            pageLedgerId,
+            visionPickerTargetGeneration,
             isCurrentSessionWritable()
+        )
+        visionPickerGuard.consume()
+        if (uri != null && isAdded && view != null &&
+            accepts
         ) {
             selectVisionImage(uri)
         } else if (uri != null && isAdded && view != null) {
@@ -346,6 +342,7 @@ class AgentFragment : Fragment() {
         imageStop = view.findViewById(R.id.image_agent_stop)
         layoutComposerContainer = view.findViewById(R.id.layout_agent_composer_container)
         imagePreview = view.findViewById(R.id.image_agent_image_preview)
+        imagePreviewNotice = view.findViewById(R.id.text_agent_image_preview)
         layoutImagePreview = view.findViewById(R.id.layout_agent_image_preview)
         buttonChooseImage = view.findViewById(R.id.button_agent_image)
         buttonChooseImage.setOnClickListener { openVisionImagePicker() }
@@ -458,6 +455,22 @@ class AgentFragment : Fragment() {
         view.requestFocus()
         editMessage.clearFocus()
         val restoredState = AgentScreenState.readFrom(savedInstanceState)
+        if (savedInstanceState != null) {
+            visionPickerGuard.restorePreviewGeneration(
+                savedInstanceState.getLong(STATE_VISION_SELECTION_GENERATION)
+            )
+            visionPickerTargetGeneration =
+                savedInstanceState.getLong(STATE_VISION_PICKER_TARGET_GENERATION)
+            visionPickerGuard.restore(
+                if (savedInstanceState.getBoolean(STATE_VISION_PICKER_PENDING, false)) {
+                    AgentVisionPickerGuard.Target(
+                        savedInstanceState.getLong(STATE_VISION_PICKER_SESSION_ID),
+                        savedInstanceState.getLong(STATE_VISION_PICKER_LEDGER_ID),
+                        savedInstanceState.getLong(STATE_VISION_PICKER_CAPTURED_GENERATION)
+                    )
+                } else null
+            )
+        }
         initializeChatState(restoredState)
         scheduleThumbnailOrphanCleanup()
         val restoredComposer = when {
@@ -491,6 +504,13 @@ class AgentFragment : Fragment() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         currentAgentState().writeTo(outState)
+        val pickerTarget = visionPickerGuard.target
+        outState.putBoolean(STATE_VISION_PICKER_PENDING, pickerTarget != null)
+        outState.putLong(STATE_VISION_PICKER_SESSION_ID, pickerTarget?.sessionId ?: 0L)
+        outState.putLong(STATE_VISION_PICKER_LEDGER_ID, pickerTarget?.ledgerId ?: 0L)
+        outState.putLong(STATE_VISION_PICKER_CAPTURED_GENERATION, pickerTarget?.generation ?: -1L)
+        outState.putLong(STATE_VISION_PICKER_TARGET_GENERATION, visionPickerTargetGeneration)
+        outState.putLong(STATE_VISION_SELECTION_GENERATION, visionPickerGuard.previewGeneration)
     }
 
     override fun onResume() {
@@ -588,8 +608,6 @@ class AgentFragment : Fragment() {
         AiChatThumbnailCoordinator.removeListener(thumbnailListener)
         legacySessionDialog?.dismiss()
         legacySessionDialog = null
-        visionConsentDialog?.dismiss()
-        visionConsentDialog = null
         textDirectoryConsentDialog?.dismiss()
         textDirectoryConsentDialog = null
         visionDirectoriesByRequest.clear()
@@ -597,6 +615,7 @@ class AgentFragment : Fragment() {
         AiChatThumbnailLoader.clear()
         if (::chatAdapter.isInitialized) chatAdapter.clearPendingThumbnails()
         clearSelectedVisionImage()
+        invalidateVisionPickerTarget()
         visionExecutor.shutdownNow()
         clearCreateProposalEditSession()
         clearActiveClarification()
@@ -744,8 +763,6 @@ class AgentFragment : Fragment() {
 
     internal fun contextSettingsMissingDialogForTest(): AlertDialog? = contextMissingDialog
 
-    internal fun visionConsentDialogForTest(): AlertDialog? = visionConsentDialog
-
     internal fun hasSelectedVisionImageForTest(): Boolean = selectedVisionImage != null
 
     /** Rendered chat rows, for instrumentation assertions on the send lifecycle. */
@@ -797,6 +814,9 @@ class AgentFragment : Fragment() {
         }
 
         val imageUri = selectedVisionImage
+        val shareVisionDirectory = imageUri != null &&
+            AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) &&
+            AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
         if (imageUri != null) {
             if (!AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
                 !AiVisionCapabilities.supportsOfficialDeepSeekFlash(requestConfig)
@@ -807,16 +827,7 @@ class AgentFragment : Fragment() {
                 clearSelectedVisionImage()
                 return
             }
-            if (!visionConsentGranted || consentedVisionUri != imageUri ||
-                consentedVisionConfig != requestConfig
-            ) {
-                showVisionSendConsent()
-                return
-            }
         }
-        visionConsentGranted = false
-        consentedVisionUri = null
-        consentedVisionConfig = null
 
         val content = editMessage.text.toString().trim().ifBlank {
             if (imageUri != null) getString(R.string.agent_image_user_message) else ""
@@ -913,7 +924,7 @@ class AgentFragment : Fragment() {
         if (imageUri != null) {
             val handle = startVisionRequest(
                 requestId, requestSessionId, requestConfig, imageUri, content, userMessage,
-                visionConsentShareDirectory
+                shareVisionDirectory
             )
             requestLifecycle.markStarted(handle)
             return
@@ -989,7 +1000,7 @@ class AgentFragment : Fragment() {
     }
 
     private fun openVisionImagePicker() {
-        if (isSending || !isCurrentSessionWritable()) return
+        if (isSending || visionPickerGuard.target != null || !isCurrentSessionWritable()) return
         val config = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
         if (!AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
             !AiVisionCapabilities.supportsOfficialDeepSeekFlash(config)
@@ -999,25 +1010,27 @@ class AgentFragment : Fragment() {
             ).show()
             return
         }
-        visionPickerSessionId = currentSessionId
-        visionPickerLedgerId = pageLedgerId
-        visionPickerSelectionGeneration = visionSelectionGeneration
-        chooseVisionImage.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        if (!visionPickerGuard.start(currentSessionId, pageLedgerId, visionPickerTargetGeneration)) {
+            return
+        }
+        try {
+            chooseVisionImage.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (error: RuntimeException) {
+            visionPickerGuard.consume()
+            throw error
+        }
     }
 
     private fun selectVisionImage(uri: Uri) {
         if (!isCurrentSessionWritable()) return
-        val generation = ++visionSelectionGeneration
+        val generation = visionPickerGuard.invalidatePreview()
         selectedVisionImage = uri
         selectedVisionPreview = null
-        visionConsentGranted = false
-        visionConsentShareDirectory = false
-        consentedVisionUri = null
-        consentedVisionConfig = null
         layoutImagePreview.visibility = View.VISIBLE
         imagePreview.setImageDrawable(null)
+        updateVisionPreviewNotice()
         val selected = uri
         val resolver = requireContext().contentResolver
         visionExecutor.execute {
@@ -1028,7 +1041,7 @@ class AgentFragment : Fragment() {
             }
             mainHandler.post {
                 if (!isAdded || selectedVisionImage != selected ||
-                    generation != visionSelectionGeneration
+                    generation != visionPickerGuard.previewGeneration
                 ) {
                     bitmap?.recycle()
                     return@post
@@ -1049,17 +1062,29 @@ class AgentFragment : Fragment() {
     }
 
     private fun clearSelectedVisionImage() {
-        visionSelectionGeneration++
+        visionPickerGuard.invalidatePreview()
         selectedVisionImage = null
         selectedVisionPreview = null
-        visionConsentGranted = false
-        visionConsentShareDirectory = false
-        consentedVisionUri = null
-        consentedVisionConfig = null
-        visionConsentDialog?.dismiss()
-        visionConsentDialog = null
         if (::layoutImagePreview.isInitialized) layoutImagePreview.visibility = View.GONE
         if (::imagePreview.isInitialized) imagePreview.setImageDrawable(null)
+    }
+
+    private fun updateVisionPreviewNotice() {
+        if (!::imagePreviewNotice.isInitialized) return
+        val config = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
+        val directoryWillBeShared =
+            AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) &&
+                AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
+        imagePreviewNotice.text = getString(
+            if (directoryWillBeShared) R.string.agent_image_preview_notice_with_directory
+            else R.string.agent_image_preview_notice_without_directory,
+            AiAssistantSettingsHelper.serviceDestinationLabel(config)
+        )
+    }
+
+    private fun invalidateVisionPickerTarget() {
+        visionPickerTargetGeneration++
+        visionPickerGuard.invalidate()
     }
 
     private fun showChatImageDialog(show: (ImageView, Dialog) -> Unit) {
@@ -1139,75 +1164,6 @@ class AgentFragment : Fragment() {
         AiChatThumbnailCoordinator.enqueueOrphanCleanup(requireContext().applicationContext)
     }
 
-    private fun showVisionSendConsent() {
-        val consentUri = selectedVisionImage ?: return
-        if (!isAdded) return
-        if (visionConsentDialog?.isShowing == true) return
-        val consentConfig = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
-        val directorySharingAllowed =
-            AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
-        visionConsentShareDirectory = directorySharingAllowed
-        val content = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding / 2, padding, 0)
-            addView(TextView(context).apply {
-                text = getString(
-                    if (directorySharingAllowed) R.string.agent_image_consent_body
-                    else R.string.agent_image_consent_body_no_directory,
-                    AiAssistantSettingsHelper.serviceDestinationLabel(consentConfig),
-                    consentConfig.model
-                )
-            })
-        }
-        val builder = AppDialogs.alertBuilder(requireContext())
-            .setTitle(R.string.agent_image_consent_title)
-            .setView(content)
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .setPositiveButton(R.string.agent_send_content_description) { _, _ ->
-                confirmVisionSend(consentUri, consentConfig, directorySharingAllowed)
-            }
-        if (directorySharingAllowed) {
-            builder.setNeutralButton(R.string.agent_image_send_without_directory) { _, _ ->
-                confirmVisionSend(consentUri, consentConfig, includeDirectory = false)
-            }
-        }
-        val dialog = builder.create()
-        visionConsentDialog = dialog
-        dialog.setOnDismissListener {
-            if (visionConsentDialog === dialog) {
-                visionConsentDialog = null
-                if (!visionConsentGranted) visionConsentShareDirectory = false
-            }
-        }
-        dialog.show()
-    }
-
-    private fun confirmVisionSend(
-        consentUri: Uri,
-        consentConfig: MiniMaxConfig,
-        includeDirectory: Boolean
-    ) {
-        if (selectedVisionImage != consentUri ||
-            com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId ||
-            AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) != consentConfig ||
-            !AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) ||
-            !AiVisionCapabilities.supportsOfficialDeepSeekFlash(consentConfig)
-        ) {
-            visionConsentGranted = false
-            consentedVisionUri = null
-            consentedVisionConfig = null
-            visionConsentShareDirectory = false
-            return
-        }
-        visionConsentGranted = true
-        consentedVisionUri = consentUri
-        consentedVisionConfig = consentConfig
-        visionConsentShareDirectory = includeDirectory &&
-            AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
-        sendCurrentMessage()
-    }
-
     private fun showTextDirectorySendConsent(config: MiniMaxConfig, ledgerId: Long) {
         if (!isAdded || textDirectoryConsentDialog?.isShowing == true) return
         val directoryFingerprint = AiRecordLocalDirectory.current(databaseHelper).scopeFingerprint()
@@ -1255,6 +1211,23 @@ class AgentFragment : Fragment() {
             AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
         ) AiRecordLocalDirectory.current(databaseHelper) else null
         val directoryPayload = directory?.visionPayload()
+        val taskRef = AtomicReference<Future<*>?>(null)
+        val networkRef = AtomicReference<MiniMaxRequestHandle?>(null)
+        val requestHandle = MiniMaxRequestHandle {
+            taskRef.get()?.cancel(true)
+            networkRef.get()?.cancel()
+        }
+        val executor = visionExecutor
+        val appContext = requireContext().applicationContext
+        val ledgerId = pageLedgerId
+        // A send tap owns one local display image, independent of response outcome. The
+        // same bounded metadata-free JPEG feeds both the private display copy and this request.
+        val processedJpeg = CompletableFuture<ByteArray?>()
+        AiChatThumbnailCoordinator.enqueueSentImage(
+            appContext, imageUri, userMessage,
+            requestSessionId, ledgerId, previewBitmap,
+            onProcessedJpeg = { jpeg -> processedJpeg.complete(jpeg) }
+        )
         if (directoryPayload != null &&
             com.example.cardtally.ai.AiContextPolicy.estimateTokens(directoryPayload) >
             minOf(4_000, AiAssistantSettingsHelper.getContextSettings(requireContext()).windowTokens / 4)
@@ -1265,26 +1238,9 @@ class AgentFragment : Fragment() {
                     error = getString(R.string.agent_image_directory_too_large)
                 )
             }
-            return MiniMaxRequestHandle {}
+            return requestHandle
         }
         if (directory != null) visionDirectoriesByRequest[requestId] = directory
-        val taskRef = AtomicReference<Future<*>?>(null)
-        val networkRef = AtomicReference<MiniMaxRequestHandle?>(null)
-        val requestHandle = MiniMaxRequestHandle {
-            taskRef.get()?.cancel(true)
-            networkRef.get()?.cancel()
-        }
-        val executor = visionExecutor
-        val appContext = requireContext().applicationContext
-        val ledgerId = pageLedgerId
-        // A confirmed send owns one local display image, independent of response outcome. The
-        // same bounded metadata-free JPEG feeds both the private display copy and this request.
-        val processedJpeg = CompletableFuture<ByteArray?>()
-        AiChatThumbnailCoordinator.enqueueSentImage(
-            appContext, imageUri, userMessage,
-            requestSessionId, ledgerId, previewBitmap,
-            onProcessedJpeg = { jpeg -> processedJpeg.complete(jpeg) }
-        )
         taskRef.set(executor.submit {
             val dataUrl = try {
                 processedJpeg.get()?.let { AiVisionImageProcessor.toDataUrl(it) }
@@ -3673,6 +3629,7 @@ class AgentFragment : Fragment() {
     }
 
     private fun clearTransientSessionStateForRemoval() {
+        invalidateVisionPickerTarget()
         invalidateCurrentRequest()
         requestLifecycle.cancelAndReset()
         recordAssistant?.cancel()
@@ -4211,6 +4168,14 @@ class AgentFragment : Fragment() {
     }
 
     companion object {
+        private const val STATE_VISION_PICKER_PENDING = "agent_vision_picker_pending"
+        private const val STATE_VISION_PICKER_SESSION_ID = "agent_vision_picker_session_id"
+        private const val STATE_VISION_PICKER_LEDGER_ID = "agent_vision_picker_ledger_id"
+        private const val STATE_VISION_PICKER_CAPTURED_GENERATION =
+            "agent_vision_picker_captured_generation"
+        private const val STATE_VISION_PICKER_TARGET_GENERATION =
+            "agent_vision_picker_target_generation"
+        private const val STATE_VISION_SELECTION_GENERATION = "agent_vision_selection_generation"
         private const val ARG_NEW_SESSION_ON_ENTRY = "new_session_on_entry_arg"
 
         fun newEntryInstance(): AgentFragment = AgentFragment().apply {
