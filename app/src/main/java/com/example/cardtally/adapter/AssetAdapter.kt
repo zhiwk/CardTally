@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Spannable
 import android.text.SpannableStringBuilder
+import android.text.TextUtils
 import android.text.style.ReplacementSpan
 import android.view.LayoutInflater
 import android.view.View
@@ -64,7 +65,26 @@ class AssetAdapter(
         holder.swipeHelper?.dispose()
         holder.cardContent.translationX = 0f
         holder.archivedActions.visibility = if (showArchivedActions) View.VISIBLE else View.GONE
-        holder.textAssetName.text = assetNameLabel(context, asset)
+        val showInclusionStatus = !archivedMode && !pickerMode
+        if (showInclusionStatus) {
+            holder.textAssetName.text = asset.name
+            holder.textAssetName.contentDescription = asset.name
+            holder.textAssetName.setSingleLine(true)
+            holder.textAssetName.ellipsize = TextUtils.TruncateAt.MARQUEE
+            holder.textAssetName.isSelected = true
+            holder.textAssetInclusion.text = context.getString(
+                if (asset.includeInTotal) R.string.asset_page_included_badge
+                else R.string.asset_excluded_badge
+            )
+            holder.textAssetInclusion.visibility = View.VISIBLE
+        } else {
+            holder.textAssetName.text = assetNameLabel(context, asset)
+            holder.textAssetName.contentDescription = null
+            holder.textAssetName.setSingleLine(false)
+            holder.textAssetName.ellipsize = null
+            holder.textAssetName.isSelected = false
+            holder.textAssetInclusion.visibility = View.GONE
+        }
         holder.textAssetAmount.text = if (amountsVisible) {
             "¥${Money.formatYuan(asset.amount)}"
         } else {
@@ -273,6 +293,7 @@ class AssetAdapter(
         val textAssetName: TextView = itemView.findViewById(R.id.text_asset_name)
         val textAssetAmount: TextView = itemView.findViewById(R.id.text_asset_amount)
         val textAssetType: TextView = itemView.findViewById(R.id.text_asset_type)
+        val textAssetInclusion: TextView = itemView.findViewById(R.id.text_asset_inclusion)
         val iconAssetPinned: ImageView = itemView.findViewById(R.id.icon_asset_pinned)
     }
 }

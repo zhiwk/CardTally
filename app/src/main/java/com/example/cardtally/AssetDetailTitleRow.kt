@@ -21,20 +21,30 @@ class AssetDetailTitleRow @JvmOverloads constructor(
         val inclusion = getChildAt(INCLUSION_INDEX)
         val inclusionParams = inclusion.layoutParams as MarginLayoutParams
 
-        measureChildWithMargins(inclusion, widthMeasureSpec, 0, heightMeasureSpec, 0)
-        val reservedWidth = inclusion.measuredWidth +
-            inclusionParams.leftMargin + inclusionParams.rightMargin
+        val inclusionVisible = inclusion.visibility != View.GONE
+        if (inclusionVisible) {
+            measureChildWithMargins(inclusion, widthMeasureSpec, 0, heightMeasureSpec, 0)
+        }
+        val reservedWidth = if (inclusionVisible) {
+            inclusion.measuredWidth + inclusionParams.leftMargin + inclusionParams.rightMargin
+        } else {
+            0
+        }
         measureChildWithMargins(name, widthMeasureSpec, reservedWidth, heightMeasureSpec, 0)
 
         val nameParams = name.layoutParams as MarginLayoutParams
         val desiredWidth = paddingLeft + paddingRight +
             name.measuredWidth + nameParams.leftMargin + nameParams.rightMargin +
             reservedWidth
-        val desiredHeight = paddingTop + paddingBottom + maxOf(
-            name.measuredHeight + nameParams.topMargin + nameParams.bottomMargin,
+        val nameHeight = name.measuredHeight + nameParams.topMargin + nameParams.bottomMargin
+        val inclusionHeight = if (inclusionVisible) {
             inclusion.measuredHeight + inclusionParams.topMargin + inclusionParams.bottomMargin
+        } else 0
+        val desiredHeight = paddingTop + paddingBottom + maxOf(nameHeight, inclusionHeight)
+        val childState = combineMeasuredStates(
+            name.measuredState,
+            if (inclusionVisible) inclusion.measuredState else 0
         )
-        val childState = combineMeasuredStates(name.measuredState, inclusion.measuredState)
         setMeasuredDimension(
             resolveSizeAndState(desiredWidth, widthMeasureSpec, childState),
             resolveSizeAndState(
@@ -62,6 +72,7 @@ class AssetDetailTitleRow @JvmOverloads constructor(
         name.layout(nameLeft, nameTop, nameLeft + name.measuredWidth, nameTop + name.measuredHeight)
 
         val inclusionLeft = name.right + nameParams.rightMargin + inclusionParams.leftMargin
+        if (inclusion.visibility == View.GONE) return
         val inclusionTop = contentTop + inclusionParams.topMargin +
             (contentBottom - contentTop - inclusionParams.topMargin - inclusionParams.bottomMargin -
                 inclusion.measuredHeight) / 2
