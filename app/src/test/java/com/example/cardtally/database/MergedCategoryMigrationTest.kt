@@ -7,7 +7,7 @@ class MergedCategoryMigrationTest {
     @Test fun everyReferencedLeafHasAnExplicitTargetUnderTheNewDirectory() {
         ReferencedCategoryCatalog.entries.filter { it.parent != null }.forEach { entry ->
             val target = requireNotNull(MergedCategoryMigration.target(entry.type, entry.parent!!, entry.name)) { entry.pathKey }
-            assertTrue(DefaultCategoryCatalog.entries.any { it.type == target.type && it.parent == null && it.name == target.parent })
+            assertTrue(CategoryCatalogV2.entries.any { it.type == target.type && it.parent == null && it.name == target.parent })
         }
     }
 
