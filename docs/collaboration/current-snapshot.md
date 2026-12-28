@@ -16,6 +16,6 @@
 
 ## 未验证与发布状态
 
-- R15 已完成隔离真机全量与 JVM 强制重跑；设备清单 14 组 435/435、JVM 406/406 均通过。verification Debug APK 不是正式签名 Release APK；GitHub Release workflow 的独立 JVM 门禁、签名 Release 构建与草稿核验仍须发布流程执行。
+- GitHub Actions Android Release run [52410083422](https://github.com/zhiwk/CardTally/actions/runs/52410083422) 对提交 `d1edfe29ee72c506cabf3b04378a18ece3d695b4` 成功：版本门禁、workflow JVM、签名 Release 构建与 APK 身份/签名/非 debug 检查通过。正式版 [v0.0.14](https://github.com/zhiwk/CardTally/releases/tag/v0.0.14) 已公开，tag 指向该提交；`cardtally-0.0.14.apk` 22,153,728 字节，SHA-256 `d4f9e533b32a96870550a5e6d5eb3be0756f24ed319a018ee297352ab2e2fade`，公开下载后与 `SHA256SUMS.txt` 匹配。
 - 本轮改动覆盖 AI 账单/目录/会话、AI 请求超时、统计周期及年月滚轮日历、账本资产/搜索排序、备份导入及相关 UI/稳定性回归。未调用真实 AI API；第三方服务行为、不同设备字体/IME/读屏及未被测试覆盖的交互仍不能由本轮通过结果推定。
 - 历史依据：[原快照](../archive/current-snapshot-history-2026-12.md)、[设备验证记录](../archive/2026-12-21-build-test-verification.md)。
