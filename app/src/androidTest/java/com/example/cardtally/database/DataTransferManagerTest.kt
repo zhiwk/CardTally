@@ -91,6 +91,10 @@ class DataTransferManagerTest {
         assertTrue(databaseHelper.isAssetAvailable(business, mainCash))
         assertEquals(setOf(mainCash, businessCash), databaseHelper.getAllAssets(business).map { it.id }.toSet())
         assertEquals(30_000L, databaseHelper.getTotalAssetsMinor())
+        val sharedLedgerRows = databaseHelper.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM ledger_shared_ledgers", null
+        ).use { it.moveToFirst(); it.getInt(0) }
+        assertEquals(0, sharedLedgerRows)
         assertAvailabilityTablesEmpty()
     }
 
@@ -104,7 +108,7 @@ class DataTransferManagerTest {
                 .put("ledgers", JSONArray()
                     .put(JSONObject().put("id", 1).put("name", "Legacy main"))
                     .put(JSONObject().put("id", 2).put("name", "Legacy other")))
-                .put("assets", JSONArray(
+                .put("assets", JSONArray().put(
                     JSONObject().put("id", 10).put("ledger_id", 1).put("name", "Cash")
                         .put("amount", 5000).put("type", 0)))
                 .put("ledger_asset_policy", JSONArray()
@@ -139,17 +143,25 @@ class DataTransferManagerTest {
         context.deleteDatabase("CardTally.db")
 
         val imported = DataTransferManager(context).use { it.importJson(json) }
+        assertEquals(1, imported.ledgers)
         assertEquals(2, imported.assets)
         val verificationHelper = DatabaseHelper(context)
         try {
             val restoredLedgers = verificationHelper.getLedgers().associateBy { it.name }
+            assertEquals(2, restoredLedgers.size)
             val restoredOther = restoredLedgers.getValue("Other").id
             val restoredMaster = verificationHelper.getMasterLedgerId()
             val restoredCash = verificationHelper.getAllAssets().single { it.name == "Cash" }.id
             val restoredBank = verificationHelper.getAllAssets().single { it.name == "Bank" }.id
             assertTrue(verificationHelper.isAssetAvailable(restoredOther, restoredCash))
-            assertTrue(verificationHelper.isAssetAvailable(restoredMaster, restoredBank))
+            assertTrue(
+                "Restored bank availability mismatch; master=$restoredMaster, other=$restoredOther, " +
+                    "bank=$restoredBank, policies=${availabilityRows(verificationHelper)}",
+                verificationHelper.isAssetAvailable(restoredMaster, restoredBank)
+            )
             assertFalse(verificationHelper.isAssetAvailable(restoredOther, restoredBank))
+            assertFalse(verificationHelper.getLedgerIncludesFutureAssets(restoredOther))
+            assertFalse(verificationHelper.isAssetLedgerScopeAll(restoredBank))
             assertEquals(13_000L, verificationHelper.getTotalAssetsMinor())
         } finally {
             verificationHelper.close()
@@ -199,6 +211,23 @@ class DataTransferManagerTest {
                 if (it.moveToFirst()) it.getInt(0) else 0
             }
             assertEquals("$table should be empty", 0, count)
+        }
+    }
+
+    private fun availabilityRows(helper: DatabaseHelper): String {
+        val db = helper.readableDatabase
+        return listOf(
+            "ledger_asset_policy", "ledger_asset_allow", "asset_ledger_policy",
+            "asset_ledger_allow", "ledger_asset_override"
+        ).joinToString("; ") { table ->
+            val rows = db.rawQuery("SELECT * FROM $table ORDER BY 1, 2", null).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add((0 until cursor.columnCount).joinToString(",") { cursor.getString(it) })
+                    }
+                }
+            }
+            "$table=$rows"
         }
     }
 }

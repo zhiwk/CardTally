@@ -45,8 +45,11 @@ class AiRecordEngineTest {
     }
     private fun plan(name: String, args: JSONObject): AiRecordEngine.Plan =
         engine.prepare(RecordToolProtocol.Call("call", name, args.toString()))
-    private fun register(plan: AiRecordEngine.Plan): String = UUID.randomUUID().toString().also {
-        AiRecordAuditStore(db.writableDatabase).propose(it, 1, db.getCurrentLedger()!!.id,
+    private fun register(
+        plan: AiRecordEngine.Plan,
+        ledgerId: Long = db.getCurrentLedger()!!.id
+    ): String = UUID.randomUUID().toString().also {
+        AiRecordAuditStore(db.writableDatabase).propose(it, 1, ledgerId,
             "https://service.example", "test-model", plan.call.name, plan.targetId, plan.fingerprint)
     }
     private fun execute(name: String, args: JSONObject): JSONObject {
@@ -139,8 +142,11 @@ class AiRecordEngineTest {
 
     @Test fun archivedLedgerDelete_isRejectedByWriteTransactionWithoutChangingBillOrBalance() {
         val archivedLedgerId = db.addLedger("AI archived ledger")
-        val id = DatabaseHelper(context, archivedLedgerId).use { scoped ->
-            scoped.addRecord(
+        val scoped = DatabaseHelper(context, archivedLedgerId)
+        try {
+            val scopedEngine = AiRecordEngine(context, scoped) { clock }
+            engine = scopedEngine
+            val id = scoped.addRecord(
                 Record(
                     date = "2026-10-04",
                     amount = 10.0,
@@ -151,21 +157,24 @@ class AiRecordEngineTest {
                     assetSource = "Test wallet"
                 )
             )
-        }
-        assertTrue(id > 0L)
-        assertEquals(90.0, balance(), 0.0)
-        assertTrue(db.archiveLedger(archivedLedgerId))
+            assertTrue(id > 0L)
+            assertEquals(90.0, balance(), 0.0)
 
-        val proposal = plan("delete_record", JSONObject().put("record_id", id))
-        val operationId = register(proposal)
-        val error = assertThrows(AiRecordEngine.RecordDeleteBlockedException::class.java) {
-            engine.execute(proposal, operationId)
+            val proposal = plan("delete_record", JSONObject().put("record_id", id))
+            assertNotNull("active-ledger delete proposal exists before archival", proposal.preview)
+            val operationId = register(proposal, archivedLedgerId)
+
+            assertTrue(db.archiveLedger(archivedLedgerId))
+            assertThrows(IllegalArgumentException::class.java) {
+                scopedEngine.execute(proposal, operationId)
+            }
+            assertNotNull(scoped.getRecordById(id))
+            assertEquals(90.0, balance(), 0.0)
+            assertEquals(0, db.getLedgerRecordCount(db.getDefaultLedgerId()))
+            assertEquals(1, db.getLedgerRecordCount(archivedLedgerId))
+        } finally {
+            scoped.close()
         }
-        assertEquals(DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_LEDGER, error.reason)
-        assertNotNull(db.getRecordById(id))
-        assertEquals(90.0, balance(), 0.0)
-        assertEquals(0L, db.getLedgerRecordCount(db.getDefaultLedgerId()))
-        assertEquals(1, db.getLedgerRecordCount(archivedLedgerId))
     }
 
     @Test fun archivedAssetIsAbsentFromAiChoicesAndRestoreFollowsLedgerFuturePolicy() {

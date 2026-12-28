@@ -10,7 +10,6 @@ import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONException
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 sealed class ApiModelsResult {
     data class Success(
@@ -26,19 +25,26 @@ sealed class ApiModelsResult {
 
 class ApiModelClient {
     private val client = OkHttpClient.Builder()
-        .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
     /** Only called by explicit model-list/window-fetch buttons; no conversation or financial data is sent. */
-    fun fetch(endpoints: ApiEndpoints, apiKey: String, callback: (ApiModelsResult) -> Unit): Call {
+    fun fetch(
+        endpoints: ApiEndpoints,
+        apiKey: String,
+        timeouts: AiRequestTimeouts = AiRequestTimeoutPolicy.DEFAULTS,
+        callback: (ApiModelsResult) -> Unit
+    ): Call {
         AppDiagnostics.event(DiagnosticEvent.AI_MODELS, DiagnosticOutcome.STARTED)
         val request = Request.Builder().url(endpoints.models)
             .header("Authorization", "Bearer ${apiKey.trim()}")
             .header("Accept", "application/json")
             .get().build()
-        return client.newCall(request).also { call ->
+        val requestClient = AiRequestTimeoutPolicy.applyTo(
+            client, AiRequestTimeoutPolicy.normalizeStored(timeouts)
+        )
+        return requestClient.newCall(request).also { call ->
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     AppDiagnostics.event(DiagnosticEvent.AI_MODELS,

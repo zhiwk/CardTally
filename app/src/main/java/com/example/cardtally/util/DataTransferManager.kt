@@ -69,28 +69,17 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
 
     internal fun importLegacy(root: JSONObject): ImportResult {
         validateLegacyPreferences(root)
+        validateLegacyLedgers(root)
         val tables = root.getJSONObject("tables")
         val ledgerRows = rows(tables, "ledgers")
-        require(ledgerRows.isNotEmpty()) { "Backup has no ledger" }
         if (root.optInt("version", 1) >= JSON_VERSION) {
             require(ledgerRows.all { it.has("archived_at") }) { "Missing ledger archive state" }
             require(rows(tables, "recurring_records").all { it.has("archive_was_enabled") }) {
                 "Missing recurring archive state"
             }
         }
-        require(ledgerRows.any { !it.has("archived_at") || it.isNull("archived_at") }) {
-            "Backup has no active ledger"
-        }
         val sourceId = root.optString("sourceId").takeIf { it.isNotBlank() } ?: legacySourceId(root)
         val legacySourceLedgerIds = rows(tables, "ledgers").map { it.optLong("id", 0L) }.filter { it > 0L }.toSet()
-        if (root.optInt("version", 1) < 2 && legacySourceLedgerIds.isNotEmpty()) {
-            rows(tables, "ledger_shared_ledgers").forEach { row ->
-                require(
-                    row.optLong("ledger_id", 0L) in legacySourceLedgerIds &&
-                        row.optLong("source_ledger_id", 0L) in legacySourceLedgerIds
-                ) { "Missing legacy asset-group ledger mapping" }
-            }
-        }
         val db = databaseHelper.writableDatabase
         val ledgerMap = mutableMapOf<Long, Long>()
         val categoryMap = mutableMapOf<Long, Long>()
@@ -113,10 +102,10 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 if (oldId <= 0L) return@forEach
                 val name = row.optString("name").ifBlank { "导入账本" }
                 val incomingArchived = row.has("archived_at") && !row.isNull("archived_at")
+                val archivedPredicate = if (incomingArchived) "archived_at IS NOT NULL" else "archived_at IS NULL"
                 val existing = db.rawQuery(
-                    "SELECT id FROM ledgers WHERE name = ? AND subtitle = ? " +
-                        "AND (archived_at IS NOT NULL) = ? LIMIT 1",
-                    arrayOf(name, row.optString("subtitle"), if (incomingArchived) "1" else "0")
+                    "SELECT id FROM ledgers WHERE name = ? AND subtitle = ? AND $archivedPredicate LIMIT 1",
+                    arrayOf(name, row.optString("subtitle"))
                 ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
                 val id = existing.takeIf { it > 0 } ?: db.insertOrThrow(
                     "ledgers", null, values(row, setOf("id"), columns(db, "ledgers"))
@@ -262,16 +251,8 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 }
             }
 
-            rows(tables, "ledger_shared_ledgers").forEach { row ->
-                val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: return@forEach
-                val source = ledgerMap[row.optLong("source_ledger_id", 0L)] ?: return@forEach
-                db.execSQL("INSERT OR IGNORE INTO ledger_shared_ledgers(shared_ledger_id, shared_source_ledger_id) VALUES (?, ?)", arrayOf(ledger, source))
-            }
-            rows(tables, "ledger_shared_assets").forEach { row ->
-                val ledger = ledgerMap[row.optLong("ledger_id", 0L)] ?: return@forEach
-                val asset = assetMap[row.optLong("asset_id", 0L)] ?: return@forEach
-                db.execSQL("INSERT OR IGNORE INTO ledger_shared_assets(shared_ledger_id, shared_asset_id) VALUES (?, ?)", arrayOf(ledger, asset))
-            }
+            // Legacy asset-group links are not part of the current global-asset model.
+            // Old JSON versions must not recreate those restrictions or stale relations.
             // Old JSON versions stored asset-group isolation. Only new-format backups restore
             // deliberate availability policies; older backups default to all ledgers.
             if (root.optInt("version", 1) >= GLOBAL_AVAILABILITY_DEFAULT_VERSION) {
@@ -307,7 +288,7 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
             db.endTransaction()
         }
         writePreferences(root.optJSONObject("preferences"), ledgerMap, assetMap)
-        AiAssistantSettingsHelper.clearTextDirectoryConsent(context)
+        AiAssistantSettingsHelper.clearLegacyTextDirectoryConsent(context)
         return ImportResult(ledgerCount, categoryCount, assetCount, recordCount, recurringCount, sessionCount, skipped)
     }
 
@@ -544,7 +525,20 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 for (index in 0 until rows.length()) rows.getJSONObject(index)
             }
             validateLegacyPreferences(root)
+            validateLegacyLedgers(root)
             return root
+        }
+
+        /** Every exported JSON version, including v1, carried the ledgers table. */
+        private fun validateLegacyLedgers(root: JSONObject) {
+            val tables = root.getJSONObject("tables")
+            val ledgerArray = tables.optJSONArray("ledgers")
+            val ledgerRows = if (ledgerArray == null) emptyList() else
+                (0 until ledgerArray.length()).map { ledgerArray.getJSONObject(it) }
+            require(ledgerRows.isNotEmpty()) { "Backup has no ledger" }
+            require(ledgerRows.any { !it.has("archived_at") || it.isNull("archived_at") }) {
+                "Backup has no active ledger"
+            }
         }
 
         private fun validateLegacyPreferences(root: JSONObject) {

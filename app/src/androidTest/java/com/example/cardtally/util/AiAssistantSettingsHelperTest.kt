@@ -12,6 +12,8 @@ import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.AiChatMessage
 import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.network.AiThinkingEffort
+import com.example.cardtally.network.AiRequestTimeoutPolicy
+import com.example.cardtally.network.AiRequestTimeouts
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.testing.IsolatedTestGuard
 import org.junit.Assert.assertFalse
@@ -57,62 +59,45 @@ class AiAssistantSettingsHelperTest {
     }
 
     @Test
-    fun directoryPreferenceDefaultsOnButServiceLedgerConsentIsSeparateAndNotRestorable() {
-        val originalLedgerId = LedgerSession.getCurrentId(context)
+    fun directoryPreferenceDefaultsOnAndToolSwitchIsTheOtherGate() {
         assertTrue(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
-        val config = MiniMaxConfig(
-            apiKey = "test-only",
-            model = "test-model",
-            requestUrl = "https://example.invalid/v1/chat/completions"
-        )
-        assertEquals("https://example.invalid", AiAssistantSettingsHelper.serviceDestinationLabel(config))
+        assertFalse(AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context))
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
-        assertNull(AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L))
-        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, true)
-        assertEquals(true, AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L))
-
-        val changedService = config.copy(model = "other-test-model")
-        assertNull(
-            "a service change requires a new affirmative disclosure",
-            AiAssistantSettingsHelper.textDirectoryConsentDecision(context, changedService, 7L)
-        )
+        assertTrue(AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context))
         assertEquals(
             "boolean",
             expectedPreferenceType("ai_assistant_settings_prefs", "text_directory_sharing")
         )
         assertNull(expectedPreferenceType("ai_assistant_settings_prefs", "text_directory_consent_state"))
 
-        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, false)
-        assertFalse(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
-        assertEquals(false, AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L))
-        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
-        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, true)
-        LedgerSession.setCurrentId(context, 8L)
-        assertNull(
-            "changing the current ledger invalidates the disclosure",
-            AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L)
-        )
-        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 7L, true)
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, false)
+        assertFalse(AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context))
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, false)
-        assertFalse(
-            "revoking bill tools also invalidates directory consent",
-            AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 7L) == true
-        )
-        LedgerSession.setCurrentId(context, originalLedgerId ?: 1L)
+        assertFalse(AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context))
     }
 
     @Test
-    fun directoryConsentIsInvalidatedWhenLedgerAccountScopeChanges() {
-        val config = MiniMaxConfig(
-            apiKey = "test-only",
-            model = "test-model",
-            requestUrl = "https://example.invalid/v1/chat/completions"
+    fun legacyPerServiceConsentCannotGrantOrBlockCurrentPreference() {
+        val preferences = context.getSharedPreferences(
+            "ai_assistant_settings_prefs", Context.MODE_PRIVATE
         )
+        preferences.edit()
+            .putString("text_directory_consent_state", "declined")
+            .putString("text_directory_consent_scope", "stale-scope")
+            .commit()
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
-        AiAssistantSettingsHelper.saveTextDirectoryConsent(context, config, 9L, true, "accounts-a")
+        assertTrue(
+            "old per-service declines do not override the default-on preference",
+            AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context)
+        )
 
-        assertEquals(true, AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 9L, "accounts-a"))
-        assertNull(AiAssistantSettingsHelper.textDirectoryConsentDecision(context, config, 9L, "accounts-b"))
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, false)
+        assertFalse(
+            "explicitly turning sharing off revokes regardless of legacy grant",
+            AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context)
+        )
+        assertNull(preferences.getString("text_directory_consent_state", null))
+        assertNull(preferences.getString("text_directory_consent_scope", null))
     }
 
     @Test
@@ -174,6 +159,41 @@ class AiAssistantSettingsHelperTest {
         prefs.edit().putInt("auto_archive_days", 0).commit()
         assertEquals(AiChatArchivePolicy.DEFAULT_DAYS,
             AiAssistantSettingsHelper.getAutoArchiveSettings(context).days)
+    }
+
+    @Test
+    fun aiRequestTimeouts_defaultPersistIndependentlyRejectInvalidAndRecoverCorruptValues() {
+        assertEquals(AiRequestTimeoutPolicy.DEFAULTS, AiAssistantSettingsHelper.getAiRequestTimeouts(context))
+        val custom = AiRequestTimeouts(20, 240, 45, 300)
+        assertTrue(AiAssistantSettingsHelper.saveAiRequestTimeouts(context, custom))
+        assertEquals(custom, AiAssistantSettingsHelper.getAiRequestTimeouts(context))
+        listOf(
+            custom.copy(connectSeconds = 0),
+            custom.copy(readSeconds = AiRequestTimeoutPolicy.MAX_SECONDS + 1),
+            custom.copy(writeSeconds = -1),
+            custom.copy(callSeconds = 0)
+        ).forEach { invalid ->
+            assertFalse(AiAssistantSettingsHelper.saveAiRequestTimeouts(context, invalid))
+        }
+        assertEquals(custom, AiAssistantSettingsHelper.getAiRequestTimeouts(context))
+
+        val prefs = context.getSharedPreferences("ai_assistant_settings_prefs", Context.MODE_PRIVATE)
+        assertEquals("int", expectedPreferenceType("ai_assistant_settings_prefs", "ai_connect_timeout_seconds"))
+        assertEquals("int", expectedPreferenceType("ai_assistant_settings_prefs", "ai_read_timeout_seconds"))
+        assertEquals("int", expectedPreferenceType("ai_assistant_settings_prefs", "ai_write_timeout_seconds"))
+        assertEquals("int", expectedPreferenceType("ai_assistant_settings_prefs", "ai_call_timeout_seconds"))
+
+        prefs.edit().putInt("ai_connect_timeout_seconds", Int.MAX_VALUE)
+            .putInt("ai_read_timeout_seconds", 0).commit()
+        assertEquals(
+            AiRequestTimeouts(
+                AiRequestTimeoutPolicy.DEFAULTS.connectSeconds,
+                AiRequestTimeoutPolicy.DEFAULTS.readSeconds,
+                custom.writeSeconds,
+                custom.callSeconds
+            ),
+            AiAssistantSettingsHelper.getAiRequestTimeouts(context)
+        )
     }
 
     @Test

@@ -5,6 +5,8 @@
     <dimen name="card_corner_radius_medium">12dp</dimen>
     <dimen name="card_corner_radius_large">16dp</dimen>
     <dimen name="card_corner_radius_xlarge">24dp</dimen>
+    <dimen name="period_wheel_item_height">48dp</dimen>
+    <dimen name="period_wheel_edge_padding">56dp</dimen>
     
     <!-- 卡片阴影 -->
     <dimen name="card_elevation_none">0dp</dimen>

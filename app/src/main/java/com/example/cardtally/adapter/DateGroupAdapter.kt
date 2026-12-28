@@ -32,7 +32,8 @@ class DateGroupAdapter(
      */
     private val showAssetRoute: Boolean = true,
     private var categoryPathsById: Map<Long, String> = emptyMap(),
-    private var assetNamesById: Map<Long, String> = emptyMap()
+    private var assetNamesById: Map<Long, String> = emptyMap(),
+    private var showDateTotals: Boolean = true
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
@@ -84,7 +85,7 @@ class DateGroupAdapter(
         var currentPosition = 0
         for (dateGroup in dateGroups) {
             if (position == currentPosition) {
-                (holder as DateHeaderViewHolder).bind(dateGroup)
+                (holder as DateHeaderViewHolder).bind(dateGroup, showDateTotals)
                 return
             }
             currentPosition++
@@ -123,10 +124,12 @@ class DateGroupAdapter(
     fun updateDateGroups(
         newDateGroups: List<DateGroup>,
         categoryPathsById: Map<Long, String> = this.categoryPathsById,
-        assetNamesById: Map<Long, String> = this.assetNamesById
+        assetNamesById: Map<Long, String> = this.assetNamesById,
+        showDateTotals: Boolean = this.showDateTotals
     ) {
         this.categoryPathsById = categoryPathsById
         this.assetNamesById = assetNamesById
+        this.showDateTotals = showDateTotals
         dateGroups = newDateGroups
         notifyDataSetChanged()
     }
@@ -247,8 +250,10 @@ class DateGroupAdapter(
         private val textDate: TextView = itemView.findViewById(R.id.text_date)
         private val textDateTotal: TextView = itemView.findViewById(R.id.text_date_total)
 
-        fun bind(dateGroup: DateGroup) {
+        fun bind(dateGroup: DateGroup, showTotals: Boolean) {
             textDate.text = LedgerDisplayHelper.formatDateHeader(dateGroup.date)
+            textDateTotal.visibility = if (showTotals) View.VISIBLE else View.GONE
+            if (!showTotals) return
             val expense = dateGroup.records.filter { it.type == 0 }.sumOf { it.amount }
             val income = dateGroup.records.filter { it.type == 1 }.sumOf { it.amount }
             textDateTotal.text = itemView.context.getString(

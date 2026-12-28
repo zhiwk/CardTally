@@ -68,7 +68,8 @@ class BackupArchiveManagerTest {
         prefs.edit().putBoolean("enabled", false).commit()
         try {
             val json = """{"format":"cardtally-json","version":1,
-                "tables":{"assets":[{"id":1,"name":"Legacy wallet","amount":1234,"type":0}]},
+                "tables":{"ledgers":[{"id":1,"name":"Legacy ledger"}],
+                    "assets":[{"id":1,"ledger_id":1,"name":"Legacy wallet","amount":1234,"type":0}]},
                 "preferences":{"legacy_inspection_test":{"enabled":true}}}"""
             fun inspect() = json.byteInputStream().buffered().use { manager.inspectLocal(it) }
             assertTrue(inspect() is BackupArchiveManager.LocalBackup.Legacy)
@@ -87,12 +88,15 @@ class BackupArchiveManagerTest {
     @Test fun unrelatedOrMalformedFilesNeverBecomeLegacyMergeCandidates() {
         val manager = BackupArchiveManager(context)
         val header = """"format":"cardtally-json","version":1"""
-        listOf("", "not a backup", "{}", """{"tables":{"assets":[]}}""",
+        val inputs = listOf("", "not a backup", "{}", """{"tables":{"assets":[]}}""",
+            """{$header,"tables":{"assets":[]}}""",
+            """{$header,"tables":{"ledgers":[]}}""",
             """{"format":"cardtally-json","version":2,"tables":{"assets":[]}}""",
             """{$header,"tables":{}}""", """{$header,"tables":{"unknown":[]}}""",
             """{$header,"tables":{"assets":{}}}""", """{$header,"tables":{"assets":[1]}}""",
-            """{$header,"tables":{"assets":[]}} trailing""").forEach { input ->
-            assertThrows(Exception::class.java) {
+            """{$header,"tables":{"assets":[]}} trailing""")
+        inputs.forEachIndexed { index, input ->
+            assertThrows("legacy input[$index] was accepted", Exception::class.java) {
                 input.byteInputStream().buffered().use { manager.inspectLocal(it) }
             }
         }
@@ -114,7 +118,8 @@ class BackupArchiveManagerTest {
     @Test fun legacyPreferenceTypesAreCheckedBeforeInspectionAndBeforeAnyWrites() {
         val manager = BackupArchiveManager(context)
         val root = JSONObject("""{"format":"cardtally-json","version":1,
-            "tables":{"assets":[{"id":1,"name":"Wallet","amount":1234,"type":0}]}}""")
+            "tables":{"ledgers":[{"id":1,"name":"Wallet ledger"}],
+                "assets":[{"id":1,"ledger_id":1,"name":"Wallet","amount":1234,"type":0}]}}""")
         val invalid = listOf(
             Triple("ai_assistant_settings_prefs", "ai_assistant_enabled", "false"),
             Triple("ai_assistant_settings_prefs", "active_session_id", "1"),
@@ -152,7 +157,8 @@ class BackupArchiveManagerTest {
         try {
             quickAddPrefs.edit().clear().commit()
             val validRoot = JSONObject("""{"format":"cardtally-json","version":1,
-                "tables":{"assets":[]},"preferences":{"quick_add_prefs":{
+                "tables":{"ledgers":[{"id":1,"name":"Ledger"}],"assets":[]},
+                "preferences":{"quick_add_prefs":{
                     "quick_add_enabled":true,"startup_destination":"add_record"}}}""")
             val validApproved = validRoot.toString().byteInputStream().buffered().use {
                 manager.inspectLocal(it) as BackupArchiveManager.LocalBackup.Legacy
@@ -171,7 +177,7 @@ class BackupArchiveManagerTest {
     @Test fun legacyBackupWithOldRetainedTargetPreferenceRestoresAndAutoTargetIgnoresIt() {
         val manager = BackupArchiveManager(context)
         val root = JSONObject("""{"format":"cardtally-json","version":1,
-            "tables":{"assets":[]},
+            "tables":{"ledgers":[{"id":1,"name":"Ledger"}],"assets":[]},
             "preferences":{"ai_assistant_settings_prefs":{
                 "context_window_tokens":64000,
                 "compression_trigger_percent":70,
@@ -187,7 +193,8 @@ class BackupArchiveManagerTest {
     }
 
     @Test fun typedAndLegacyTransfersCannotRestoreDirectoryAuthorization() {
-        val payload = """{"format":"cardtally-json","version":1,"tables":{"assets":[]},
+        val payload = """{"format":"cardtally-json","version":1,
+            "tables":{"ledgers":[{"id":1,"name":"Ledger"}],"assets":[]},
             "preferences":{"ai_assistant_settings_prefs":{
                 "text_directory_consent_state":"granted",
                 "text_directory_consent_scope":"forged-scope"}}}"""
@@ -195,7 +202,7 @@ class BackupArchiveManagerTest {
             DataTransferManager.parseLegacyBackup(payload)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            BackupArchiveManager(context).inspectLocal(payload.byteInputStream())
+            BackupArchiveManager(context).inspectLocal(java.io.BufferedInputStream(payload.byteInputStream()))
         }
     }
 
@@ -208,7 +215,8 @@ class BackupArchiveManagerTest {
             settings.edit().remove("week_start_day").commit()
             ledger.edit().remove("current_ledger_id").commit()
             DataTransferManager(context).use {
-                it.importJson("""{"format":"cardtally-json","version":1,"tables":{"assets":[]},
+                it.importJson("""{"format":"cardtally-json","version":1,
+                    "tables":{"ledgers":[{"id":1,"name":"Ledger"}],"assets":[]},
                     "preferences":{"cardtally_preferences":{"week_start_day":2},
                     "ledger_session":{"current_ledger_id":7}}}""")
             }
@@ -383,7 +391,10 @@ class BackupArchiveManagerTest {
         restore(second)
         assertEquals(4, count("asset_balance_events")) // one unrelated event plus three imported ones
         DatabaseHelper(context).use { helper ->
-            val ledger = helper.readableDatabase.rawQuery("SELECT ledger_id FROM assets WHERE name = 'Wallet'", null).use {
+            val ledger = helper.readableDatabase.rawQuery(
+                "SELECT ledger_id FROM ai_chat_sessions WHERE title = 'Ledger history' ORDER BY id LIMIT 1",
+                null
+            ).use {
                 check(it.moveToFirst()); it.getLong(0)
             }
             val wallet = DatabaseHelper(context, ledger).use { it.getAllAssets().single { asset -> asset.name == "Wallet" } }

@@ -182,7 +182,11 @@ class DatabaseHelperRecordDeletionTest {
         assertEquals(500.0, activeAssetAmount(assetId), 0.0)
         assertTrue(databaseHelper.undoRecordDeletion(token, DELETED_AT + 1))
 
-        assertEquals(ledgerId, databaseHelper.getRecordById(recordId)?.ledgerId)
+        DatabaseHelper(context, ledgerId).use { scoped ->
+            val restored = scoped.getRecordById(recordId)
+            assertTrue(restored != null)
+            assertEquals(ledgerId, restored?.ledgerId)
+        }
         assertEquals(425.0, activeAssetAmount(assetId), 0.0)
     }
 

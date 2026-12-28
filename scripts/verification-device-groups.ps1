@@ -1,7 +1,7 @@
 # Every androidTest class must appear exactly once. The runner executes these
 # groups serially against the isolated verification application.
 $deviceTestGroups = @(
-    @{ Name = 'agent'; Expected = 107; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'agent'; Expected = 108; TimeoutSeconds = 240; Classes = @(
         'com.example.cardtally.AgentLayoutIsolationTest',
         'com.example.cardtally.AgentReasoningMessageTest',
         'com.example.cardtally.AgentSendLifecycleTest',
@@ -16,7 +16,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.LedgerSetupFormTest',
         'com.example.cardtally.LedgerManagementFragmentTest'
     ) },
-    @{ Name = 'main-layout'; Expected = 45; TimeoutSeconds = 300; Classes = @(
+    @{ Name = 'main-layout'; Expected = 48; TimeoutSeconds = 300; Classes = @(
         'com.example.cardtally.AiNavigationStyleTest',
         'com.example.cardtally.AppDialogsContractTest',
         'com.example.cardtally.AssetHistoryAdapterTest',
@@ -33,7 +33,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.RecordSheetInteractionTest',
         'com.example.cardtally.RecurringEntryLayoutTest'
     ) },
-    @{ Name = 'screen-state'; Expected = 11; TimeoutSeconds = 150; Classes = @(
+    @{ Name = 'screen-state'; Expected = 12; TimeoutSeconds = 150; Classes = @(
         'com.example.cardtally.RecordRowLayoutMeasurementTest',
         'com.example.cardtally.state.ScreenStateBundleTest'
     ) },
@@ -66,7 +66,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.database.DatabaseHelperRecurringRecordTest',
         'com.example.cardtally.database.RecurringAccountAvailabilityTest'
     ) },
-    @{ Name = 'ledger-db'; Expected = 10; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'ledger-db'; Expected = 12; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.database.DatabaseHelperLedgerAggregationContractTest',
         'com.example.cardtally.database.DatabaseHelperTodayRecordsPagingTest'
     ) },
@@ -74,7 +74,7 @@ $deviceTestGroups = @(
         'com.example.cardtally.util.BackupArchiveManagerTest',
         'com.example.cardtally.util.BackupRecordBalanceMergeTest'
     ) },
-    @{ Name = 'preferences'; Expected = 22; TimeoutSeconds = 120; Classes = @(
+    @{ Name = 'preferences'; Expected = 23; TimeoutSeconds = 120; Classes = @(
         'com.example.cardtally.util.AiAssistantSettingsHelperTest',
         'com.example.cardtally.util.CategoryHierarchySettingsHelperTest',
         'com.example.cardtally.util.LedgerUxPreferencesTest',

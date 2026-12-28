@@ -136,6 +136,146 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:layout_marginBottom="8dp"
+                android:text="@string/ai_timeout_section"
+                android:textColor="?attr/colorOnSurface"
+                android:textSize="14sp" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_surface"
+                android:orientation="vertical"
+                android:padding="16dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ai_timeout_hint"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp"
+                    android:lineSpacingExtra="4dp" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:labelFor="@id/edit_ai_connect_timeout"
+                    android:text="@string/ai_timeout_connect_label"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="14sp" />
+                <EditText
+                    android:id="@+id/edit_ai_connect_timeout"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_input_surface"
+                    android:hint="@string/ai_timeout_range_hint"
+                    android:inputType="number"
+                    android:importantForAutofill="no"
+                    android:minHeight="52dp"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="12dp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:labelFor="@id/edit_ai_read_timeout"
+                    android:text="@string/ai_timeout_read_label"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="14sp" />
+                <EditText
+                    android:id="@+id/edit_ai_read_timeout"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_input_surface"
+                    android:hint="@string/ai_timeout_range_hint"
+                    android:inputType="number"
+                    android:importantForAutofill="no"
+                    android:minHeight="52dp"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="12dp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:labelFor="@id/edit_ai_write_timeout"
+                    android:text="@string/ai_timeout_write_label"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="14sp" />
+                <EditText
+                    android:id="@+id/edit_ai_write_timeout"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_input_surface"
+                    android:hint="@string/ai_timeout_range_hint"
+                    android:inputType="number"
+                    android:importantForAutofill="no"
+                    android:minHeight="52dp"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="12dp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:labelFor="@id/edit_ai_call_timeout"
+                    android:text="@string/ai_timeout_call_label"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="14sp" />
+                <EditText
+                    android:id="@+id/edit_ai_call_timeout"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_input_surface"
+                    android:hint="@string/ai_timeout_range_hint"
+                    android:inputType="number"
+                    android:importantForAutofill="no"
+                    android:minHeight="52dp"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="12dp"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/button_save_ai_timeouts"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:minHeight="52dp"
+                        android:text="@string/ai_timeout_save"
+                        android:textAllCaps="false"
+                        android:textColor="?attr/colorOnSurface"
+                        app:strokeColor="?attr/colorOutline"
+                        app:cornerRadius="12dp" />
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/button_reset_ai_timeouts"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:minHeight="52dp"
+                        android:text="@string/ai_timeout_reset"
+                        android:textAllCaps="false"
+                        android:textColor="?attr/colorOnSurface"
+                        app:cornerRadius="12dp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:layout_marginBottom="8dp"
                 android:text="@string/ai_auto_archive_section"
                 android:textColor="?attr/colorOnSurface"
                 android:textSize="14sp" />

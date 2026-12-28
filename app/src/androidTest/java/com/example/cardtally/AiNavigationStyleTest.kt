@@ -541,15 +541,21 @@ class AiNavigationStyleTest {
                 activity.onBackPressedDispatcher.onBackPressed()
             }
             instrumentation.waitForIdleSync()
+            var returnedLedgerActivity: MainActivity? = null
             scenario.onActivity { activity ->
                 assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is LedgerFragment)
                 assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.nav_shell).visibility)
                 val nav = activity.findViewById<BottomNavigationView>(R.id.bottom_navigation)
                 assertEquals(R.id.nav_ledger, nav.selectedItemId)
                 assertOnlyChecked(nav.menu, R.id.nav_ledger)
+                returnedLedgerActivity = activity
                 activity.onBackPressedDispatcher.onBackPressed()
-                assertTrue("Back from returned Ledger follows normal exit", activity.isFinishing)
             }
+            instrumentation.waitForIdleSync()
+            assertTrue(
+                "Back from returned Ledger follows normal exit",
+                requireNotNull(returnedLedgerActivity).isFinishing
+            )
         }
     }
 

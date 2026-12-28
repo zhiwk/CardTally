@@ -99,6 +99,54 @@ class DatabaseHelperAgentChatSessionTest {
         assertNull(databaseHelper.getAiChatSessionById(olderId)?.ledgerId)
         assertTrue(databaseHelper.bindAiChatSession(olderId, ledgerId))
         org.junit.Assert.assertFalse(databaseHelper.bindAiChatSession(olderId, otherLedger))
+
+        val firstMessage = databaseHelper.addAiChatSessionWithFirstMessage(
+            "延迟创建会话",
+            AiChatMessage(
+                sessionId = -101L,
+                role = AiChatRole.USER,
+                content = "第一次已发送",
+                createdAt = 6_000L
+            )
+        )
+        assertTrue(firstMessage.sessionId > 0L)
+        assertTrue(firstMessage.id > 0L)
+        assertEquals(
+            listOf("第一次已发送"),
+            databaseHelper.getAiChatMessages(firstMessage.sessionId).map { it.content }
+        )
+        assertEquals(
+            6_000L,
+            databaseHelper.getAiChatSessionById(firstMessage.sessionId)?.updatedAt
+        )
+
+        databaseHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_first_ai_message BEFORE INSERT ON ai_chat_messages " +
+                "BEGIN SELECT RAISE(ABORT, 'synthetic first-message failure'); END"
+        )
+        var failedAtomically = false
+        try {
+            databaseHelper.addAiChatSessionWithFirstMessage(
+                "不得留下空会话",
+                AiChatMessage(
+                    sessionId = -102L,
+                    role = AiChatRole.USER,
+                    content = "首条消息故障注入",
+                    createdAt = 7_000L
+                )
+            )
+        } catch (_: Exception) {
+            failedAtomically = true
+        } finally {
+            databaseHelper.writableDatabase.execSQL(
+                "DROP TRIGGER IF EXISTS fail_first_ai_message"
+            )
+        }
+        assertTrue(failedAtomically)
+        assertTrue(
+            "failed first-message insert rolls back its session row",
+            databaseHelper.getAiChatSessions().none { it.title == "不得留下空会话" }
+        )
     }
 
     @Test
@@ -106,6 +154,7 @@ class DatabaseHelperAgentChatSessionTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val selectedLedgerId = requireNotNull(databaseHelper.getCurrentLedger()).id
         val currentLedgerSession = databaseHelper.addAiChatSession("当前账本会话")
+        val legacyEmptySession = databaseHelper.addAiChatSession("旧空行", createdAt = 500L)
         databaseHelper.addAiChatMessage(AiChatMessage(
             sessionId = currentLedgerSession,
             role = AiChatRole.USER,
@@ -154,6 +203,9 @@ class DatabaseHelperAgentChatSessionTest {
             ordinary.single { it.session.id == otherLedgerSession }.lastMessage?.role
         )
         assertTrue(ordinary.none { it.session.id == archivedSession })
+        assertTrue("legacy empty rows are hidden from history, not deleted",
+            ordinary.none { it.session.id == legacyEmptySession })
+        assertNotNull(databaseHelper.getAiChatSessionById(legacyEmptySession))
         assertEquals(
             listOf(archivedSession),
             databaseHelper.getAiChatSessionPreviews(archived = true).map { it.session.id }
@@ -777,22 +829,34 @@ class DatabaseHelperAgentChatSessionTest {
             sessionId = sessionId, role = AiChatRole.USER, content = "留在原地", createdAt = 1_100L
         ))
         databaseHelper.close()
-        val legacy = SQLiteDatabase.openDatabase(
+        SQLiteDatabase.openDatabase(
             context.getDatabasePath("CardTally.db").path, null, SQLiteDatabase.OPEN_READWRITE
-        )
-        legacy.execSQL("ALTER TABLE ai_chat_sessions RENAME TO ai_chat_sessions_v47")
-        legacy.execSQL(
-            "CREATE TABLE ai_chat_sessions (" +
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, " +
-                "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ledger_id INTEGER)"
-        )
-        legacy.execSQL(
-            "INSERT INTO ai_chat_sessions (id, title, created_at, updated_at, ledger_id) " +
-                "SELECT id, title, created_at, updated_at, ledger_id FROM ai_chat_sessions_v47"
-        )
-        legacy.execSQL("DROP TABLE ai_chat_sessions_v47")
-        legacy.version = 46
-        legacy.close()
+        ).use { legacy ->
+            legacy.execSQL("ALTER TABLE ai_chat_sessions RENAME TO ai_chat_sessions_v47")
+            legacy.execSQL(
+                "CREATE TABLE ai_chat_sessions (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, " +
+                    "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ledger_id INTEGER)"
+            )
+            legacy.execSQL(
+                "INSERT INTO ai_chat_sessions (id, title, created_at, updated_at, ledger_id) " +
+                    "SELECT id, title, created_at, updated_at, ledger_id FROM ai_chat_sessions_v47"
+            )
+            legacy.execSQL("DROP TABLE ai_chat_sessions_v47")
+            listOf(
+                "ledger_asset_override",
+                "asset_ledger_allow",
+                "asset_ledger_policy",
+                "ledger_asset_allow",
+                "ledger_asset_policy"
+            ).forEach { table -> legacy.execSQL("DROP TABLE IF EXISTS $table") }
+            legacy.version = 46
+            DatabaseHelper(context).use { migrationHelper ->
+                migrationHelper.upgradeSyntheticDatabasePreservingDataForVerification(legacy, 46)
+            }
+            // SQLiteOpenHelper normally advances the version after onUpgrade succeeds.
+            legacy.version = 52
+        }
 
         databaseHelper = DatabaseHelper(context)
         val upgraded = requireNotNull(databaseHelper.getAiChatSessionById(sessionId))

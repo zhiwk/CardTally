@@ -11,6 +11,7 @@ import com.example.cardtally.diagnostics.AppDiagnostics
 import com.example.cardtally.diagnostics.DiagnosticEvent
 import com.example.cardtally.diagnostics.DiagnosticOutcome
 import com.example.cardtally.model.AiChatMessage
+import com.example.cardtally.model.AiChatRole
 import com.example.cardtally.model.AiChatSession
 import com.example.cardtally.model.AiChatSessionPreview
 import com.example.cardtally.model.Asset
@@ -143,6 +144,7 @@ class DatabaseHelper(
                 validator.validate(db, record, preservedAssetIds)
             },
             findRecord = ::getRecordByIdInternal,
+            findRecordForDeletion = recordReadRepository::getByIdForDeletion,
             recordFromCursor = ::createRecordFromCursor,
             recordValues = { record -> RecordSqlMapper.toContentValues(record, ledgerId(), RECORD_SQL_COLUMNS) },
             undoValues = ::createRecordDeletionUndoValues,
@@ -1053,6 +1055,10 @@ class DatabaseHelper(
 
     data class RecordListPage(val records: List<Record>, val nextCursor: RecordListCursor?)
 
+    data class SearchAmountCursor(val maxAmountMinor: Long, val date: String)
+
+    data class SearchAmountPage(val records: List<Record>, val nextCursor: SearchAmountCursor?)
+
     data class AssetHistoryCursor(val date: String, val kind: Int, val orderKey: Long, val tieKey: Long)
 
     data class AssetHistoryPage(val entries: List<AssetHistoryEntry>, val nextCursor: AssetHistoryCursor?)
@@ -1273,7 +1279,39 @@ class DatabaseHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         AppDiagnostics.event(DiagnosticEvent.DATABASE_UPGRADE, DiagnosticOutcome.STARTED)
-        schemaUpgradeManager.upgrade(db, oldVersion)
+        upgradeSchema(db, oldVersion, preserveVerificationData = false)
+    }
+
+    /**
+     * Test-only entry for a synthetic old database in the verification app sandbox.
+     * It runs the same retained-data migration sequence as a non-verification upgrade.
+     */
+    internal fun upgradeSyntheticDatabasePreservingDataForVerification(
+        db: SQLiteDatabase,
+        oldVersion: Int
+    ) {
+        check(BuildConfig.APPLICATION_ID.endsWith(".verification")) {
+            "Synthetic preserving upgrade is restricted to the verification sandbox"
+        }
+        check(db.isOpen)
+        check(db.path == appContext.getDatabasePath(DATABASE_NAME).absolutePath) {
+            "Synthetic database must be inside this verification app sandbox"
+        }
+        require(oldVersion in 1 until DATABASE_VERSION)
+        require(db.version == oldVersion) { "Synthetic database version must match the supplied old version" }
+        upgradeSchema(db, oldVersion, preserveVerificationData = true)
+    }
+
+    private fun upgradeSchema(
+        db: SQLiteDatabase,
+        oldVersion: Int,
+        preserveVerificationData: Boolean
+    ) {
+        if (preserveVerificationData) {
+            schemaUpgradeManager.upgradePreservingData(db, oldVersion)
+        } else {
+            schemaUpgradeManager.upgrade(db, oldVersion)
+        }
         if (oldVersion < 42) {
             ensureColumn(db, TABLE_AI_CHAT_MESSAGES, "local_only",
                 "ALTER TABLE $TABLE_AI_CHAT_MESSAGES ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0")
@@ -1550,9 +1588,12 @@ class DatabaseHelper(
                 "WHERE $COLUMN_RECORD_CATEGORY_ID = ? " +
                 "UNION ALL " +
                 "SELECT $COLUMN_RECORD_CATEGORY_ID FROM $TABLE_RECORD_DELETION_UNDO " +
-                "WHERE $COLUMN_RECORD_CATEGORY_ID = ? AND $COLUMN_UNDO_EXPIRES_AT > ?" +
+                "WHERE $COLUMN_RECORD_CATEGORY_ID = ? AND $COLUMN_UNDO_EXPIRES_AT > ? " +
+                "UNION ALL " +
+                "SELECT $COLUMN_RECURRING_CATEGORY_ID FROM $TABLE_RECURRING_RECORDS " +
+                "WHERE $COLUMN_RECURRING_CATEGORY_ID = ?" +
                 ") LIMIT 1",
-            arrayOf(id.toString(), id.toString(), System.currentTimeMillis().toString())
+            arrayOf(id.toString(), id.toString(), System.currentTimeMillis().toString(), id.toString())
         )
 
         cursor.use {
@@ -1633,10 +1674,11 @@ class DatabaseHelper(
 
     fun deleteRecord(
         id: Long,
-        deletedAtEpochMs: Long = System.currentTimeMillis()
+        deletedAtEpochMs: Long = System.currentTimeMillis(),
+        expectedLedgerId: Long? = null
     ): RecordDeletionResult =
         AppDiagnostics.operation(DiagnosticEvent.RECORD_DELETE, { it.isSuccess }) {
-            recordWriteRepository.delete(id, deletedAtEpochMs, RECORD_UNDO_WINDOW_MS)
+            recordWriteRepository.delete(id, deletedAtEpochMs, RECORD_UNDO_WINDOW_MS, expectedLedgerId)
         }
 
     private fun findCategoryId(
@@ -1823,7 +1865,6 @@ class DatabaseHelper(
         val db = readableDatabase
         ensureDefaultCategoriesForCurrentLedger(db)
         val categories = getCategoriesByTypeInternal(db, type)
-        db.close()
 
         return CategoryTreeOrdering.order(categories)
     }
@@ -1849,7 +1890,6 @@ class DatabaseHelper(
         val categories = mutableListOf<Category>()
         categories += getCategoriesByTypeInternal(db, 0)
         categories += getCategoriesByTypeInternal(db, 1)
-        db.close()
         return categories
     }
 
@@ -1884,6 +1924,17 @@ class DatabaseHelper(
         limit: Int = MAX_RECORD_QUERY_LIMIT
     ): RecordListPage = recordReadRepository.listPage(
         startDate, endDate, keyword, categoryId, after, descendingWithinDate, limit
+    )
+
+    fun getSearchAmountPage(
+        startDate: String? = null,
+        endDate: String? = null,
+        keyword: String? = null,
+        categoryId: Long? = null,
+        after: SearchAmountCursor? = null,
+        limit: Int = MAX_RECORD_QUERY_LIMIT
+    ): SearchAmountPage = recordReadRepository.searchAmountPage(
+        startDate, endDate, keyword, categoryId, after, limit
     )
 
     internal fun analyzeRecords(
@@ -2413,6 +2464,40 @@ class DatabaseHelper(
         createdAt: Long = System.currentTimeMillis(),
         updatedAt: Long = 0L
     ): Long = aiChatRepository.addSession(title, createdAt, updatedAt, currentLedgerId())
+
+    /** Creates a session and its first user message atomically; blank sessions never reach SQLite. */
+    fun addAiChatSessionWithFirstMessage(title: String, message: AiChatMessage): AiChatMessage {
+        require(title.isNotBlank())
+        require(message.sessionId <= 0L && message.role == AiChatRole.USER)
+        val targetLedgerId = currentLedgerId()
+        require(
+            LedgerSession.getCurrentId(appContext) == targetLedgerId &&
+                getLedgers().any { it.id == targetLedgerId }
+        )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            require(
+                currentLedgerId() == targetLedgerId &&
+                    LedgerSession.getCurrentId(appContext) == targetLedgerId
+            )
+            val createdAt = message.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val sessionId = aiChatRepository.addSession(
+                title.trim(),
+                createdAt,
+                0L,
+                targetLedgerId
+            )
+            check(sessionId > 0L) { "Could not create AI chat session" }
+            val scopedMessage = message.copy(sessionId = sessionId, createdAt = createdAt)
+            val messageId = aiChatRepository.addMessage(scopedMessage)
+            check(messageId > 0L) { "Could not persist first AI chat message" }
+            db.setTransactionSuccessful()
+            return scopedMessage.copy(id = messageId)
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     fun getAiChatSessions(archived: Boolean = false): List<AiChatSession> =
         aiChatRepository.getSessions(archived)

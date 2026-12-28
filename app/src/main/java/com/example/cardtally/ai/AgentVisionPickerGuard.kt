@@ -17,7 +17,7 @@ internal class AgentVisionPickerGuard {
 
     /** Refuses a second launch while a system picker result is still outstanding. */
     fun start(sessionId: Long, ledgerId: Long, generation: Long): Boolean {
-        if (target != null || sessionId <= 0L || ledgerId <= 0L) return false
+        if (target != null || sessionId == 0L || ledgerId <= 0L) return false
         target = Target(sessionId, ledgerId, generation)
         return true
     }
@@ -44,7 +44,7 @@ internal class AgentVisionPickerGuard {
     }
 
     fun restore(saved: Target?) {
-        target = saved?.takeIf { it.sessionId > 0L && it.ledgerId > 0L }
+        target = saved?.takeIf { it.sessionId != 0L && it.ledgerId > 0L }
     }
 
     fun restorePreviewGeneration(saved: Long) {

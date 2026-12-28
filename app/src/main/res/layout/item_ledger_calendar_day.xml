@@ -10,16 +10,16 @@
     <View
         android:id="@+id/day_fill_left"
         android:layout_width="match_parent"
-        android:layout_height="28dp"
-        android:layout_gravity="end|top"
+        android:layout_height="64dp"
+        android:layout_gravity="center"
         android:background="@color/surface_container_highest"
         android:visibility="gone" />
 
     <View
         android:id="@+id/day_fill_right"
         android:layout_width="match_parent"
-        android:layout_height="28dp"
-        android:layout_gravity="start|top"
+        android:layout_height="64dp"
+        android:layout_gravity="center"
         android:background="@color/surface_container_highest"
         android:visibility="gone" />
 
@@ -33,7 +33,7 @@
 
     <TextView
         android:id="@+id/text_day_value"
-        android:layout_width="32dp"
+        android:layout_width="28dp"
         android:layout_height="28dp"
         android:layout_gravity="center_horizontal|top"
         android:background="@drawable/bg_ledger_calendar_day_bubble"

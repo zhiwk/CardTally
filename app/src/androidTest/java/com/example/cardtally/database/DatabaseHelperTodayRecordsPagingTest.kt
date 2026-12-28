@@ -3,6 +3,7 @@
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.testing.IsolatedTestGuard
+import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Record
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -11,6 +12,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 
 @RunWith(AndroidJUnit4::class)
@@ -128,6 +132,86 @@ class DatabaseHelperTodayRecordsPagingTest {
         } while (cursor != null)
 
         assertEquals(ids.reversed(), seen)
+    }
+
+    @Test
+    fun amountSearchSortsWholeDaysAndExpenseIncomeTransfersStably() {
+        val sourceId = databaseHelper.addAsset(Asset(name = "Sort source", amount = 10_000.0))
+        val destinationId = databaseHelper.addAsset(Asset(name = "Sort destination", amount = 10_000.0))
+        val expenseId = databaseHelper.addRecord(
+            Record(date = "2026-08-12", amount = 4000.0, category = "expense", type = 0)
+        )
+        val incomeId = databaseHelper.addRecord(
+            Record(date = "2026-08-12", amount = 4000.0, category = "income", type = 1)
+        )
+        val transferId = databaseHelper.addRecord(
+            Record(
+                date = "2026-08-12",
+                amount = 4000.0,
+                category = "transfer",
+                type = 2,
+                assetId = sourceId,
+                destinationAssetId = destinationId
+            )
+        )
+        val smallerAmountId = databaseHelper.addRecord(
+            Record(date = "2026-08-12", amount = 520.0, category = "smaller", type = 0)
+        )
+        databaseHelper.updateRecordSortOrder(expenseId, 4)
+        databaseHelper.updateRecordSortOrder(incomeId, 4)
+        databaseHelper.updateRecordSortOrder(transferId, 4)
+        databaseHelper.updateRecordSortOrder(smallerAmountId, 9)
+        val newerDayId = databaseHelper.addRecord(
+            Record(date = "2026-08-13", amount = 4000.0, category = "newer", type = 1)
+        )
+
+        val page = databaseHelper.getSearchAmountPage()
+
+        assertEquals(
+            listOf(newerDayId, transferId, incomeId, expenseId, smallerAmountId),
+            page.records.map { it.id }
+        )
+        assertNull(page.nextCursor)
+    }
+
+    @Test
+    fun amountSearchPagesWholeDateGroupsWithoutDuplicatesOrGaps() {
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val calendar = Calendar.getInstance().apply { time = format.parse("2025-01-01")!! }
+        val idsByDate = linkedMapOf<String, MutableList<Long>>()
+        repeat(201) { index ->
+            val date = format.format(calendar.time)
+            calendar.add(Calendar.DAY_OF_MONTH, 1)
+            val id = databaseHelper.addRecord(
+                Record(date = date, amount = (index + 1) * 100.0, category = "base-$index", type = 0)
+            )
+            assertTrue("base record $index must be inserted", id > 0L)
+            idsByDate[date] = mutableListOf(id)
+        }
+        val groupedDate = idsByDate.keys.elementAt(1)
+        val largeExpenseId = databaseHelper.addRecord(
+            Record(date = groupedDate, amount = 4000.0, category = "large expense", type = 0)
+        )
+        assertTrue("large expense must be inserted", largeExpenseId > 0L)
+        idsByDate.getValue(groupedDate) += largeExpenseId
+        val incomeId = databaseHelper.addRecord(
+            Record(date = groupedDate, amount = 520.0, category = "income", type = 1)
+        )
+        assertTrue("income must be inserted", incomeId > 0L)
+        idsByDate.getValue(groupedDate) += incomeId
+
+        val firstPage = databaseHelper.getSearchAmountPage()
+        val secondPage = databaseHelper.getSearchAmountPage(after = firstPage.nextCursor)
+        val allRecords = firstPage.records + secondPage.records
+
+        assertEquals(200, firstPage.records.map { it.date }.distinct().size)
+        assertEquals(
+            idsByDate.getValue(groupedDate).toSet(),
+            firstPage.records.filter { it.date == groupedDate }.map { it.id }.toSet()
+        )
+        assertEquals(203, allRecords.size)
+        assertEquals(203, allRecords.map { it.id }.distinct().size)
+        assertNull(secondPage.nextCursor)
     }
 
     @Test

@@ -29,6 +29,7 @@ import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.network.MiniMaxRequestHandle
 import org.json.JSONArray
 import com.example.cardtally.testing.IsolatedTestGuard
+import com.example.cardtally.testing.WindowFocusWait
 import com.example.cardtally.util.AiAssistantSettingsHelper
 import com.example.cardtally.util.AiEntryStyle
 import com.example.cardtally.util.BottomNavigationPreferences
@@ -246,6 +247,16 @@ class AiSessionEntryTest {
         helper.getAiChatSessions().map { it.id }
     }
 
+    private fun scenarioTransientSessionId(scenario: ActivityScenario<MainActivity>): Long {
+        var sessionId = 0L
+        scenario.onActivity { activity ->
+            sessionId = (activity.supportFragmentManager
+                .findFragmentById(R.id.fragment_container) as AgentFragment)
+                .currentSessionIdForTest()
+        }
+        return sessionId
+    }
+
     private fun clickAiEntry(scenario: ActivityScenario<MainActivity>) {
         scenario.onActivity { activity ->
             val nav = activity.findViewById<BottomNavigationView>(R.id.bottom_navigation)
@@ -260,7 +271,7 @@ class AiSessionEntryTest {
     }
 
     @Test
-    fun defaultEntryCreatesSessionOnlyForUsedHistoryAndReusesEmptyWithoutLifecycleLeaks() {
+    fun defaultEntryKeepsNewSessionTransientUntilFirstSendAndRestoresDraft() {
         val oldSession = seedUsedSession()
         AiAssistantSettingsHelper.saveActiveSessionId(context, oldSession)
         assertTrue(AiAssistantSettingsHelper.getNewSessionOnEntry(context))
@@ -268,15 +279,18 @@ class AiSessionEntryTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
             clickAiEntry(scenario)
-            val firstNew = AiAssistantSettingsHelper.getActiveSessionId(context)
+            val firstNew = scenarioTransientSessionId(scenario)
+            assertTrue("new blank session is in-memory only", firstNew < 0L)
             assertNotEquals("active entry with default ON starts a new session", oldSession, firstNew)
-            assertEquals(2, sessions().size)
+            assertEquals("opening AI must not persist an empty session", 1, sessions().size)
+            assertEquals("transient session does not overwrite last persistent selection",
+                oldSession, AiAssistantSettingsHelper.getActiveSessionId(context))
 
             scenario.recreate()
             instrumentation.waitForIdleSync()
-            assertEquals("recreation must not create another session",
-                firstNew, AiAssistantSettingsHelper.getActiveSessionId(context))
-            assertEquals(2, sessions().size)
+            assertEquals("recreation restores the same transient page identity",
+                firstNew, scenarioTransientSessionId(scenario))
+            assertEquals(1, sessions().size)
 
             // Returning from a subpage keeps the same session and unsent draft.
             scenario.onActivity { activity ->
@@ -291,37 +305,22 @@ class AiSessionEntryTest {
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
-                assertEquals(firstNew, AiAssistantSettingsHelper.getActiveSessionId(context))
+                assertEquals(firstNew, agent.currentSessionIdForTest())
                 assertEquals("未发送草稿",
                     agent.requireView().findViewById<EditText>(R.id.edit_agent_message).text.toString())
             }
-            assertEquals("returning from settings must not create a session", 2, sessions().size)
+            assertEquals("returning from settings must not create a session", 1, sessions().size)
 
             leaveAi(scenario)
             clickAiEntry(scenario)
-            assertEquals("an empty previous session is reused instead of piling up",
-                firstNew, AiAssistantSettingsHelper.getActiveSessionId(context))
-            assertEquals(2, sessions().size)
-
-            DatabaseHelper(context).use { helper ->
-                helper.addAiChatMessage(AiChatMessage(
-                    sessionId = firstNew, role = AiChatRole.USER, content = "已使用", createdAt = 3_000L
-                ))
-            }
-            leaveAi(scenario)
-            clickAiEntry(scenario)
-            val nextNew = AiAssistantSettingsHelper.getActiveSessionId(context)
-            assertNotEquals("used history gets a fresh session on the next explicit entry", firstNew, nextNew)
-            assertEquals(3, sessions().size)
-            DatabaseHelper(context).use { helper ->
-                assertTrue("new entry must not persist an automatic welcome message",
-                    helper.getAiChatMessages(nextNew).isEmpty())
-            }
+            val nextNew = scenarioTransientSessionId(scenario)
+            assertNotEquals("each entry gets an in-memory empty identity", firstNew, nextNew)
+            assertEquals("leaving without send leaves no blank history", 1, sessions().size)
         }
     }
 
     @Test
-    fun coldStartIntoAgentWithDefaultOnReusesLegacyEmptySessionAndHidesOldGreeting() {
+    fun coldStartHidesLegacyEmptyRowsAndKeepsThemWithoutReusingAsNewSessions() {
         val oldUsed = seedUsedSession()
         val legacyEmpty = seedLegacyGreetingOnlySession()
         AiAssistantSettingsHelper.saveActiveSessionId(context, oldUsed)
@@ -330,15 +329,34 @@ class AiSessionEntryTest {
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
-            assertEquals(legacyEmpty, AiAssistantSettingsHelper.getActiveSessionId(context))
+            val transientSession = scenarioTransientSessionId(scenario)
+            assertTrue(transientSession < 0L)
+            assertEquals(oldUsed, AiAssistantSettingsHelper.getActiveSessionId(context))
             assertEquals(listOf(oldUsed, legacyEmpty), sessions())
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
                 assertTrue("old greeting placeholder must not render as a chat bubble",
                     agent.messageSnapshotForTest().isEmpty())
-                val status = agent.requireView().findViewById<TextView>(R.id.text_agent_status)
-                assertEquals(context.getString(R.string.ai_record_ready), status.text.toString())
+                agent.requireView().findViewById<View>(R.id.button_agent_history).performClick()
+                assertEquals(context.getString(R.string.ai_record_ready),
+                    agent.requireView().findViewById<TextView>(R.id.text_agent_status).text.toString())
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val recycler = agent.requireView().findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions
+                )
+                assertEquals("only real history and the current transient row are shown", 2,
+                    recycler.adapter!!.itemCount)
+                assertEquals(
+                    "the transient current session is visually first",
+                    View.VISIBLE,
+                    requireNotNull(recycler.getChildAt(0))
+                        .findViewById<View>(R.id.view_agent_session_indicator).visibility
+                )
             }
             DatabaseHelper(context).use { helper ->
                 assertEquals("old greeting row is preserved, not deleted",
@@ -351,24 +369,26 @@ class AiSessionEntryTest {
 
             scenario.recreate()
             instrumentation.waitForIdleSync()
-            assertEquals("recreation must not create another session",
-                legacyEmpty, AiAssistantSettingsHelper.getActiveSessionId(context))
+            assertEquals("recreation restores the same transient identity",
+                transientSession, scenarioTransientSessionId(scenario))
+            assertEquals(oldUsed, AiAssistantSettingsHelper.getActiveSessionId(context))
             assertEquals(listOf(oldUsed, legacyEmpty), sessions())
         }
     }
 
     @Test
-    fun coldStartWithoutEmptyCreatesOneSessionWithoutGreeting() {
+    fun coldStartWithoutEmptyKeepsBlankSessionTransientUntilSend() {
         val oldUsed = seedUsedSession()
         AiAssistantSettingsHelper.saveActiveSessionId(context, oldUsed)
         StartupDestinationPreferences.save(context, StartupDestination.AGENT)
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
-            val created = AiAssistantSettingsHelper.getActiveSessionId(context)
+            val created = scenarioTransientSessionId(scenario)
+            assertTrue(created < 0L)
             assertNotEquals(oldUsed, created)
-            assertEquals("empty new session sorts after real history",
-                listOf(oldUsed, created), sessions())
+            assertEquals("empty current row is not inserted in SQLite", listOf(oldUsed), sessions())
+            assertEquals(oldUsed, AiAssistantSettingsHelper.getActiveSessionId(context))
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
@@ -381,19 +401,19 @@ class AiSessionEntryTest {
                 assertEquals("existing real history stays intact",
                     listOf("之前的问题", "之前的回答"),
                     helper.getAiChatMessages(oldUsed).map { it.content })
-                assertEquals(oldUsed, helper.getAiChatSessions().last().id)
+                assertEquals(oldUsed, helper.getAiChatSessions().single().id)
             }
 
             scenario.recreate()
             instrumentation.waitForIdleSync()
-            assertEquals("rotation must not double-create",
-                created, AiAssistantSettingsHelper.getActiveSessionId(context))
-            assertEquals(2, sessions().size)
+            assertEquals("rotation preserves the transient session identity",
+                created, scenarioTransientSessionId(scenario))
+            assertEquals("rotation must not create a database row", 1, sessions().size)
         }
     }
 
     @Test
-    fun entryReusesAnyEmptyInCurrentLedgerEvenWhenHistoryWasLastViewed() {
+    fun entryDoesNotReuseOrDisplayLegacyEmptyRowsAcrossLedgers() {
         val history = seedGreetingThenRealHistory()
         val empty = seedLegacyGreetingOnlySession(title = "可复用空会话", createdAt = 2_600L, greetingAt = 2_700L)
         val (otherLedgerId, otherLedgerSession) = DatabaseHelper(context).use { helper ->
@@ -409,11 +429,15 @@ class AiSessionEntryTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
             clickAiEntry(scenario)
-            val active = AiAssistantSettingsHelper.getActiveSessionId(context)
-            assertEquals("old active history must not force another empty session",
-                empty, active)
+            val active = scenarioTransientSessionId(scenario)
+            assertTrue("new empty session is transient", active < 0L)
+            assertEquals("entry does not change last persistent session", history,
+                AiAssistantSettingsHelper.getActiveSessionId(context))
             assertNotEquals("other-ledger empty session must not be chosen", otherLedgerSession, active)
             assertEquals(listOf(history, empty), sessions())
+            assertEquals(listOf(history), DatabaseHelper(context).use {
+                it.getAiChatSessionPreviews().map { preview -> preview.session.id }
+            })
             assertEquals("other-ledger empty session stays untouched", 1,
                 DatabaseHelper(context, otherLedgerId).use { it.getAiChatSessions().size })
             scenario.onActivity { activity ->
@@ -421,6 +445,8 @@ class AiSessionEntryTest {
                     .findFragmentById(R.id.fragment_container) as AgentFragment
                 assertTrue("greeting-only empty session renders no bubble",
                     agent.messageSnapshotForTest().isEmpty())
+                assertTrue("transient session is selected in the drawer view",
+                    agent.currentSessionIdForTest() < 0L)
                 agent.switchSessionForTest(history)
             }
             instrumentation.waitForIdleSync()
@@ -440,7 +466,7 @@ class AiSessionEntryTest {
     }
 
     @Test
-    fun topAndDrawerNewSessionActionsUseCurrentLedgerAndReuseAnEmptySession() {
+    fun topAndDrawerNewSessionActionsUseTransientCurrentLedgerSessions() {
         val used = seedUsedSession()
         val (empty, otherLedgerId, otherLedgerEmpty) = DatabaseHelper(context).use { helper ->
             val reusable = helper.addAiChatSession("当前账本空会话", createdAt = 3_000L)
@@ -455,15 +481,17 @@ class AiSessionEntryTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
             clickAiEntry(scenario)
-            assertEquals(empty, AiAssistantSettingsHelper.getActiveSessionId(context))
+            var firstTransient = scenarioTransientSessionId(scenario)
+            assertTrue(firstTransient < 0L)
+            assertEquals(used, AiAssistantSettingsHelper.getActiveSessionId(context))
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
                 agent.requireView().findViewById<View>(R.id.button_agent_new_session).performClick()
             }
             instrumentation.waitForIdleSync()
-            assertEquals("top new reuses the current-ledger empty session",
-                empty, AiAssistantSettingsHelper.getActiveSessionId(context))
+            val topTransient = scenarioTransientSessionId(scenario)
+            assertNotEquals(firstTransient, topTransient)
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
@@ -471,9 +499,11 @@ class AiSessionEntryTest {
                 agent.requireView().findViewById<View>(R.id.button_agent_drawer_new_session).performClick()
             }
             instrumentation.waitForIdleSync()
-            assertEquals("drawer new uses that same selected ledger without a picker",
-                empty, AiAssistantSettingsHelper.getActiveSessionId(context))
-            assertEquals(listOf(used, empty), sessions())
+            val drawerTransient = scenarioTransientSessionId(scenario)
+            assertNotEquals(topTransient, drawerTransient)
+            assertEquals("new session commands do not persist blank rows", listOf(used, empty), sessions())
+            assertEquals("last persisted selection is untouched",
+                used, AiAssistantSettingsHelper.getActiveSessionId(context))
             DatabaseHelper(context, otherLedgerId).use { other ->
                 assertEquals(listOf(otherLedgerEmpty), other.getAiChatSessions().map { it.id })
             }
@@ -554,10 +584,15 @@ class AiSessionEntryTest {
                 agent.requireView().findViewById<View>(R.id.button_agent_new_session).performClick()
             }
             instrumentation.waitForIdleSync()
-            val newSessionId = AiAssistantSettingsHelper.getActiveSessionId(context)
-            assertNotEquals(activeSessionId, newSessionId)
+            val newSessionId = scenarioTransientSessionId(scenario)
+            assertTrue(newSessionId < 0L)
+            assertEquals(
+                "creating another empty session does not change the saved real session",
+                activeSessionId,
+                AiAssistantSettingsHelper.getActiveSessionId(context)
+            )
             DatabaseHelper(context, activeLedgerId).use { other ->
-                assertEquals(activeLedgerId, other.getAiChatSessionAcrossLedgers(newSessionId)?.ledgerId)
+                assertEquals(listOf(activeSessionId), other.getAiChatSessions().map { it.id })
                 assertTrue(other.getAiChatMessages(newSessionId).isEmpty())
             }
 
@@ -608,8 +643,9 @@ class AiSessionEntryTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
             clickAiEntry(scenario)
-            val created = AiAssistantSettingsHelper.getActiveSessionId(context)
-            assertNotEquals(oldUsed, created)
+            val transient = scenarioTransientSessionId(scenario)
+            assertTrue(transient < 0L)
+            assertEquals("blank session is not yet persisted", 1, sessions().size)
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
@@ -617,6 +653,9 @@ class AiSessionEntryTest {
                 agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
             }
             instrumentation.waitForIdleSync()
+            val created = AiAssistantSettingsHelper.getActiveSessionId(context)
+            assertTrue("first actual send promotes the transient session to SQLite", created > 0L)
+            assertNotEquals(oldUsed, created)
             DatabaseHelper(context).use { helper ->
                 val user = helper.getAiChatMessages(created).single()
                 assertEquals(AiChatRole.USER, user.role)
@@ -688,15 +727,16 @@ class AiSessionEntryTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
             clickAiEntry(scenario)
-            val created = AiAssistantSettingsHelper.getActiveSessionId(context)
-            assertNotEquals(oldSession, created)
+            val created = scenarioTransientSessionId(scenario)
+            assertTrue(created < 0L)
+            assertEquals("entry blank must remain in memory until send", 1, sessions().size)
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
                 agent.switchSessionForTest(oldSession)
             }
             instrumentation.waitForIdleSync()
-            assertEquals("selecting history must not create a session", 2, sessions().size)
+            assertEquals("selecting history must not create a session", 1, sessions().size)
             assertEquals(oldSession, AiAssistantSettingsHelper.getActiveSessionId(context))
         }
     }
@@ -746,22 +786,26 @@ class AiSessionEntryTest {
             )
             assertEquals("context instruction must not reach chat", 0, chatSendCount)
             assertEquals("context instruction must not reach record tools", 0, recordSendCount)
+            assertTrue("local settings command does not persist an empty chat session", sessions().isEmpty())
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
                 val dialog = requireNotNull(agent.contextSettingsProposalDialogForTest())
                 assertTrue(dialog.isShowing)
-                assertEquals("64000", dialog.findViewById<EditText>(R.id.edit_ai_context_proposal_window)
-                    .text.toString())
-                assertEquals("70", dialog.findViewById<EditText>(R.id.edit_ai_context_proposal_trigger)
-                    .text.toString())
-                val currentWindow = dialog.findViewById<android.widget.TextView>(
+                assertEquals("64000", requireNotNull(
+                    dialog.findViewById<EditText>(R.id.edit_ai_context_proposal_window)
+                ).text.toString())
+                assertEquals("70", requireNotNull(
+                    dialog.findViewById<EditText>(R.id.edit_ai_context_proposal_trigger)
+                ).text.toString())
+                val currentWindow = requireNotNull(dialog.findViewById<android.widget.TextView>(
                     R.id.text_ai_context_proposal_window
-                ).text.toString()
+                )).text.toString()
                 assertTrue("panel must show the current value", currentWindow.contains("32768"))
                 // Edit the prefilled proposal before confirming; legacy retained target is ignored.
-                dialog.findViewById<EditText>(R.id.edit_ai_context_proposal_trigger)
-                    .setText("65")
+                requireNotNull(dialog.findViewById<EditText>(
+                    R.id.edit_ai_context_proposal_trigger
+                )).setText("65")
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             }
             instrumentation.waitForIdleSync()
@@ -775,6 +819,15 @@ class AiSessionEntryTest {
             assertEquals(0, chatSendCount)
             assertEquals(0, recordSendCount)
             assertEquals(listOf(Triple("context_settings", "success", true)), auditRows())
+            assertEquals(0L, DatabaseHelper(context).use { helper ->
+                helper.readableDatabase.rawQuery(
+                    "SELECT session_id FROM ai_record_audit LIMIT 1", null
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    cursor.getLong(0)
+                }
+            })
+            assertTrue(sessions().isEmpty())
         }
     }
 
@@ -955,7 +1008,7 @@ class AiSessionEntryTest {
     }
 
     @Test
-    fun archivedSessionsAreExcludedFromNormalHistoryAndEntryEmptyReuse() {
+    fun archivedEmptyRowsAreHiddenAndBlankEntryIsTransient() {
         val active = seedUsedSession()
         val archivedEmpty = DatabaseHelper(context).use { helper ->
             val id = helper.addAiChatSession("已归档空会话", createdAt = 5_000L)
@@ -968,10 +1021,11 @@ class AiSessionEntryTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
             clickAiEntry(scenario)
-            val created = AiAssistantSettingsHelper.getActiveSessionId(context)
-            assertNotEquals("archived empty session must not be reused on entry", archivedEmpty, created)
+            val transient = scenarioTransientSessionId(scenario)
+            assertTrue("archived empty row is not reused; current blank is transient", transient < 0L)
+            assertEquals(archivedEmpty, AiAssistantSettingsHelper.getActiveSessionId(context))
             DatabaseHelper(context).use { helper ->
-                assertEquals(listOf(active, created), helper.getAiChatSessions().map { it.id })
+                assertEquals(listOf(active), helper.getAiChatSessions().map { it.id })
                 assertEquals(listOf(archivedEmpty),
                     helper.getAiChatSessions(archived = true).map { it.id })
             }
@@ -982,8 +1036,21 @@ class AiSessionEntryTest {
                 view.findViewById<View>(R.id.button_agent_history).performClick()
                 val activeRecycler = view.findViewById<androidx.recyclerview.widget.RecyclerView>(
                     R.id.recycler_agent_sessions)
-                assertTrue(activeRecycler.adapter!!.itemCount > 0)
-                val activeRow = requireNotNull(activeRecycler.getChildAt(0))
+                assertEquals(2, activeRecycler.adapter!!.itemCount)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val view = agent.requireView()
+                val activeRecycler = view.findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions)
+                val transientRow = requireNotNull(activeRecycler.getChildAt(0))
+                assertEquals(View.VISIBLE,
+                    transientRow.findViewById<View>(R.id.view_agent_session_indicator).visibility)
+                assertEquals(View.GONE,
+                    transientRow.findViewById<View>(R.id.button_agent_session_actions).visibility)
+                val activeRow = requireNotNull(findSessionRow(activeRecycler, "既有会话"))
                 assertEquals(
                     activity.getString(R.string.agent_session_ux_actions),
                     activeRow.findViewById<View>(R.id.button_agent_session_actions).contentDescription
@@ -997,14 +1064,10 @@ class AiSessionEntryTest {
                 val minTouchSize = (48f * activity.resources.displayMetrics.density).toInt()
                 assertTrue(actionButton.width >= minTouchSize)
                 assertTrue(actionButton.height >= minTouchSize)
-                val currentTitle = requireNotNull(DatabaseHelper(context).use {
-                    it.getAiChatSessionAcrossLedgers(agent.currentSessionIdForTest())
-                }).title
-                val selectedRow = requireNotNull(findSessionRow(activeRecycler, currentTitle))
-                val marker = selectedRow.findViewById<View>(R.id.view_agent_session_indicator)
-                assertEquals(View.VISIBLE, marker.visibility)
-                assertEquals((5f * activity.resources.displayMetrics.density).toInt(), marker.width)
-                assertEquals((46f * activity.resources.displayMetrics.density).toInt(), marker.height)
+                val marker = transientRow.findViewById<View>(R.id.view_agent_session_indicator)
+                val density = activity.resources.displayMetrics.density
+                assertEquals(Math.round(5f * density), marker.width)
+                assertEquals(Math.round(46f * density), marker.height)
                 assertEquals(2,
                     view.findViewById<ViewGroup>(R.id.button_agent_archived_sessions).childCount)
                 view.findViewById<View>(R.id.button_agent_archived_sessions).performClick()
@@ -1013,11 +1076,11 @@ class AiSessionEntryTest {
                     view.findViewById<TextView>(R.id.text_agent_sessions_title).text.toString())
                 val archivedRecycler = view.findViewById<androidx.recyclerview.widget.RecyclerView>(
                     R.id.recycler_agent_sessions)
-                assertEquals(1, archivedRecycler.adapter!!.itemCount)
-                val archivedRow = requireNotNull(archivedRecycler.getChildAt(0))
-                assertEquals(View.GONE,
-                    archivedRow.findViewById<View>(R.id.button_agent_session_actions).visibility)
-                assertEquals(0, archivedRow.findViewById<TextView>(R.id.text_agent_session_title).paddingEnd)
+                assertEquals("archived old empty rows stay out of history",
+                    0, archivedRecycler.adapter!!.itemCount)
+                assertNotNull(DatabaseHelper(context).use {
+                    it.getAiChatSessionAcrossLedgers(archivedEmpty)
+                })
             }
         }
     }
@@ -1025,7 +1088,7 @@ class AiSessionEntryTest {
     @Test
     fun sessionActionMenusKeepDrawerSessionAndLedgerForCurrentAndOtherLedgerRows() {
         val currentSession = seedUsedSession()
-        val homeLedgerId = LedgerSession.getCurrentId(context)
+        val homeLedgerId = requireNotNull(LedgerSession.getCurrentId(context))
         val (otherLedgerId, otherLedgerSession) = DatabaseHelper(context).use { helper ->
             val ledgerId = helper.addLedger("菜单所属账本")
             val sessionId = DatabaseHelper(context, ledgerId).use { other ->
@@ -1055,8 +1118,21 @@ class AiSessionEntryTest {
                 val root = agent.requireView()
                 val drawer = root.findViewById<View>(R.id.layout_agent_session_drawer)
                 root.findViewById<View>(R.id.button_agent_history).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val root = agent.requireView()
+                val drawer = root.findViewById<View>(R.id.layout_agent_session_drawer)
                 val recycler = root.findViewById<androidx.recyclerview.widget.RecyclerView>(
                     R.id.recycler_agent_sessions)
+                assertEquals(
+                    "currently open session is only visually promoted",
+                    "既有会话",
+                    requireNotNull(recycler.getChildAt(0))
+                        .findViewById<TextView>(R.id.text_agent_session_title).text.toString()
+                )
                 drawerFirstPosition = (recycler.layoutManager as androidx.recyclerview.widget.LinearLayoutManager)
                     .findFirstVisibleItemPosition()
                 drawerScrollOffset = recycler.computeVerticalScrollOffset()
@@ -1140,10 +1216,21 @@ class AiSessionEntryTest {
                 val sheet = requireNotNull(agent.sessionActionSheetForTest())
                 clickText(requireNotNull(sheet.window).decorView,
                     activity.getString(R.string.agent_session_action_rename))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
                 val renameDialog = requireNotNull(agent.sessionNameDialogForTest())
                 val input = requireNotNull(findEditText(requireNotNull(renameDialog.window).decorView))
                 input.setText("未切换账本的改名")
                 renameDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) as AgentFragment
+                val root = agent.requireView()
                 assertEquals("未切换账本的改名", DatabaseHelper(context, otherLedgerId).use {
                     it.getAiChatSessionById(otherLedgerSession)?.title
                 })
@@ -1152,6 +1239,7 @@ class AiSessionEntryTest {
                 assertEquals(currentSession, agent.currentSessionIdForTest())
                 assertEquals(homeLedgerId, LedgerSession.getCurrentId(context))
             }
+            var actionSheetRoot: View? = null
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
                     .findFragmentById(R.id.fragment_container) as AgentFragment
@@ -1159,9 +1247,19 @@ class AiSessionEntryTest {
                     R.id.recycler_agent_sessions)
                 requireNotNull(findSessionRow(recycler, "既有会话"))
                     .findViewById<View>(R.id.button_agent_session_actions).performClick()
-                assertNotNull(agent.sessionActionSheetForTest())
+                val sheet = requireNotNull(agent.sessionActionSheetForTest())
+                actionSheetRoot = requireNotNull(sheet.window).decorView
             }
+            val focusedSheet = WindowFocusWait.waitForFocusedWindowWithText(
+                context.getString(R.string.agent_session_action_rename),
+                "session action sheet"
+            )
+            assertEquals("session action sheet owns window focus before system Back",
+                actionSheetRoot, focusedSheet.root)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            WindowFocusWait.waitForWindowDetached(
+                requireNotNull(actionSheetRoot), "session action sheet"
+            )
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
                 val agent = activity.supportFragmentManager
@@ -1187,6 +1285,16 @@ class AiSessionEntryTest {
                 assertEquals(otherLedgerSession, agent.currentSessionIdForTest())
                 assertEquals(otherLedgerId, LedgerSession.getCurrentId(context))
                 assertFalse(agent.sessionDrawerOpenForTest())
+                agent.requireView().findViewById<View>(R.id.button_agent_history).performClick()
+                val recycler = agent.requireView().findViewById<androidx.recyclerview.widget.RecyclerView>(
+                    R.id.recycler_agent_sessions
+                )
+                assertEquals(
+                    "switching without a new message returns to real-message time order",
+                    "未切换账本的改名",
+                    requireNotNull(recycler.getChildAt(0))
+                        .findViewById<TextView>(R.id.text_agent_session_title).text.toString()
+                )
             }
         }
     }

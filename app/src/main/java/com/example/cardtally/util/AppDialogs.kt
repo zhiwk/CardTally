@@ -72,12 +72,23 @@ object AppDialogs {
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             val radius = CategorySheetUi.dp(context, 12).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
-            addView(field, ViewGroup.LayoutParams(
+            addView(field, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
             setPadding(CategorySheetUi.dp(context, 24), CategorySheetUi.dp(context, 8),
                 CategorySheetUi.dp(context, 24), CategorySheetUi.dp(context, 4))
         }
+        fun updateHintVisibility() {
+            input.isHintEnabled = field.text.isNullOrEmpty()
+        }
+        updateHintVisibility()
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                updateHintVisibility()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
         val dialog = alertBuilder(context).setTitle(title).setView(input)
             .setPositiveButton(confirmLabel, null)
             .apply { if (cancelLabel != null) setNegativeButton(cancelLabel, null) }
@@ -104,7 +115,6 @@ object AppDialogs {
                     dialog.dismiss()
                 }
             }
-            field.setOnFocusChangeListener { _, hasFocus -> if (hasFocus) input.error = null }
             field.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {

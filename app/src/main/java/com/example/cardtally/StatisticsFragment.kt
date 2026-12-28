@@ -1,6 +1,7 @@
 package com.example.cardtally
 
 import android.os.Bundle
+import android.graphics.Typeface
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -12,12 +13,15 @@ import android.widget.Toast
 import androidx.fragment.app.Fragment
 import com.example.cardtally.view.FabScrollView
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearSnapHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.MarginPageTransformer
 import com.example.cardtally.adapter.DateGroupAdapter
 import com.example.cardtally.adapter.LedgerCalendarAdapter
 import com.example.cardtally.adapter.StatisticsAdapter
+import com.example.cardtally.adapter.StatisticsPeriodWheelAdapter
+import com.example.cardtally.adapter.StatisticsPeriodSnapHelper
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.DateGroup
 import com.example.cardtally.model.Record
@@ -30,7 +34,10 @@ import com.example.cardtally.state.StatisticsType
 import com.example.cardtally.util.IncomeExpenseColorScheme
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.LedgerAggregationHelper
+import com.example.cardtally.util.LanguageHelper
+import com.example.cardtally.util.WeekStartPreferences
 import com.example.cardtally.util.LedgerDateRange
+import com.example.cardtally.util.LedgerCalendarDay
 import com.example.cardtally.util.LedgerDisplayHelper
 import com.example.cardtally.util.LedgerPeriodHelper
 import com.example.cardtally.util.Money
@@ -52,8 +59,27 @@ import com.example.cardtally.view.LedgerLineChartView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import java.util.Calendar
+import java.text.SimpleDateFormat
+
+private data class StatisticsPeriodWheel(
+    val layoutManager: LinearLayoutManager,
+    val snapHelper: LinearSnapHelper,
+    val adapter: StatisticsPeriodWheelAdapter
+) {
+    fun selectedValue(): Int {
+        val snappedPosition = snapHelper.findSnapView(layoutManager)
+            ?.let(layoutManager::getPosition)
+            ?.takeIf { it != RecyclerView.NO_POSITION }
+            ?.minus(1)
+        val position = (snappedPosition ?: adapter.centeredPosition)
+            .coerceIn(0, adapter.itemCount - 3)
+        adapter.setCenteredPosition(position)
+        return adapter.valueAtPosition(position)
+    }
+}
 
 class StatisticsFragment : Fragment() {
     private var statisticsPager: androidx.viewpager2.widget.ViewPager2? = null
@@ -139,6 +165,9 @@ class StatisticsFragment : Fragment() {
     private lateinit var togglePeriodPreset: MaterialButtonToggleGroup
     private lateinit var textEmpty: TextView
     private lateinit var textRangeValue: TextView
+    private lateinit var textRangeDetail: TextView
+    private lateinit var btnRangePrevious: ImageButton
+    private lateinit var btnRangeNext: ImageButton
     private lateinit var textTypeExpense: MaterialButton
     private lateinit var textTypeIncome: MaterialButton
     private lateinit var indicatorTypeExpense: View
@@ -213,6 +242,7 @@ class StatisticsFragment : Fragment() {
         togglePeriodPreset = view.findViewById(R.id.toggle_period_preset)
         textEmpty = expensePage.findViewById(R.id.text_empty)
         textRangeValue = view.findViewById(R.id.text_range_value)
+        textRangeDetail = view.findViewById(R.id.text_range_detail)
         textTypeExpense = view.findViewById(R.id.text_type_expense)
         textTypeIncome = view.findViewById(R.id.text_type_income)
         indicatorTypeExpense = view.findViewById(R.id.indicator_type_expense)
@@ -241,8 +271,8 @@ class StatisticsFragment : Fragment() {
         cardStatisticsRanking = expensePage.findViewById(R.id.card_statistics_ranking)
         layoutRecordsContent = view.findViewById(R.id.layout_records_content)
         layoutRangeSelector = view.findViewById(R.id.layout_range_selector)
-        val btnRangePrevious = view.findViewById<ImageButton>(R.id.btn_range_previous)
-        val btnRangeNext = view.findViewById<ImageButton>(R.id.btn_range_next)
+        btnRangePrevious = view.findViewById(R.id.btn_range_previous)
+        btnRangeNext = view.findViewById(R.id.btn_range_next)
 
         databaseHelper = DatabaseHelper(requireContext())
         currentRankingMode = StatisticsRankingModePreferences.getMode(requireContext())
@@ -330,11 +360,7 @@ class StatisticsFragment : Fragment() {
 
         togglePeriodPreset.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (suppressPeriodToggleCallback || !isChecked) return@addOnButtonCheckedListener
-            if (checkedId == R.id.btn_period_all) {
-                // The custom tab only opens the picker; it never applies a range directly.
-                syncPeriodToggleSelection()
-                return@addOnButtonCheckedListener
-            }
+            if (checkedId == R.id.btn_period_all) return@addOnButtonCheckedListener
             currentPeriodPreset = when (checkedId) {
                 R.id.btn_period_week -> LedgerPeriodPreset.WEEK
                 R.id.btn_period_year -> LedgerPeriodPreset.YEAR
@@ -345,10 +371,13 @@ class StatisticsFragment : Fragment() {
         }
 
         layoutModeSelector.setOnClickListener { showModeMenu() }
-        layoutRangeSelector.setOnClickListener { showCustomPeriodSheet() }
+        layoutRangeSelector.setOnClickListener { showPeriodSheet() }
+        // Click also fires when Custom is already checked and an interval is applied.
         view.findViewById<MaterialButton>(R.id.btn_period_all).setOnClickListener {
-            syncPeriodToggleSelection()
-            showCustomPeriodSheet()
+            if (currentPeriodPreset != LedgerPeriodPreset.ALL) {
+                currentPeriodPreset = LedgerPeriodPreset.ALL
+                renderCurrentView()
+            }
         }
         fabAdd.setOnClickListener {
             parentFragmentManager.beginTransaction()
@@ -365,7 +394,7 @@ class StatisticsFragment : Fragment() {
 
         view.post {
             restoreScrollPositions()
-            if (openFilterSurface == FilterSurface.PERIOD) showCustomPeriodSheet()
+            if (openFilterSurface == FilterSurface.PERIOD) showPeriodSheet()
         }
         return view
     }
@@ -445,11 +474,7 @@ class StatisticsFragment : Fragment() {
         } else {
             getString(R.string.ledger_view_records)
         }
-        textRangeValue.text = when {
-            currentPeriodPreset == LedgerPeriodPreset.ALL -> getString(R.string.ledger_period_all_range)
-            currentRange.startDate.isNullOrBlank() || currentRange.endDate.isNullOrBlank() -> getString(R.string.ledger_period_all_range)
-            else -> LedgerPeriodHelper.formatRangeLabel(currentRange)
-        }
+        updatePeriodHeader()
         textChartTitle.text = getString(
             if (currentStatsType == TYPE_EXPENSE) R.string.ledger_chart_title_expense
             else R.string.ledger_chart_title_income
@@ -480,25 +505,75 @@ class StatisticsFragment : Fragment() {
         textTypeIncome.paint.isFakeBoldText = currentStatsType == TYPE_INCOME
     }
 
-    private fun shiftCurrentRange(direction: Int) {
-        if (currentPeriodPreset == LedgerPeriodPreset.ALL || currentPeriodPreset == LedgerPeriodPreset.CUSTOM) {
-            showCustomPeriodSheet()
-            return
+    private fun formatPeriodDate(iso: String, pattern: Int): String =
+        SimpleDateFormat(getString(pattern), LanguageHelper.getCurrentLocale(requireContext()))
+            .format(LedgerPeriodHelper.parseIsoDate(iso))
+
+    private fun formatLocalizedRangeDate(iso: String): String {
+        val locale = LanguageHelper.getStatisticsDateLocale(requireContext())
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, "yMMMd")
+        return SimpleDateFormat(pattern, locale).format(LedgerPeriodHelper.parseIsoDate(iso))
+    }
+
+    private fun formatLocalizedRange(range: LedgerDateRange): String {
+        val start = range.startDate ?: return ""
+        val end = range.endDate ?: return ""
+        val locale = LanguageHelper.getStatisticsDateLocale(requireContext())
+        val separator = if (locale.language == "zh") "–" else " – "
+        return "${formatLocalizedRangeDate(start)}$separator${formatLocalizedRangeDate(end)}"
+    }
+
+    private fun weekLabel(range: LedgerDateRange): String {
+        return formatLocalizedRange(range)
+    }
+
+    private fun updatePeriodHeader() {
+        val start = currentRange.startDate
+        val end = currentRange.endDate
+        val preset = currentPeriodPreset
+        for (button in listOf(btnRangePrevious, btnRangeNext)) {
+            val canShift = canShiftPeriod(if (button === btnRangePrevious) -1 else 1)
+            button.isEnabled = canShift
+            button.alpha = if (canShift) 1f else 0.3f
         }
+        textRangeValue.text = when {
+            preset == LedgerPeriodPreset.ALL || start == null || end == null -> getString(R.string.statistics_all_time)
+            preset == LedgerPeriodPreset.WEEK -> weekLabel(currentRange)
+            preset == LedgerPeriodPreset.MONTH -> formatPeriodDate(start, R.string.statistics_month_pattern)
+            preset == LedgerPeriodPreset.YEAR -> formatPeriodDate(start, R.string.statistics_year_pattern)
+            else -> formatLocalizedRange(currentRange)
+        }
+        textRangeValue.contentDescription = textRangeValue.text
+        textRangeDetail.text = when {
+            start == null || end == null -> null
+            preset == LedgerPeriodPreset.MONTH -> "${start.takeLast(5)}–${end.takeLast(5)}".replace('-', '/')
+            preset == LedgerPeriodPreset.YEAR -> "$start–$end".replace('-', '/')
+            else -> null
+        }
+        textRangeDetail.visibility = if (textRangeDetail.text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun canShiftPeriod(direction: Int): Boolean {
+        if (currentPeriodPreset == LedgerPeriodPreset.ALL || currentPeriodPreset == LedgerPeriodPreset.CUSTOM) return false
+        val start = currentRange.startDate ?: return false
+        val end = currentRange.endDate ?: return false
+        return if (direction < 0) start > "0001-01-01" else end < "9999-12-31"
+    }
+
+    private fun shiftCurrentRange(direction: Int) {
+        if (!canShiftPeriod(direction)) return
         val start = currentRange.startDate ?: return
-        val baseMillis = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-            .parse(start)?.time ?: return
-        val calendar = java.util.Calendar.getInstance().apply {
-            timeInMillis = baseMillis
+        val calendar = Calendar.getInstance().apply {
+            time = LedgerPeriodHelper.parseIsoDate(start)
             when (currentPeriodPreset) {
-                LedgerPeriodPreset.MONTH -> add(java.util.Calendar.MONTH, direction)
-                LedgerPeriodPreset.YEAR -> add(java.util.Calendar.YEAR, direction)
-                LedgerPeriodPreset.WEEK -> add(java.util.Calendar.DAY_OF_YEAR, direction * 7)
+                LedgerPeriodPreset.MONTH -> add(Calendar.MONTH, direction)
+                LedgerPeriodPreset.YEAR -> add(Calendar.YEAR, direction)
+                LedgerPeriodPreset.WEEK -> add(Calendar.DAY_OF_YEAR, direction * 7)
                 else -> Unit
             }
         }
         currentRange = LedgerPeriodHelper.resolveRange(currentPeriodPreset, calendar.timeInMillis,
-            weekStart = com.example.cardtally.util.WeekStartPreferences.get(requireContext()))
+            weekStart = WeekStartPreferences.get(requireContext()))
         renderCurrentView()
     }
 
@@ -912,7 +987,7 @@ class StatisticsFragment : Fragment() {
         }
     }
 
-    private fun showCustomPeriodSheet() {
+    private fun showPeriodSheet() {
         if (activePeriodDialogForTest?.isShowing == true) return
         // Draft dates live only in this dialog and are never persisted or applied until Confirm.
         // Recreation keeps the applied period and reopens the picker from that applied state.
@@ -920,13 +995,199 @@ class StatisticsFragment : Fragment() {
         val dialog = BottomSheetDialog(requireContext())
         activePeriodDialogForTest = dialog
         val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_ledger_period, null)
-        com.example.cardtally.util.WeekStartPreferences.bindHeader(sheetView)
         dialog.setContentView(sheetView)
+        dialog.setOnDismissListener {
+            if (activePeriodDialogForTest === dialog) {
+                activePeriodDialogForTest = null
+                openFilterSurface = FilterSurface.NONE
+            }
+        }
+        sheetView.findViewById<ImageButton>(R.id.btn_close_period_sheet).setOnClickListener {
+            dialog.dismiss()
+        }
+        val preset = currentPeriodPreset
+        if (preset == LedgerPeriodPreset.MONTH || preset == LedgerPeriodPreset.YEAR) {
+            bindPeriodWheels(sheetView, dialog, preset)
+        } else {
+            bindPeriodCalendar(sheetView, dialog, preset == LedgerPeriodPreset.WEEK)
+        }
+        dialog.setOnShowListener {
+            dialog.behavior.skipCollapsed = true
+            dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+        }
+        dialog.show()
+    }
 
-        val textSelectionLabel = sheetView.findViewById<TextView>(R.id.text_period_selection_label)
+    private fun bindPeriodWheels(sheet: View, dialog: BottomSheetDialog, preset: LedgerPeriodPreset) {
+        val showMonth = preset == LedgerPeriodPreset.MONTH
+        val start = requireNotNull(currentRange.startDate)
+        sheet.findViewById<View>(R.id.layout_period_calendar_section).visibility = View.GONE
+        sheet.findViewById<View>(R.id.btn_close_period_sheet).visibility = View.GONE
+        val heading = sheet.findViewById<View>(R.id.layout_period_sheet_heading)
+        val headingParams = heading.layoutParams as ViewGroup.MarginLayoutParams
+        headingParams.topMargin = resources.getDimensionPixelSize(R.dimen.spacing_l)
+        heading.layoutParams = headingParams
+        sheet.findViewById<MaterialCardView>(R.id.card_active_range).apply {
+            setCardBackgroundColor(android.graphics.Color.TRANSPARENT)
+            radius = 0f
+            strokeWidth = 0
+        }
+        sheet.findViewById<TextView>(R.id.text_period_selection_value).apply {
+            setText(if (showMonth) R.string.statistics_pick_month else R.string.statistics_pick_year)
+            alpha = 1f
+            textSize = 22f
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            setTextColor(ThemeColorHelper.resolveColor(context, com.google.android.material.R.attr.colorOnSurface))
+        }
+        val wheels = sheet.findViewById<android.view.ViewStub>(R.id.period_wheels).inflate()
+        val yearWheel = bindPeriodWheel(
+            recyclerView = wheels.findViewById(R.id.picker_year),
+            minValue = 1,
+            maxValue = 9999,
+            initialValue = start.take(4).toInt(),
+            labelForValue = { getString(R.string.statistics_year_number, it) },
+            accessibilityLabelForValue = { getString(R.string.statistics_year_accessibility, it) }
+        )
+        val monthView = wheels.findViewById<RecyclerView>(R.id.picker_month)
+        val monthWheel = if (showMonth) {
+            bindPeriodWheel(
+                recyclerView = monthView,
+                minValue = 1,
+                maxValue = 12,
+                initialValue = start.substring(5, 7).toInt(),
+                labelForValue = { getString(R.string.statistics_month_number, it) },
+                accessibilityLabelForValue = { getString(R.string.statistics_month_accessibility, it) },
+                cyclic = true
+            )
+        } else {
+            monthView.visibility = View.GONE
+            null
+        }
+        sheet.findViewById<MaterialButton>(R.id.btn_period_clear).apply {
+            setText(R.string.dialog_cancel)
+            setOnClickListener { dialog.dismiss() }
+        }
+        sheet.findViewById<MaterialButton>(R.id.btn_period_apply).apply {
+            setText(R.string.dialog_confirm)
+            setOnClickListener {
+                val anchor = Calendar.getInstance().apply {
+                    clear()
+                    set(yearWheel.selectedValue(), (monthWheel?.selectedValue() ?: 1) - 1, 1)
+                }
+                currentRange = LedgerPeriodHelper.resolveRange(preset, anchor.timeInMillis)
+                dialog.dismiss()
+                renderCurrentView()
+            }
+        }
+    }
+
+    private fun bindPeriodWheel(
+        recyclerView: RecyclerView,
+        minValue: Int,
+        maxValue: Int,
+        initialValue: Int,
+        labelForValue: (Int) -> String,
+        accessibilityLabelForValue: (Int) -> String,
+        cyclic: Boolean = false
+    ): StatisticsPeriodWheel {
+        val layoutManager = LinearLayoutManager(requireContext(), RecyclerView.VERTICAL, false)
+        lateinit var adapter: StatisticsPeriodWheelAdapter
+        var programmaticSelection: Int? = null
+        fun centerOffset(): Int = resources.getDimensionPixelSize(R.dimen.period_wheel_edge_padding)
+        fun centerOnSelection(position: Int) {
+            val target = position.coerceIn(0, adapter.itemCount - 3)
+            programmaticSelection = target
+            recyclerView.stopScroll()
+            adapter.setCenteredPosition(target)
+            layoutManager.scrollToPositionWithOffset(target + 1, centerOffset())
+            recyclerView.post {
+                if (programmaticSelection == target) {
+                    layoutManager.scrollToPositionWithOffset(target + 1, centerOffset())
+                    adapter.setCenteredPosition(target)
+                }
+            }
+        }
+        adapter = StatisticsPeriodWheelAdapter(
+            minValue = minValue,
+            maxValue = maxValue,
+            initialValue = initialValue,
+            labelForValue = labelForValue,
+            accessibilityLabelForValue = accessibilityLabelForValue,
+            cyclic = cyclic
+        ) { position ->
+            centerOnSelection(position)
+        }
+        recyclerView.layoutManager = layoutManager
+        recyclerView.adapter = adapter
+        recyclerView.itemAnimator = null
+        val snapHelper = StatisticsPeriodSnapHelper()
+        snapHelper.attachToRecyclerView(recyclerView)
+        fun updateCenteredPosition() {
+            val snapped = snapHelper.findSnapView(layoutManager) ?: return
+            val position = layoutManager.getPosition(snapped)
+            if (position == RecyclerView.NO_POSITION) return
+            val valuePosition = position - 1
+            val pendingSelection = programmaticSelection
+            if (pendingSelection != null) {
+                if (valuePosition == pendingSelection) {
+                    adapter.setCenteredPosition(valuePosition)
+                    programmaticSelection = null
+                }
+                return
+            }
+            adapter.setCenteredPosition(valuePosition)
+        }
+        var updateScheduled = false
+        fun scheduleCenteredPositionUpdate() {
+            if (updateScheduled) return
+            updateScheduled = true
+            recyclerView.postOnAnimation {
+                updateScheduled = false
+                updateCenteredPosition()
+            }
+        }
+        recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                scheduleCenteredPositionUpdate()
+            }
+
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState != RecyclerView.SCROLL_STATE_IDLE) {
+                    programmaticSelection = null
+                }
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    scheduleCenteredPositionUpdate()
+                    recyclerView.post {
+                        if (recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE) return@post
+                        if (programmaticSelection != null) return@post
+                        val snapped = snapHelper.findSnapView(layoutManager) ?: return@post
+                        val adapterPosition = layoutManager.getPosition(snapped)
+                        if (adapterPosition == RecyclerView.NO_POSITION) return@post
+                        val position = adapterPosition - 1
+                        adapter.setCenteredPosition(position)
+                        if (adapter.shouldRecenter(position)) {
+                            val middlePosition = adapter.middleCyclePosition(position)
+                            layoutManager.scrollToPositionWithOffset(middlePosition + 1, centerOffset())
+                            adapter.setCenteredPosition(middlePosition)
+                        }
+                    }
+                }
+            }
+        })
+        val initialPosition = adapter.centeredPosition
+        recyclerView.post {
+            layoutManager.scrollToPositionWithOffset(initialPosition + 1, centerOffset())
+            adapter.setCenteredPosition(initialPosition)
+        }
+        return StatisticsPeriodWheel(layoutManager, snapHelper, adapter)
+    }
+
+    private fun bindPeriodCalendar(sheetView: View, dialog: BottomSheetDialog, week: Boolean) {
+        WeekStartPreferences.bindHeader(sheetView)
+        val weekStart = WeekStartPreferences.get(requireContext())
+
         val textSheetHint = sheetView.findViewById<TextView>(R.id.text_period_sheet_hint)
-        textSheetHint.setText(R.string.statistics_period_sheet_hint)
-        val layoutCalendarSection = sheetView.findViewById<View>(R.id.layout_period_calendar_section)
+        textSheetHint.setText(if (week) R.string.statistics_pick_week_hint else R.string.statistics_period_sheet_hint)
         val monthTitle = sheetView.findViewById<TextView>(R.id.text_period_month_title)
         val selectionValue = sheetView.findViewById<TextView>(R.id.text_period_selection_value)
         val recyclerCalendar = sheetView.findViewById<RecyclerView>(R.id.recycler_period_calendar)
@@ -934,227 +1195,81 @@ class StatisticsFragment : Fragment() {
         val btnNextMonth = sheetView.findViewById<ImageButton>(R.id.btn_period_next_month)
         val btnApply = sheetView.findViewById<MaterialButton>(R.id.btn_period_apply)
         val btnClear = sheetView.findViewById<MaterialButton>(R.id.btn_period_clear)
-        btnClear.text = getString(R.string.statistics_period_reset_all)
+        btnClear.setText(if (week) R.string.dialog_cancel else R.string.statistics_period_reset_all)
+        if (week) {
+            sheetView.findViewById<View>(R.id.btn_close_period_sheet).visibility = View.GONE
+            btnApply.setText(R.string.dialog_confirm)
+        }
 
-        var localPreset = LedgerPeriodPreset.CUSTOM
-        // A non-custom preset starts with an empty all-history draft; reopening CUSTOM edits it.
-        var localRange = StatisticsPeriodSelection.initialRange(currentPeriodPreset, currentRange)
+        var localRange = if (week) currentRange else StatisticsPeriodSelection.initialRange(currentPeriodPreset, currentRange)
         val baseDate = localRange.startDate ?: databaseHelper.getCurrentDate()
         var displayYear = baseDate.substring(0, 4).toInt()
         var displayMonth = baseDate.substring(5, 7).toInt() - 1
-        var tempStart = localRange.startDate
-        var tempEnd = localRange.endDate
-
         lateinit var adapter: LedgerCalendarAdapter
-        adapter = LedgerCalendarAdapter { day ->
-            val selectedDate = day.isoDate ?: return@LedgerCalendarAdapter
-            localPreset = LedgerPeriodPreset.CUSTOM
-            val selected = StatisticsPeriodSelection.selectDate(tempStart, tempEnd, selectedDate)
-            tempStart = selected.startDate
-            tempEnd = selected.endDate
-            localRange = selected
-            renderPeriodSheet(
-                selectionLabel = textSelectionLabel,
-                sheetHint = textSheetHint,
-                calendarSection = layoutCalendarSection,
-                monthTitle = monthTitle,
-                selectionValue = selectionValue,
-                adapter = adapter,
-                displayYear = displayYear,
-                displayMonth = displayMonth,
-                selectedRange = localRange,
-                preset = localPreset,
-                canApply = canApplyPeriodSelection(localPreset, localRange),
-                btnApply = btnApply
-            )
+        textSheetHint.visibility = View.VISIBLE
+        fun refresh() {
+            val selection = localRange
+            val first = String.format(java.util.Locale.US, "%04d-%02d-01", displayYear, displayMonth + 1)
+            monthTitle.text = formatPeriodDate(first, R.string.statistics_month_pattern)
+            selectionValue.text = when {
+                week -> weekLabel(selection)
+                selection.startDate == null -> getString(R.string.ledger_period_all_range)
+                selection.endDate == null -> formatLocalizedRangeDate(selection.startDate)
+                else -> formatLocalizedRange(selection)
+            }
+            selectionValue.contentDescription = selectionValue.text
+            val cells = LedgerPeriodHelper.buildMonthCells(displayYear, displayMonth, selection, weekStart = weekStart)
+            adapter.submitList(withCalendarTotals(cells))
+            btnApply.isEnabled = week || StatisticsPeriodSelection.canConfirm(selection)
+            btnApply.alpha = if (btnApply.isEnabled) 1f else 0.5f
         }
-
+        adapter = LedgerCalendarAdapter(showAmounts = true, rangeSelectionStyle = true) { day ->
+            val date = day.isoDate ?: return@LedgerCalendarAdapter
+            localRange = if (week) {
+                LedgerPeriodHelper.resolveRange(LedgerPeriodPreset.WEEK,
+                    LedgerPeriodHelper.parseIsoDate(date).time, weekStart = weekStart)
+            } else {
+                StatisticsPeriodSelection.selectDate(localRange.startDate, localRange.endDate, date)
+            }
+            refresh()
+        }
         recyclerCalendar.layoutManager = GridLayoutManager(requireContext(), 7)
         recyclerCalendar.adapter = adapter
-
-        renderPeriodSheet(
-            selectionLabel = textSelectionLabel,
-            sheetHint = textSheetHint,
-            calendarSection = layoutCalendarSection,
-            monthTitle = monthTitle,
-            selectionValue = selectionValue,
-            adapter = adapter,
-            displayYear = displayYear,
-            displayMonth = displayMonth,
-            selectedRange = localRange,
-            preset = localPreset,
-            canApply = canApplyPeriodSelection(localPreset, localRange),
-            btnApply = btnApply
-        )
-
-        dialog.setOnDismissListener {
-            if (activePeriodDialogForTest === dialog) activePeriodDialogForTest = null
-            openFilterSurface = FilterSurface.NONE
-            syncPeriodToggleSelection()
-        }
-        sheetView.findViewById<ImageButton>(R.id.btn_close_period_sheet).setOnClickListener {
-            dialog.dismiss()
-        }
-        btnPrevMonth.setOnClickListener {
-            val shifted = LedgerPeriodHelper.shiftMonth(displayYear, displayMonth, -1)
+        fun browse(delta: Int) {
+            val shifted = LedgerPeriodHelper.shiftMonth(displayYear, displayMonth, delta)
             displayYear = shifted.first
             displayMonth = shifted.second
-            renderPeriodSheet(
-                selectionLabel = textSelectionLabel,
-                sheetHint = textSheetHint,
-                calendarSection = layoutCalendarSection,
-                monthTitle,
-                selectionValue,
-                adapter,
-                displayYear,
-                displayMonth,
-                localRange,
-                localPreset,
-                canApplyPeriodSelection(localPreset, localRange),
-                btnApply
-            )
+            refresh()
         }
-        btnNextMonth.setOnClickListener {
-            val shifted = LedgerPeriodHelper.shiftMonth(displayYear, displayMonth, 1)
-            displayYear = shifted.first
-            displayMonth = shifted.second
-            renderPeriodSheet(
-                selectionLabel = textSelectionLabel,
-                sheetHint = textSheetHint,
-                calendarSection = layoutCalendarSection,
-                monthTitle,
-                selectionValue,
-                adapter,
-                displayYear,
-                displayMonth,
-                localRange,
-                localPreset,
-                canApplyPeriodSelection(localPreset, localRange),
-                btnApply
-            )
-        }
+        btnPrevMonth.setOnClickListener { browse(-1) }
+        btnNextMonth.setOnClickListener { browse(1) }
         btnClear.setOnClickListener {
-            localPreset = LedgerPeriodPreset.CUSTOM
-            val cleared = StatisticsPeriodSelection.resetRange()
-            tempStart = cleared.startDate
-            tempEnd = cleared.endDate
-            localRange = cleared
-            renderPeriodSheet(
-                selectionLabel = textSelectionLabel,
-                sheetHint = textSheetHint,
-                calendarSection = layoutCalendarSection,
-                monthTitle,
-                selectionValue,
-                adapter,
-                displayYear,
-                displayMonth,
-                localRange,
-                localPreset,
-                canApplyPeriodSelection(localPreset, localRange),
-                btnApply
-            )
+            if (week) dialog.dismiss() else {
+                localRange = StatisticsPeriodSelection.resetRange()
+                refresh()
+            }
         }
         btnApply.setOnClickListener {
-            if (!canApplyPeriodSelection(localPreset, localRange)) return@setOnClickListener
-            // Commit an empty draft as the existing canonical ALL state, not invalid CUSTOM.
-            currentPeriodPreset = StatisticsPeriodSelection.confirmedPreset(localRange)
-            currentRange = if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM) {
-                LedgerPeriodHelper.normalizeRange(tempStart, tempEnd)
-            } else {
-                localRange
-            }
-            if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM || currentPeriodPreset == LedgerPeriodPreset.ALL) {
-                toggleChartMode.visibility = View.GONE
-            } else {
-                toggleChartMode.visibility = View.VISIBLE
-            }
-            checkPeriodToggle(togglePeriodPreset, currentPeriodPreset, false)
+            if (!StatisticsPeriodSelection.canConfirm(localRange)) return@setOnClickListener
+            if (!week) currentPeriodPreset = StatisticsPeriodSelection.confirmedPreset(localRange)
+            currentRange = localRange
             dialog.dismiss()
             renderCurrentView()
         }
-
-        renderPeriodSheet(
-            selectionLabel = textSelectionLabel,
-            sheetHint = textSheetHint,
-            calendarSection = layoutCalendarSection,
-            monthTitle,
-            selectionValue,
-            adapter,
-            displayYear,
-            displayMonth,
-            localRange,
-            localPreset,
-            canApplyPeriodSelection(localPreset, localRange),
-            btnApply
-        )
-        dialog.setOnShowListener {
-            dialog.behavior.skipCollapsed = true
-            dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
-            syncPeriodToggleSelection()
-        }
-        dialog.show()
+        refresh()
     }
 
-    private fun renderPeriodSheet(
-        selectionLabel: TextView,
-        sheetHint: TextView,
-        calendarSection: View,
-        monthTitle: TextView,
-        selectionValue: TextView,
-        adapter: LedgerCalendarAdapter,
-        displayYear: Int,
-        displayMonth: Int,
-        selectedRange: LedgerDateRange,
-        preset: LedgerPeriodPreset,
-        canApply: Boolean,
-        btnApply: MaterialButton
-    ) {
-        val isCustom = preset == LedgerPeriodPreset.CUSTOM
-        selectionLabel.text = getPeriodPresetLabel(preset)
-        sheetHint.visibility = if (isCustom) View.VISIBLE else View.GONE
-        calendarSection.visibility = if (isCustom) View.VISIBLE else View.GONE
-        monthTitle.text = LedgerPeriodHelper.formatMonthTitle(displayYear, displayMonth)
-        selectionValue.text = when {
-            preset == LedgerPeriodPreset.ALL -> getString(R.string.ledger_period_all_range)
-            selectedRange.startDate == null -> getString(R.string.ledger_period_all_range)
-            selectedRange.endDate == null -> LedgerPeriodHelper.formatSingleDateLabel(selectedRange.startDate)
-            else -> LedgerPeriodHelper.formatRangeLabel(selectedRange)
-        }
-        val cells = LedgerPeriodHelper.buildMonthCells(
-            year = displayYear,
-            month = displayMonth,
-            selectedRange = selectedRange,
-            weekStart = com.example.cardtally.util.WeekStartPreferences.get(requireContext())
-        )
+    private fun withCalendarTotals(cells: List<LedgerCalendarDay>): List<LedgerCalendarDay> {
         // Include adjacent-month cells too, independently of the currently selected range.
         val dates = cells.mapNotNull { it.isoDate }
         val totals = if (dates.isEmpty()) emptyMap() else
             databaseHelper.getDailyTotals(dates.first(), dates.last())
-        adapter.submitList(cells.map { day ->
+        return cells.map { day ->
             val total = day.isoDate?.let(totals::get)
             day.copy(
                 income = Money.toMajorDouble(total?.incomeMinor ?: 0L),
                 expense = Money.toMajorDouble(total?.expenseMinor ?: 0L)
             )
-        })
-        btnApply.isEnabled = canApply
-        btnApply.alpha = if (canApply) 1f else 0.5f
-    }
-
-    private fun canApplyPeriodSelection(preset: LedgerPeriodPreset, range: LedgerDateRange): Boolean {
-        return when (preset) {
-            LedgerPeriodPreset.CUSTOM -> StatisticsPeriodSelection.canConfirm(range)
-            else -> true
-        }
-    }
-
-    private fun getPeriodPresetLabel(preset: LedgerPeriodPreset): String {
-        return when (preset) {
-            LedgerPeriodPreset.WEEK -> getString(R.string.ledger_period_label_week)
-            LedgerPeriodPreset.MONTH -> getString(R.string.ledger_period_label_month)
-            LedgerPeriodPreset.YEAR -> getString(R.string.ledger_period_label_year)
-            LedgerPeriodPreset.ALL -> getString(R.string.ledger_period_label_all)
-            LedgerPeriodPreset.CUSTOM -> getString(R.string.ledger_period_label_custom)
         }
     }
 
@@ -1178,11 +1293,6 @@ class StatisticsFragment : Fragment() {
                 suppressPeriodToggleCallback = false
             }
         }
-    }
-
-    private fun syncPeriodToggleSelection() {
-        if (!::togglePeriodPreset.isInitialized) return
-        checkPeriodToggle(togglePeriodPreset, currentPeriodPreset, false)
     }
 
     private fun updateToggleVisuals() {
@@ -1239,6 +1349,8 @@ class StatisticsFragment : Fragment() {
             PeriodPreset.ALL -> resolveAllRange()
             PeriodPreset.CUSTOM -> LedgerDateRange(state.customStartDate, state.customEndDate)
             else -> LedgerPeriodHelper.resolveRange(currentPeriodPreset,
+                nowMillis = state.periodAnchor?.let { LedgerPeriodHelper.parseIsoDate(it).time }
+                    ?: System.currentTimeMillis(),
                 weekStart = com.example.cardtally.util.WeekStartPreferences.get(requireContext()))
         }
         currentChartMode = if (state.chartMode == ChartMode.LINE) {
@@ -1269,6 +1381,17 @@ class StatisticsFragment : Fragment() {
             },
             customStartDate = if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM) currentRange.startDate else null,
             customEndDate = if (currentPeriodPreset == LedgerPeriodPreset.CUSTOM) currentRange.endDate else null,
+            periodAnchor = when (currentPeriodPreset) {
+                LedgerPeriodPreset.WEEK -> currentRange.startDate?.let { start ->
+                    val midpoint = Calendar.getInstance().apply {
+                        time = LedgerPeriodHelper.parseIsoDate(start)
+                        add(Calendar.DAY_OF_YEAR, 3)
+                    }
+                    LedgerPeriodHelper.formatIsoDateForExternal(midpoint.time)
+                }
+                LedgerPeriodPreset.MONTH, LedgerPeriodPreset.YEAR -> currentRange.startDate
+                else -> null
+            },
             chartMode = if (currentChartMode == CHART_MODE_LINE) ChartMode.LINE else ChartMode.PIE,
             detailsScrollPosition = detailsPosition?.first ?: previous.detailsScrollPosition,
             detailsScrollOffset = detailsPosition?.second ?: previous.detailsScrollOffset,

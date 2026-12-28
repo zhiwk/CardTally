@@ -15,7 +15,16 @@
         android:layout_gravity="center_horizontal"
         android:background="@drawable/bg_bottom_sheet_handle" />
 
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_weight="1">
     <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+    <LinearLayout
+        android:id="@+id/layout_period_sheet_heading"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
@@ -47,6 +56,8 @@
 
                 <TextView
                     android:id="@+id/text_period_selection_value"
+                    android:gravity="center"
+                    android:accessibilityLiveRegion="polite"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:textColor="?attr/colorOnSurface"
@@ -83,7 +94,7 @@
             android:layout_marginBottom="4dp"
             android:text="@string/ledger_period_sheet_hint"
             android:textColor="@color/editorial_text_muted"
-            android:textSize="11sp"
+            android:textSize="14sp"
             android:visibility="gone" />
 
         <LinearLayout
@@ -207,32 +218,41 @@
             android:nestedScrollingEnabled="false" />
     </LinearLayout>
 
+    <ViewStub
+        android:id="@+id/period_wheels"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout="@layout/statistics_period_wheels" />
+    </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:orientation="vertical">
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_period_clear"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/ledger_period_reset" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_period_apply"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:text="@string/ledger_period_confirm"
             app:backgroundTint="?attr/colorPrimary"
             app:cornerRadius="12dp"
             app:elevation="0dp"
             app:iconTint="?attr/colorOnPrimary" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_period_clear"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginTop="8dp"
-            android:text="@string/ledger_period_reset"
-            app:backgroundTint="?attr/colorSecondaryContainer"
-            app:cornerRadius="12dp"
-            app:elevation="0dp"
-            app:rippleColor="@color/surface_container_high" />
     </LinearLayout>
 
 </LinearLayout>

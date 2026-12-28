@@ -14,6 +14,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.adapter.AssetHistoryAdapter
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.Asset
+import com.example.cardtally.model.AssetBalanceEvent
+import com.example.cardtally.model.AssetHistoryEntry
 import com.example.cardtally.model.Record
 import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.testing.TestLifecycleDiagnostics
@@ -273,10 +275,13 @@ class AssetRecordsRefreshTest {
                         View.VISIBLE,
                         actionCard.visibility
                     )
-                    assertEquals(root, actionCard.parent)
+                    assertEquals(
+                        R.id.layout_asset_records_header,
+                        (actionCard.parent as View).id
+                    )
                     assertEquals("***", balance.text.toString())
                     assertFalse(balance.isClickable)
-                    assertTrue(root.descendants.filterIsInstance<TextView>().none {
+                    assertTrue((root as ViewGroup).descendants.filterIsInstance<TextView>().none {
                         it.text.toString() == "适用账本" || it.text.toString() == "Applicable ledgers"
                     })
                 }
@@ -292,7 +297,7 @@ class AssetRecordsRefreshTest {
                     root.findViewById<TextView>(R.id.text_asset_info).text.toString())
                 assertTrue(root.findViewById<TextView>(R.id.text_asset_total_inclusion).text.isNotBlank())
                 assertFalse(root.findViewById<View>(R.id.text_asset_total_inclusion).isClickable)
-                assertTrue(root.descendants.filterIsInstance<TextView>().none {
+                assertTrue((root as ViewGroup).descendants.filterIsInstance<TextView>().none {
                     it.text.toString() == "适用账本" || it.text.toString() == "Applicable ledgers"
                 })
                 assertEquals(previous == false,
@@ -395,7 +400,8 @@ class AssetRecordsRefreshTest {
             assetSource = "Flow fixture wallet",
             ledgerId = archivedLedgerId
         ))
-        assertTrue(databaseHelper.archiveAsset(assetId))
+        databaseHelper.archiveAsset(assetId)
+        assertTrue(databaseHelper.getArchivedAssets().any { it.id == assetId })
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
             onActivity(scenario, "select-ledger-before-archive") { activity ->
@@ -420,7 +426,10 @@ class AssetRecordsRefreshTest {
                     View.GONE,
                     root.findViewById<View>(R.id.asset_record_actions_card).visibility
                 )
-                assertEquals(root, root.findViewById<View>(R.id.asset_record_actions_card).parent)
+                assertEquals(
+                    R.id.layout_asset_records_header,
+                    (root.findViewById<View>(R.id.asset_record_actions_card).parent as View).id
+                )
                 assertEquals(
                     activity.getString(R.string.asset_history_filter_all),
                     fragment.requireView().findViewById<TextView>(R.id.text_asset_history_ledger_filter)
@@ -488,6 +497,20 @@ class AssetRecordsRefreshTest {
         mark("setup-record:done")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             openAssetRecords(scenario, pageLimit = TEST_PAGE_LIMIT)
+            val initialEvent = databaseHelper.getAssetHistoryPage(
+                assetId, "Flow fixture wallet", limit = TEST_PAGE_LIMIT
+            ).entries.filterIsInstance<AssetHistoryEntry.Balance>().single().event
+            assertEquals(AssetBalanceEvent.INITIAL, initialEvent.kind)
+            assertEquals(0L, initialEvent.balanceBeforeMinor)
+            assertEquals(100_000L, initialEvent.balanceAfterMinor)
+            // Model a legacy-restored asset with no persisted balance history, isolating the
+            // empty-state UI while retaining an explicit check of normal initialization.
+            assertEquals(
+                1,
+                databaseHelper.writableDatabase.delete(
+                    "asset_balance_events", "asset_id = ?", arrayOf(assetId.toString())
+                )
+            )
             onActivity(scenario, "open-detail") { activity ->
                 activity.supportFragmentManager.beginTransaction()
                     .replace(R.id.fragment_container, RecordDetailFragment.newInstance(recordId))
@@ -496,7 +519,12 @@ class AssetRecordsRefreshTest {
             }
             waitIdle("idle-after-open-detail")
             onActivity(scenario, "delete-and-pop") { activity ->
-                databaseHelper.deleteRecord(recordId)
+                val result = databaseHelper.deleteRecord(recordId)
+                assertTrue(
+                    "the last fixture bill must be deleted successfully: $result",
+                    result is DatabaseHelper.RecordDeletionResult.Undoable
+                )
+                assertEquals(null, databaseHelper.getRecordById(recordId))
                 activity.supportFragmentManager.popBackStack()
             }
             waitIdle("idle-after-refresh")

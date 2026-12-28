@@ -103,15 +103,19 @@ internal object AiReplyPresentation {
         RegexOption.IGNORE_CASE
     )
     private val unresolvedTaskState = Regex(
-        """(?:还没(?:有)?(?:记录|记账|完成|处理|确认)|尚未(?:记录|记账|完成|处理|确认)|仍在等.{0,16}(?:确认|回复)|还在等.{0,16}(?:确认|回复)|仍需确认|待确认|未完成|not yet (?:recorded|logged|completed|handled)|still waiting for|awaiting (?:your )?(?:confirmation|reply))""",
+        """(?:还没(?:有)?(?:记录|记账|完成|处理|确认)|尚未(?:记录|记账|完成|处理|确认)|还缺少.{0,12}(?:账户|资产|分类|信息|字段)|仍在等.{0,16}(?:确认|回复)|还在等.{0,16}(?:确认|回复)|仍需确认|待确认|未完成|not yet (?:recorded|logged|completed|handled)|still waiting for|awaiting (?:your )?(?:confirmation|reply))""",
         RegexOption.IGNORE_CASE
     )
     private val directRiskMarkers = Regex(
-        """提醒|警告|风险|异常|失败|错误|余额不足|余额可能不足|可能影响|不可恢复|不可撤销|重复(?:记账|写入)|请核对|请检查|warning|caution|risk|error|failure|insufficient balance|irreversible|cannot be undone|duplicate (?:record|write)|please (?:check|verify)""",
+        """提醒|警告|风险|异常|失败|错误|余额不足|余额可能不足|预算|超支|可能影响|不可恢复|不可撤销|重复(?:记账|写入)|请核对|请检查|warning|caution|risk|error|failure|budget|over budget|overspent|insufficient balance|irreversible|cannot be undone|duplicate (?:record|write)|please (?:check|verify)""",
         RegexOption.IGNORE_CASE
     )
     private val directAnalysisMarkers = Regex(
         """分析|建议|原因|趋势|对比|占比|百分比|analysis|advice|recommendation|trend|compared with|percentage|ratio""",
+        RegexOption.IGNORE_CASE
+    )
+    private val directDetailMarkers = Regex(
+        """计入|归入|categorized|assigned to""",
         RegexOption.IGNORE_CASE
     )
 
@@ -223,6 +227,11 @@ internal object AiReplyPresentation {
             splitWriteParagraph(block, directBlocks, foldedBlocks)
         }
         if (foldedBlocks.isEmpty()) return ReplyPlan(ReplyMode.DIRECT, full, full)
+        // A duplicate success acknowledgement alone is not worth a disclosure when the rest
+        // of the reply is substantive guidance that must remain visible.
+        if (directBlocks.isNotEmpty() && foldedBlocks.all(::isReceiptOrDetailRestatement)) {
+            return ReplyPlan(ReplyMode.DIRECT, full, full)
+        }
         if (directBlocks.isEmpty()) return ReplyPlan(ReplyMode.FOLDED, "", full)
         return ReplyPlan(ReplyMode.MIXED, directBlocks.joinToString("\n\n"), full)
     }
@@ -326,6 +335,7 @@ internal object AiReplyPresentation {
         if (staleFollowUp) return true
         if (directRiskMarkers.containsMatchIn(compact) ||
             directAnalysisMarkers.containsMatchIn(compact) ||
+            directDetailMarkers.containsMatchIn(compact) ||
             compact.contains('?') || compact.contains('？') ||
             Regex("""请确认|please confirm""", RegexOption.IGNORE_CASE).containsMatchIn(compact)
         ) return false

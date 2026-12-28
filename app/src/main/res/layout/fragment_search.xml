@@ -52,17 +52,27 @@
                 android:textColorHint="?attr/colorOnSurfaceVariant"
                 android:textSize="16sp" />
         </LinearLayout>
+        <ImageButton
+            android:id="@+id/button_search_sort"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:minWidth="36dp"
+            android:minHeight="36dp"
+            android:background="?attr/selectableItemBackground"
+            android:contentDescription="@string/search_sort_time_accessibility"
+            android:padding="6dp"
+            android:src="@drawable/tabler_clock"
+            app:tint="?attr/colorOnSurface" />
         <TextView
             android:id="@+id/button_search_cancel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:minWidth="48dp"
+            android:layout_marginStart="4dp"
             android:minHeight="48dp"
             android:gravity="center"
             android:clickable="true"
             android:focusable="true"
-            android:paddingHorizontal="8dp"
+            android:paddingHorizontal="4dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:text="@string/dialog_cancel"
             android:textColor="?attr/colorOnSurfaceVariant"

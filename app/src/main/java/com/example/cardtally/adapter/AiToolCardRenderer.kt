@@ -151,6 +151,7 @@ internal object AiRecordCardBinder {
         changedFields: List<String> = emptyList(),
         showCaption: Boolean = true,
         showLedger: Boolean = true,
+        assetOnOwnLine: Boolean = false,
         muted: Boolean = false,
         deleted: Boolean = false,
         pendingDelete: Boolean = false,
@@ -210,12 +211,19 @@ internal object AiRecordCardBinder {
                 if (!isZero(snapshot.fee)) {
                     add(context.getString(R.string.record_fee_included, "¥${snapshot.fee}"))
                 }
-            } else {
+            } else if (!assetOnOwnLine) {
                 snapshot.assetName?.takeIf { it.isNotBlank() }?.let { add(it) }
             }
         }
+        val meta = metaParts.joinToString(metaSeparator(context))
+        val previewAsset = snapshot.assetName
+            ?.takeIf { assetOnOwnLine && snapshot.type != 2 && it.isNotBlank() }
         root.findViewById<TextView>(R.id.text_ai_compact_meta).text =
-            metaParts.joinToString(metaSeparator(context))
+            when {
+                previewAsset == null -> meta
+                meta.isBlank() -> previewAsset
+                else -> "$meta\n$previewAsset"
+            }
 
         val amountView = root.findViewById<TextView>(R.id.text_ai_compact_amount)
         amountView.text = amountText(context, snapshot)
@@ -329,8 +337,6 @@ internal object AiRecordCardBinder {
             .joinToString(" ")
         bindReceiptFooter(root, accountText, contextText, snapshot)
 
-        root.isClickable = clickable
-        root.isFocusable = clickable
         if (clickable) {
             root.foreground = ContextCompat.getDrawable(context, R.drawable.bg_ai_receipt_touch)
             root.setOnClickListener { detailAction?.invoke() }
@@ -338,6 +344,9 @@ internal object AiRecordCardBinder {
             root.foreground = null
             root.setOnClickListener(null)
         }
+        // Clearing a listener does not reliably clear clickability on an already-bound view.
+        root.isClickable = clickable
+        root.isFocusable = clickable
         val description = buildList {
             add(statusLabel)
             add(primary)
@@ -1185,7 +1194,7 @@ internal object AiRecordPreviewRenderer {
                 val view = inflater.inflate(R.layout.view_ai_compact_record, cards, false)
                 AiRecordCardBinder.bindCompactRecord(
                     view, snapshot,
-                    showCaption = false, showLedger = false
+                    showCaption = false, showLedger = false, assetOnOwnLine = true
                 )
                 cards.addView(view)
             }
@@ -1199,7 +1208,7 @@ internal object AiRecordPreviewRenderer {
                         view, target,
                         caption = AiRecordCardBinder.updateSummary(context, preview.changedFields),
                         before = before, after = after, changedFields = preview.changedFields,
-                        showLedger = false
+                        showLedger = false, assetOnOwnLine = true
                     )
                     cards.addView(view)
                 }

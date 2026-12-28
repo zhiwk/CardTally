@@ -82,7 +82,6 @@ import com.example.cardtally.util.AiChatArchiveGuard
 import com.example.cardtally.util.AiChatThumbnailCoordinator
 import com.example.cardtally.util.AiChatThumbnailLoader
 import com.example.cardtally.util.AiChatThumbnailStore
-import com.example.cardtally.util.AiDirectoryShareConsentDialog
 import com.example.cardtally.util.AiRecordAnchor
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.CategorySheetUi
@@ -100,6 +99,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class AgentFragment : Fragment() {
@@ -172,7 +172,6 @@ class AgentFragment : Fragment() {
     private val visionDirectoriesByRequest = mutableMapOf<Long, AiRecordLocalDirectory>()
     private val visionPickerGuard = AgentVisionPickerGuard()
     private var visionPickerTargetGeneration = 0L
-    private var textDirectoryConsentDialog: androidx.appcompat.app.AlertDialog? = null
     private val chooseVisionImage = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -209,12 +208,15 @@ class AgentFragment : Fragment() {
     private lateinit var recordActionPanel: View
     private lateinit var recordActionText: TextView
     private var currentSessionId = 0L
+    private var isTransientSession = false
+    private var temporaryPrioritySessionId: Long? = null
     private var currentSessionReadOnly = false
     private var viewingArchivedLedger = false
     private var readOnlyBackingLedgerId = 0L
     private var entryNewSessionPending = false
     private var composerDraft: String? = null
     private var composerDraftSessionId = 0L
+    private var composerDraftLedgerId = 0L
     private var pageLedgerId = 0L
     private var legacySessionDialog: BottomSheetDialog? = null
     private var isSessionDrawerOpen = false
@@ -302,6 +304,7 @@ class AgentFragment : Fragment() {
         val view = inflater.inflate(R.layout.fragment_agent, container, false)
 
         val initialDatabase = DatabaseHelper(requireContext())
+        val priorPageLedgerId = pageLedgerId
         val restoredPageLedgerId = AgentScreenState.readFrom(savedInstanceState).pageLedgerId
         val availableLedgers = initialDatabase.getLedgersIncludingArchived()
         val activeLedgerIds = initialDatabase.getLedgers().mapTo(mutableSetOf()) { it.id }
@@ -329,6 +332,7 @@ class AgentFragment : Fragment() {
         layoutSessionDrawer = view.findViewById(R.id.layout_agent_session_drawer)
         textStatus = view.findViewById(R.id.text_agent_status)
         editMessage = view.findViewById(R.id.edit_agent_message)
+        editMessage.isSaveEnabled = false
         buttonSend = view.findViewById(R.id.button_agent_send)
         buttonBack = view.findViewById(R.id.button_agent_back)
         buttonHistory = view.findViewById(R.id.button_agent_history)
@@ -375,6 +379,11 @@ class AgentFragment : Fragment() {
 
         sessionAdapter = AgentSessionAdapter(object : AgentSessionAdapter.SessionActionListener {
             override fun onSessionSelected(item: AgentSessionListItem) {
+                if (item.sessionId == currentSessionId && isTransientSession) {
+                    closeSessionDrawer()
+                    return
+                }
+                if (item.sessionId <= 0L) return
                 switchToSession(item.sessionId)
             }
 
@@ -471,12 +480,16 @@ class AgentFragment : Fragment() {
                 } else null
             )
         }
-        initializeChatState(restoredState)
+        initializeChatState(restoredState, priorPageLedgerId)
         scheduleThumbnailOrphanCleanup()
         val restoredComposer = when {
-            composerDraftSessionId == currentSessionId && composerDraft != null ->
+            composerDraftSessionId == currentSessionId &&
+                composerDraftLedgerId == pageLedgerId &&
+                composerDraft != null ->
                 composerDraft.orEmpty()
-            savedInstanceState != null && restoredState.activeSessionId == currentSessionId ->
+            savedInstanceState != null &&
+                restoredState.pageLedgerId == pageLedgerId &&
+                (restoredState.activeSessionId == currentSessionId || isTransientSession) ->
                 restoredState.composerText
             else -> ""
         }
@@ -558,6 +571,13 @@ class AgentFragment : Fragment() {
             updateArchiveProtection(visible = true)
             return
         }
+        if (isTransientSession && currentSessionId < 0L && !viewingArchivedLedger) {
+            refreshSessionList()
+            updateHeaderTitle()
+            refreshChatUi()
+            updateArchiveProtection(visible = true)
+            return
+        }
 
         // A later resume (for example returning from background) refreshes persisted
         // messages without overriding the position the user was already viewing.
@@ -583,10 +603,12 @@ class AgentFragment : Fragment() {
     }
 
     override fun onPause() {
+        temporaryPrioritySessionId = null
         dismissLocalContextDialogsForLifecycle()
         if (::editMessage.isInitialized) {
             composerDraft = editMessage.text.toString()
             composerDraftSessionId = currentSessionId
+            composerDraftLedgerId = pageLedgerId
         }
         // Leaving the page invalidates every pending approval, including theme/config/session changes.
         if (recordTurn && isSending) stopActiveStreamByUser()
@@ -604,12 +626,11 @@ class AgentFragment : Fragment() {
         if (::editMessage.isInitialized) {
             composerDraft = editMessage.text.toString()
             composerDraftSessionId = currentSessionId
+            composerDraftLedgerId = pageLedgerId
         }
         AiChatThumbnailCoordinator.removeListener(thumbnailListener)
         legacySessionDialog?.dismiss()
         legacySessionDialog = null
-        textDirectoryConsentDialog?.dismiss()
-        textDirectoryConsentDialog = null
         visionDirectoriesByRequest.clear()
         dismissChatThumbnailPreview()
         AiChatThumbnailLoader.clear()
@@ -631,6 +652,11 @@ class AgentFragment : Fragment() {
 
     override fun onDestroy() {
         AiChatArchiveGuard.clearAll()
+        if (isTransientSession) {
+            isTransientSession = false
+            currentSessionId = 0L
+        }
+        temporaryPrioritySessionId = null
         super.onDestroy()
     }
 
@@ -857,31 +883,11 @@ class AgentFragment : Fragment() {
             activeClarification != null &&
                 !activeClarification.isComplete() &&
                 RecordClarificationProtocol.isSafeClarificationFollowUp(content)
-        val eligibleForDirectory = RecordClarificationProtocol.isSingleCreateIntent(content) ||
-            clarificationFollowUp
-        val directoryFingerprint = if (eligibleForDirectory) {
-            AiRecordLocalDirectory.current(databaseHelper).scopeFingerprint()
-        } else ""
-        if (imageUri == null && eligibleForDirectory &&
-            AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) &&
-            AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext()) &&
-            AiAssistantSettingsHelper.textDirectoryConsentDecision(
-                requireContext(), requestConfig, pageLedgerId, directoryFingerprint
-            ) == null
-        ) {
-            showTextDirectorySendConsent(requestConfig, pageLedgerId)
-            return
-        }
         val clarificationPriorUserText = if (clarificationFollowUp) {
             chatMessages.lastOrNull {
                 it.role == AiChatRole.USER && it.content.isNotBlank()
             }?.content
         } else null
-
-        editMessage.error = null
-        editMessage.setText("")
-        updateArchiveProtection(visible = isResumed)
-        clearActiveClarification()
 
         recordTurnReceiptText = ""
         recordTurnCards = emptyList()
@@ -891,14 +897,41 @@ class AgentFragment : Fragment() {
         persistedAssistantCreatedAt = 0L
         recordTurn = AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext())
         val createdAt = System.currentTimeMillis()
-        var userMessage = AiChatMessage(
+        val unsavedUserMessage = AiChatMessage(
             sessionId = currentSessionId,
             role = AiChatRole.USER,
             content = content,
             createdAt = createdAt,
             isLocalOnly = recordTurn
         )
-        userMessage = userMessage.copy(id = databaseHelper.addAiChatMessage(userMessage))
+        val userMessage = try {
+            if (isTransientSession) {
+                databaseHelper.addAiChatSessionWithFirstMessage(
+                    AgentSessionTitleHelper.createDefaultTitle(),
+                    unsavedUserMessage
+                ).also { firstMessage ->
+                    currentSessionId = firstMessage.sessionId
+                    isTransientSession = false
+                    temporaryPrioritySessionId = null
+                    AiAssistantSettingsHelper.saveActiveSessionId(
+                        requireContext(), firstMessage.sessionId
+                    )
+                }
+            } else {
+                unsavedUserMessage.copy(id = databaseHelper.addAiChatMessage(unsavedUserMessage))
+            }
+        } catch (_: Exception) {
+            editMessage.error = getString(R.string.agent_message_save_failed)
+            return
+        }
+        if (userMessage.id <= 0L || userMessage.sessionId <= 0L) {
+            editMessage.error = getString(R.string.agent_message_save_failed)
+            return
+        }
+        editMessage.error = null
+        editMessage.setText("")
+        updateArchiveProtection(visible = isResumed)
+        clearActiveClarification()
         chatMessages.add(userMessage)
         chatAdapter.appendMessage(userMessage)
         refreshSessionList()
@@ -921,6 +954,11 @@ class AgentFragment : Fragment() {
         // clear the busy state instead of being overwritten by a late markStarted.
         requestLifecycle.registerPending()
 
+        val aiSettingsContext = requireContext().applicationContext
+        (miniMaxClient as? MiniMaxClient)?.configureTimeoutProvider {
+            AiAssistantSettingsHelper.getAiRequestTimeouts(aiSettingsContext)
+        }
+
         if (imageUri != null) {
             val handle = startVisionRequest(
                 requestId, requestSessionId, requestConfig, imageUri, content, userMessage,
@@ -933,6 +971,11 @@ class AgentFragment : Fragment() {
         val handle = if (recordTurn) {
             val ledgerId = requireNotNull(databaseHelper.getCurrentLedger()).id
             val config = AiAssistantSettingsHelper.getMiniMaxConfig(requireContext())
+            val requestTransport = recordTransportFactory.invoke().apply {
+                configureTimeoutProvider {
+                    AiAssistantSettingsHelper.getAiRequestTimeouts(aiSettingsContext)
+                }
+            }
             recordAssistant = AiRecordAssistant(
                 requireContext(), config,
                 ledgerId, requestSessionId,
@@ -959,7 +1002,7 @@ class AgentFragment : Fragment() {
                         updateSendingState(isSending, hasActiveStream)
                     }
                 },
-                transport = recordTransportFactory.invoke(),
+                transport = requestTransport,
                 clarificationFollowUp = clarificationFollowUp && recordTurn,
                 priorClarificationCard = activeClarification,
                 priorClarificationUserText = clarificationPriorUserText,
@@ -1164,38 +1207,6 @@ class AgentFragment : Fragment() {
         AiChatThumbnailCoordinator.enqueueOrphanCleanup(requireContext().applicationContext)
     }
 
-    private fun showTextDirectorySendConsent(config: MiniMaxConfig, ledgerId: Long) {
-        if (!isAdded || textDirectoryConsentDialog?.isShowing == true) return
-        val directoryFingerprint = AiRecordLocalDirectory.current(databaseHelper).scopeFingerprint()
-        val dialog = AiDirectoryShareConsentDialog.create(
-            requireContext(), config, ledgerId,
-            onAllow = {
-                if (pageLedgerId == ledgerId &&
-                    com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) == ledgerId &&
-                    AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) == config &&
-                    AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext()) &&
-                    AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
-                ) {
-                    AiAssistantSettingsHelper.saveTextDirectoryConsent(
-                        requireContext(), config, ledgerId, true, directoryFingerprint
-                    )
-                    sendCurrentMessage()
-                }
-            },
-            onDecline = {
-                AiAssistantSettingsHelper.saveTextDirectoryConsent(
-                    requireContext(), config, ledgerId, false, directoryFingerprint
-                )
-                sendCurrentMessage()
-            }
-        )
-        textDirectoryConsentDialog = dialog
-        dialog.setOnDismissListener {
-            if (textDirectoryConsentDialog === dialog) textDirectoryConsentDialog = null
-        }
-        dialog.show()
-    }
-
     private fun startVisionRequest(
         requestId: Long,
         requestSessionId: Long,
@@ -1324,17 +1335,20 @@ class AgentFragment : Fragment() {
             val effectiveError = error ?: if (!scopeValid) {
                 getString(R.string.agent_image_recognition_failed)
             } else null
-            val draft = if (effectiveError == null && reply != null) {
-                RecordClarificationProtocol.parseVisionSuggestion(
+            val visionResult = if (effectiveError == null && reply != null) {
+                RecordClarificationProtocol.parseVisionSuggestionResult(
                     reply,
                     resolveCategoryChoice = { choice, type ->
                         directory?.resolveVisionCategory(choice, type)
                     },
                     resolveAccountChoice = { choice, type, evidence ->
                         directory?.resolveVisionAccount(choice, type, evidence)
-                    }
+                    },
+                    allowDirectoryChoices = directory != null
                 )
             } else null
+            val draft = (visionResult as? RecordClarificationProtocol.VisionSuggestionResult.Success)
+                ?.draft
             val card = if (draft != null) {
                 runCatching {
                     AiRecordClarificationFactory.createCard(
@@ -1352,6 +1366,26 @@ class AgentFragment : Fragment() {
             } else null
             val safeError = when {
                 effectiveError != null -> effectiveError
+                card == null && visionResult is RecordClarificationProtocol.VisionSuggestionResult.Failure ->
+                    getString(
+                        when (visionResult.reason) {
+                            RecordClarificationProtocol.VisionSuggestionFailure.NO_RESPONSE ->
+                                R.string.agent_image_result_no_response
+                            RecordClarificationProtocol.VisionSuggestionFailure.FENCE ->
+                                R.string.agent_image_result_fence_invalid
+                            RecordClarificationProtocol.VisionSuggestionFailure.JSON ->
+                                R.string.agent_image_result_json_invalid
+                            RecordClarificationProtocol.VisionSuggestionFailure.FIELDS ->
+                                R.string.agent_image_result_fields_invalid
+                            RecordClarificationProtocol.VisionSuggestionFailure.AMOUNT ->
+                                R.string.agent_image_result_amount_invalid
+                            RecordClarificationProtocol.VisionSuggestionFailure.DATE ->
+                                R.string.agent_image_result_date_invalid
+                        }
+                    )
+                card == null && draft != null -> getString(R.string.agent_image_card_create_failed)
+                card == null && reply.isNullOrBlank() ->
+                    getString(R.string.agent_image_result_no_response)
                 card == null -> getString(R.string.agent_image_result_invalid)
                 else -> null
             }
@@ -2301,6 +2335,7 @@ class AgentFragment : Fragment() {
     ) {
         if (!isCreateProposalEditCurrent(session)) return
         val input = EditText(requireContext()).apply {
+            id = R.id.edit_ai_clarification_amount
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSingleLine(true)
             hint = getString(R.string.ai_clarification_amount_hint)
@@ -2327,24 +2362,22 @@ class AgentFragment : Fragment() {
             .create()
         proposalEditValueDialog = dialog
         dialog.setOnDismissListener { if (proposalEditValueDialog === dialog) proposalEditValueDialog = null }
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if (!isCreateProposalEditCurrent(session)) {
-                    dialog.dismiss()
-                    return@setOnClickListener
-                }
-                val normalized = if (allowZero) {
-                    RecordClarificationProtocol.normalizeMoneyAllowZero(input.text.toString())
-                } else RecordClarificationProtocol.normalizeMoney(input.text.toString())
-                if (normalized == null) {
-                    input.error = getString(R.string.ai_clarification_invalid_amount)
-                } else {
-                    updateCreateProposalEditArguments(session) { it.put(key, normalized) }
-                    dialog.dismiss()
-                }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (!isCreateProposalEditCurrent(session)) {
+                dialog.dismiss()
+                return@setOnClickListener
+            }
+            val normalized = if (allowZero) {
+                RecordClarificationProtocol.normalizeMoneyAllowZero(input.text.toString())
+            } else RecordClarificationProtocol.normalizeMoney(input.text.toString())
+            if (normalized == null) {
+                input.error = getString(R.string.ai_clarification_invalid_amount)
+            } else {
+                updateCreateProposalEditArguments(session) { it.put(key, normalized) }
+                dialog.dismiss()
             }
         }
-        dialog.show()
     }
 
     private fun showCreateProposalDescriptionDialog(session: CreateProposalEditSession) {
@@ -2972,8 +3005,11 @@ class AgentFragment : Fragment() {
     }
 
     private fun isCurrentSessionWritable(): Boolean {
-        if (!isAdded || currentSessionReadOnly || viewingArchivedLedger || currentSessionId <= 0L) return false
+        if (!isAdded || currentSessionReadOnly || viewingArchivedLedger || currentSessionId == 0L) return false
         if (com.example.cardtally.util.LedgerSession.getCurrentId(requireContext()) != pageLedgerId) return false
+        if (currentSessionId < 0L) {
+            return isTransientSession && databaseHelper.getLedgers().any { it.id == pageLedgerId }
+        }
         val session = databaseHelper.getAiChatSessionById(currentSessionId) ?: return false
         return session.ledgerId == pageLedgerId && !session.isArchived
     }
@@ -3103,32 +3139,50 @@ class AgentFragment : Fragment() {
         }
     }
 
-    private fun initializeChatState(restoredState: AgentScreenState) {
+    private fun initializeChatState(
+        restoredState: AgentScreenState,
+        priorPageLedgerId: Long = 0L
+    ) {
         showingArchivedSessions = restoredState.showingArchivedSessions
-        val sessions = databaseHelper.getAiChatSessions().filter { it.ledgerId == pageLedgerId }
+        val sessions = databaseHelper.getAiChatSessions()
+            .filter { it.ledgerId == pageLedgerId && it.updatedAt > 0L }
         val savedSessionId = AiAssistantSettingsHelper.getActiveSessionId(requireContext())
         val pendingNewSession = entryNewSessionPending
         entryNewSessionPending = false
-        currentSessionId = if (pendingNewSession) {
-            val current = sessions.firstOrNull { it.id == savedSessionId }
-            val reusableEmpty = current?.takeIf { !sessionHasRealContent(it.id) }
-                ?: sessions.firstOrNull { !sessionHasRealContent(it.id) }
-            reusableEmpty?.id ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
+        val restoreTransient = !pendingNewSession &&
+            restoredState.isTransientSession &&
+            restoredState.activeSessionId < 0L &&
+            restoredState.pageLedgerId == pageLedgerId &&
+            !viewingArchivedLedger
+        val retainViewTransient = !pendingNewSession &&
+            restoredState.activeSessionId == 0L &&
+            isTransientSession &&
+            currentSessionId < 0L &&
+            priorPageLedgerId == pageLedgerId &&
+            !viewingArchivedLedger
+        currentSessionId = if (pendingNewSession && !viewingArchivedLedger) {
+            nextTransientSessionId()
+        } else if (restoreTransient) {
+            restoredState.activeSessionId
+        } else if (retainViewTransient) {
+            currentSessionId
         } else {
             val restoredSession = if (restoredState.activeSessionId > 0L) {
                 databaseHelper.getAiChatSessionAcrossLedgers(restoredState.activeSessionId)
-                    ?.takeIf { it.ledgerId == pageLedgerId }
+                    ?.takeIf { it.ledgerId == pageLedgerId && it.updatedAt > 0L }
             } else null
             restoredSession?.id
-                ?: sessions.firstOrNull { it.id == restoredState.activeSessionId }?.id
                 ?: sessions.firstOrNull { it.id == savedSessionId }?.id
                 ?: sessions.firstOrNull()?.id
-                ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
+                ?: if (viewingArchivedLedger) 0L else nextTransientSessionId()
         }
-        val selectedSession = databaseHelper.getAiChatSessionAcrossLedgers(currentSessionId)
+        isTransientSession = currentSessionId < 0L && !viewingArchivedLedger
+        temporaryPrioritySessionId = currentSessionId.takeIf { it != 0L }
+        val selectedSession = currentSessionId.takeIf { it > 0L }
+            ?.let(databaseHelper::getAiChatSessionAcrossLedgers)
         currentSessionReadOnly = viewingArchivedLedger || selectedSession?.isArchived == true
 
-        if (!currentSessionReadOnly) {
+        if (!currentSessionReadOnly && currentSessionId > 0L) {
             AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
         }
         loadCurrentSessionMessages()
@@ -3136,9 +3190,6 @@ class AgentFragment : Fragment() {
         updateArchiveProtection(visible = false)
         closeSessionDrawer(immediate = true)
     }
-
-    private fun sessionHasRealContent(sessionId: Long): Boolean =
-        getSessionMessagesWithoutLegacyGreeting(sessionId).any { it.content.isNotBlank() }
 
     private fun loadCurrentSessionMessages(
         preserveScroll: Pair<Int, Int>? = null,
@@ -3180,7 +3231,10 @@ class AgentFragment : Fragment() {
         val activeLedgerIds = databaseHelper.getLedgers().mapTo(mutableSetOf()) { it.id }
         val ledgerById = allLedgers.associateBy { it.id }
         val sessions = databaseHelper.getAiChatSessionPreviews(archived = showingArchivedSessions)
-        textSessionsEmpty.visibility = if (sessions.isEmpty()) View.VISIBLE else View.GONE
+        val hasTransientRow = isTransientSession && !showingArchivedSessions &&
+            currentSessionId < 0L && !currentSessionReadOnly
+        textSessionsEmpty.visibility =
+            if (sessions.isEmpty() && !hasTransientRow) View.VISIBLE else View.GONE
         textSessionsEmpty.setText(
             if (showingArchivedSessions) R.string.agent_session_ux_no_archived
             else R.string.agent_session_ux_no_sessions
@@ -3210,7 +3264,30 @@ class AgentFragment : Fragment() {
                     session.ledgerId !in activeLedgerIds
             )
         }
-        sessionAdapter.submitItems(items)
+        val orderedItems = items.toMutableList()
+        if (hasTransientRow) {
+            val currentLedger = ledgerById[pageLedgerId]
+            orderedItems.add(
+                0,
+                AgentSessionListItem(
+                    sessionId = currentSessionId,
+                    title = AgentSessionTitleHelper.createDefaultTitle(),
+                    preview = getString(R.string.agent_session_empty_state),
+                    timestamp = "",
+                    isCurrent = true,
+                    ledgerName = currentLedger?.name
+                        ?: getString(R.string.agent_session_ledger_unavailable_short)
+                )
+            )
+        } else {
+            temporaryPrioritySessionId?.let { priorityId ->
+                val priorityIndex = orderedItems.indexOfFirst { it.sessionId == priorityId }
+                if (priorityIndex > 0) {
+                    orderedItems.add(0, orderedItems.removeAt(priorityIndex))
+                }
+            }
+        }
+        sessionAdapter.submitItems(orderedItems)
     }
 
     private fun sessionPreview(last: AiChatMessage?): String {
@@ -3236,6 +3313,7 @@ class AgentFragment : Fragment() {
     }
 
     private fun showSessionActionsForItem(item: AgentSessionListItem) {
+        if (item.sessionId <= 0L) return
         if (item.ledgerArchived) {
             Toast.makeText(
                 requireContext(),
@@ -3261,6 +3339,11 @@ class AgentFragment : Fragment() {
     }
 
     private fun switchToSession(sessionId: Long) {
+        if (isTransientSession && sessionId == currentSessionId) {
+            closeSessionDrawer()
+            return
+        }
+        if (sessionId <= 0L) return
         val session = databaseHelper.getAiChatSessionAcrossLedgers(sessionId) ?: run {
             refreshSessionList()
             return
@@ -3282,7 +3365,6 @@ class AgentFragment : Fragment() {
             }.also { it.show() }
             return
         }
-        if (sessionId <= 0L) return
         val allLedgers = databaseHelper.getLedgersIncludingArchived()
         val targetLedger = allLedgers.firstOrNull { it.id == session.ledgerId }
         if (targetLedger == null) {
@@ -3315,6 +3397,8 @@ class AgentFragment : Fragment() {
         readOnlyBackingLedgerId = backingLedgerId
         databaseHelper = DatabaseHelper(requireContext(), pageLedgerId)
         currentSessionId = sessionId
+        isTransientSession = false
+        temporaryPrioritySessionId = null
         currentSessionReadOnly = targetIsArchived || session.isArchived
         if (!currentSessionReadOnly) {
             AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
@@ -3347,14 +3431,12 @@ class AgentFragment : Fragment() {
             databaseHelper = DatabaseHelper(context, pageLedgerId)
         }
         viewingArchivedLedger = false
-        val sessions = databaseHelper.getAiChatSessions()
-        val reusableEmpty = sessions.firstOrNull { !sessionHasRealContent(it.id) }
-        currentSessionId = reusableEmpty?.id
-            ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
+        currentSessionId = nextTransientSessionId()
+        isTransientSession = true
+        temporaryPrioritySessionId = currentSessionId
         currentSessionReadOnly = false
         showingArchivedSessions = false
         readOnlyBackingLedgerId = 0L
-        AiAssistantSettingsHelper.saveActiveSessionId(context, currentSessionId)
         loadCurrentSessionMessages(scrollToBottomImmediately = true)
         refreshSessionList()
         updateHeaderTitle()
@@ -3369,7 +3451,7 @@ class AgentFragment : Fragment() {
         }
 
     private fun showSessionActions(sessionId: Long, targetLedgerId: Long) {
-        if (isSending || sessionMutationInProgress) return
+        if (sessionId <= 0L || isSending || sessionMutationInProgress) return
         if (!isActiveSessionLedger(targetLedgerId)) {
             Toast.makeText(
                 requireContext(),
@@ -3646,6 +3728,7 @@ class AgentFragment : Fragment() {
         }
         composerDraft = null
         composerDraftSessionId = 0L
+        composerDraftLedgerId = 0L
         if (::recordActionPanel.isInitialized) recordActionPanel.visibility = View.GONE
         persistedAssistantMessageId = 0L
         persistedAssistantSessionId = 0L
@@ -3660,13 +3743,16 @@ class AgentFragment : Fragment() {
 
     private fun switchAwayFromRemovedCurrentSession() {
         showingArchivedSessions = false
-        val next = databaseHelper.getAiChatSessions().firstOrNull()?.id
-            ?: createSessionInternal(AgentSessionTitleHelper.createDefaultTitle())
-        currentSessionId = next
-        currentSessionReadOnly = false
-        viewingArchivedLedger = false
-        readOnlyBackingLedgerId = 0L
-        AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
+        val next = databaseHelper.getAiChatSessions()
+            .firstOrNull { it.updatedAt > 0L }?.id
+        temporaryPrioritySessionId = null
+        isTransientSession = next == null && !viewingArchivedLedger
+        val selectedId = next ?: if (isTransientSession) nextTransientSessionId() else 0L
+        currentSessionId = selectedId
+        currentSessionReadOnly = viewingArchivedLedger || selectedId == 0L
+        if (currentSessionId > 0L && !currentSessionReadOnly) {
+            AiAssistantSettingsHelper.saveActiveSessionId(requireContext(), currentSessionId)
+        }
         loadCurrentSessionMessages(scrollToBottomImmediately = true)
         refreshSessionList()
         updateHeaderTitle()
@@ -3709,15 +3795,7 @@ class AgentFragment : Fragment() {
         AiChatArchiveGuard.setInFlightSession(if (isSending) currentSessionId else 0L)
     }
 
-    private fun createSessionInternal(title: String): Long {
-        val sessionTitle = title.trim()
-        val fallbackTitle = AgentSessionTitleHelper.createDefaultTitle()
-        return databaseHelper.addAiChatSession(
-            title = sessionTitle.ifBlank { fallbackTitle },
-            createdAt = System.currentTimeMillis(),
-            updatedAt = 0L
-        )
-    }
+    private fun nextTransientSessionId(): Long = -transientSessionIdSequence.incrementAndGet()
 
     private fun forceStopStreamingIfNeeded() {
         if (!isSending) {
@@ -3910,7 +3988,8 @@ class AgentFragment : Fragment() {
             sessionScrollOffset = sessionScroll?.second ?: 0,
             pageLedgerId = pageLedgerId,
             showingArchivedSessions = showingArchivedSessions,
-            readOnlyBackingLedgerId = readOnlyBackingLedgerId
+            readOnlyBackingLedgerId = readOnlyBackingLedgerId,
+            isTransientSession = isTransientSession
         )
     }
 
@@ -4037,7 +4116,8 @@ class AgentFragment : Fragment() {
             .toString()
         try {
             AiRecordAuditStore(databaseHelper.writableDatabase).propose(
-                operationId, currentSessionId, pageLedgerId, origin, config.model,
+                operationId, currentSessionId.takeIf { it > 0L } ?: 0L,
+                pageLedgerId, origin, config.model,
                 "context_settings", null, fingerprint
             )
         } catch (_: Exception) {
@@ -4168,6 +4248,8 @@ class AgentFragment : Fragment() {
     }
 
     companion object {
+        private val transientSessionIdSequence =
+            AtomicLong(System.currentTimeMillis().coerceAtLeast(1L) * 1_000L)
         private const val STATE_VISION_PICKER_PENDING = "agent_vision_picker_pending"
         private const val STATE_VISION_PICKER_SESSION_ID = "agent_vision_picker_session_id"
         private const val STATE_VISION_PICKER_LEDGER_ID = "agent_vision_picker_ledger_id"

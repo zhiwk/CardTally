@@ -8,7 +8,8 @@ internal fun expectedPreferenceType(name: String, key: String): String? = when (
         "active_session_id" -> "long"
         // compression_target_tokens is a legacy editable setting kept restorable but ignored.
         "context_window_tokens", "compression_trigger_percent", "compression_target_tokens",
-        "auto_archive_days" -> "int"
+        "auto_archive_days", "ai_connect_timeout_seconds", "ai_read_timeout_seconds",
+        "ai_write_timeout_seconds", "ai_call_timeout_seconds" -> "int"
         "ai_api_key", "minimax_model", "minimax_base_url", "thinking_effort",
         "assistant_prompt" -> "string"
         else -> null

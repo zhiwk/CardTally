@@ -353,7 +353,7 @@ class DatabaseHelperAssetGroupTest {
         val ledgerIds = db.getLedgers().map { it.id }.toSet()
         val activeAssetIds = db.getAllAssets().map { it.id }.toSet()
         val archivedAssetIds = db.getArchivedAssets().map { it.id }.toSet()
-        assertEquals(12_000L, db.getTotalAssetsMinor())
+        assertEquals(11_500L, db.getTotalAssetsMinor())
 
         db.close()
         context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { oldDb ->
@@ -363,6 +363,10 @@ class DatabaseHelperAssetGroupTest {
             oldDb.execSQL("DROP TABLE ledger_asset_policy")
             oldDb.execSQL("DROP TABLE IF EXISTS ledger_asset_override")
             oldDb.version = 47
+            DatabaseHelper(context).use { migrationHelper ->
+                migrationHelper.upgradeSyntheticDatabasePreservingDataForVerification(oldDb, 47)
+            }
+            oldDb.version = 52
         }
         db = DatabaseHelper(context)
 
@@ -371,7 +375,7 @@ class DatabaseHelperAssetGroupTest {
         assertEquals(archivedAssetIds, db.getArchivedAssets().map { it.id }.toSet())
         assertEquals(setOf(sharedAsset, independentAsset), db.getAllAssets(shared).map { it.id }.toSet())
         assertEquals(setOf(sharedAsset, independentAsset), db.getAllAssets(independent).map { it.id }.toSet())
-        assertEquals(12_000L, db.getTotalAssetsMinor())
+        assertEquals(11_500L, db.getTotalAssetsMinor())
         DatabaseHelper(context, shared).use { scoped ->
             val record = scoped.getRecordById(recordId)
             assertEquals(recordId, record?.id)
@@ -383,7 +387,7 @@ class DatabaseHelperAssetGroupTest {
             setOf(sharedAsset, independentAsset, archivedAsset),
             db.getAllAssets(independent).map { it.id }.toSet()
         )
-        assertEquals(15_000L, db.getTotalAssetsMinor())
+        assertEquals(14_500L, db.getTotalAssetsMinor())
     }
 
     @Test
@@ -412,7 +416,13 @@ class DatabaseHelperAssetGroupTest {
         assertTrue(tableCount("ledger_asset_override") > 0)
 
         db.close()
-        context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { oldDb -> oldDb.version = 50 }
+        context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { oldDb ->
+            oldDb.version = 50
+            DatabaseHelper(context).use { migrationHelper ->
+                migrationHelper.upgradeSyntheticDatabasePreservingDataForVerification(oldDb, 50)
+            }
+            oldDb.version = 52
+        }
         db = DatabaseHelper(context)
 
         assertAllAvailabilityTablesEmpty()
@@ -441,7 +451,13 @@ class DatabaseHelperAssetGroupTest {
         db.updateLedgerAssetAvailability(second, allAssets = false, assetIds = setOf(cash))
         assertFalse(db.isAssetAvailable(second, bank))
         db.close()
-        context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { it.version = 50 }
+        context.openOrCreateDatabase(DATABASE_NAME, 0, null).use { oldDb ->
+            oldDb.version = 50
+            DatabaseHelper(context).use { migrationHelper ->
+                migrationHelper.upgradeSyntheticDatabasePreservingDataForVerification(oldDb, 50)
+            }
+            oldDb.version = 52
+        }
         db = DatabaseHelper(context)
 
         assertTrue(db.isAssetAvailable(second, cash))
@@ -471,7 +487,7 @@ class DatabaseHelperAssetGroupTest {
         db.archiveAsset(archived)
         val futureLedger = ledger("Future")
 
-        assertEquals(setOf(second), db.getAllAssets(futureLedger).map { it.id }.toSet())
+        assertEquals(setOf(first, second), db.getAllAssets(futureLedger).map { it.id }.toSet())
         assertTrue(db.isAssetAvailable(master, first))
         assertTrue(db.isAssetAvailable(secondLedger, first))
         assertTrue(db.isAssetAvailable(futureLedger, first))
@@ -735,8 +751,19 @@ class DatabaseHelperAssetGroupTest {
         assertTrue(futureOnly.addedNames.isEmpty() && futureOnly.removedNames.isEmpty())
         db.archiveAsset(cash)
         assertFalse(db.applyAssetAvailabilityChange(futureOnly))
-        assertFalse(db.isAssetLedgerScopeAll(cash))
-        assertFalse(db.applyAssetAvailabilityChange(db.previewAssetLedgerScope(cash, emptySet(), true)))
+        assertTrue(db.isAssetLedgerScopeAll(cash))
+        assertTrue(db.getArchivedAssets().any { it.id == cash && it.isArchived })
+        val emptyScopePreview = db.previewAssetLedgerScope(cash, emptySet(), true)
+        assertFalse("an archived asset has no pending scope changes", emptyScopePreview.hasChanges)
+        assertFalse(
+            "a fresh scope request cannot re-enable an archived asset",
+            db.applyAssetAvailabilityChange(db.previewAssetLedgerScope(cash, setOf(master), true))
+        )
+        assertTrue(db.getArchivedAssets().any { it.id == cash && it.isArchived })
+        assertEquals(0, availabilityRowsForAsset("asset_ledger_policy", cash))
+        assertEquals(0, availabilityRowsForAsset("asset_ledger_allow", cash))
+        assertEquals(0, availabilityRowsForAsset("ledger_asset_allow", cash))
+        assertEquals(0, availabilityRowsForAsset("ledger_asset_override", cash))
     }
 
     @Test

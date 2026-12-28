@@ -1,5 +1,6 @@
 package com.example.cardtally.adapter
 
+import android.graphics.drawable.GradientDrawable
 import android.view.LayoutInflater
 import android.view.Gravity
 import android.view.View
@@ -20,6 +21,7 @@ class LedgerCalendarAdapter(
     private val singleSelection: Boolean = false,
     private val compact: Boolean = false,
     private val showAmounts: Boolean = true,
+    private val rangeSelectionStyle: Boolean = false,
     private val onDayClicked: (LedgerCalendarDay) -> Unit
 ) : RecyclerView.Adapter<LedgerCalendarAdapter.CalendarDayViewHolder>() {
 
@@ -49,12 +51,29 @@ class LedgerCalendarAdapter(
                 (view.findViewById<TextView>(R.id.text_day_value).layoutParams as FrameLayout.LayoutParams).apply {
                     gravity = Gravity.CENTER
                 }
+        } else if (rangeSelectionStyle) {
+            val cellHeight = 58.dp(parent.context)
+            view.layoutParams = (view.layoutParams as ViewGroup.MarginLayoutParams).apply {
+                height = cellHeight
+                topMargin = 3.dp(parent.context)
+                bottomMargin = 3.dp(parent.context)
+            }
+            view.findViewById<View>(R.id.day_fill_left).layoutParams =
+                (view.findViewById<View>(R.id.day_fill_left).layoutParams as FrameLayout.LayoutParams).apply {
+                    height = cellHeight
+                }
+            view.findViewById<View>(R.id.day_selected_background).layoutParams =
+                (view.findViewById<View>(R.id.day_selected_background).layoutParams as FrameLayout.LayoutParams).apply {
+                    height = cellHeight
+                    gravity = Gravity.CENTER
+                    setMargins(0, topMargin, 0, bottomMargin)
+                }
         }
         return CalendarDayViewHolder(view)
     }
 
     override fun onBindViewHolder(holder: CalendarDayViewHolder, position: Int) {
-            holder.bind(items[position], onDayClicked, singleSelection, showAmounts)
+            holder.bind(items[position], position, items, onDayClicked, singleSelection, showAmounts, rangeSelectionStyle)
     }
 
     override fun getItemCount(): Int = items.size
@@ -74,17 +93,22 @@ class LedgerCalendarAdapter(
 
         fun bind(
             day: LedgerCalendarDay,
+            position: Int,
+            items: List<LedgerCalendarDay>,
             onDayClicked: (LedgerCalendarDay) -> Unit,
             singleSelection: Boolean,
-            showAmounts: Boolean
+            showAmounts: Boolean,
+            rangeSelectionStyle: Boolean
         ) {
             val context = itemView.context
             if (day.isoDate == null || day.dayOfMonth == null) {
                 value.text = ""
+                value.background = null
                 container.isClickable = false
                 value.isSelected = false
                 fillLeft.isVisible = false
                 fillRight.isVisible = false
+                if (rangeSelectionStyle) fillLeft.background = null
                 selectedBackground.isVisible = false
                 todayDot.isVisible = false
                 income.isVisible = false
@@ -94,8 +118,11 @@ class LedgerCalendarAdapter(
             }
 
             value.text = day.dayOfMonth.toString()
-            positionRangeFill(fillLeft, Gravity.END)
-            positionRangeFill(fillRight, Gravity.START)
+            if (!rangeSelectionStyle) {
+                val vertical = (value.layoutParams as FrameLayout.LayoutParams).gravity and Gravity.VERTICAL_GRAVITY_MASK
+                positionRangeFill(fillLeft, Gravity.END or vertical)
+                positionRangeFill(fillRight, Gravity.START or vertical)
+            }
             // Show a complete zero-based daily accounting row for today and
             // earlier dates. Future dates remain visually empty because they
             // do not have a settled daily result yet.
@@ -107,16 +134,46 @@ class LedgerCalendarAdapter(
                 income.text = String.format(java.util.Locale.US, "+%.2f", day.income)
                 expense.text = String.format(java.util.Locale.US, "-%.2f", day.expense)
             }
-            value.isSelected = day.isRangeBoundary
-            // The selected range uses a flat band with the same 28dp height as
-            // the circular date marker; the boundary dates remain circular.
-            // The start date connects to the next cell on its right, while
-            // the end date connects back to the previous cell on its left.
-            // Middle dates show both halves and therefore form one band.
-            fillLeft.isVisible = !singleSelection && day.isInSelectedRange && !day.isRangeEnd
-            fillRight.isVisible = !singleSelection && day.isInSelectedRange && !day.isRangeStart
-            selectedBackground.isVisible = singleSelection && day.isRangeBoundary
-            value.background = if (singleSelection) {
+            val selected = day.isInSelectedRange
+            value.isSelected = selected
+            val previousInSameRow = position % 7 != 0 &&
+                items.getOrNull(position - 1)?.isInSelectedRange == true
+            val nextInSameRow = position % 7 != 6 &&
+                items.getOrNull(position + 1)?.isInSelectedRange == true
+            val multiDayRange = rangeSelectionStyle && selected &&
+                !(day.isRangeStart && day.isRangeEnd)
+            fillLeft.isVisible = multiDayRange
+            fillRight.isVisible = false
+            if (multiDayRange) {
+                val radius = 10.dp(context).toFloat()
+                fillLeft.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(ThemeColorHelper.resolveThemeAwareResource(context, R.color.surface_container_highest))
+                    setCornerRadii(floatArrayOf(
+                        if (previousInSameRow) 0f else radius,
+                        if (previousInSameRow) 0f else radius,
+                        if (nextInSameRow) 0f else radius,
+                        if (nextInSameRow) 0f else radius,
+                        if (nextInSameRow) 0f else radius,
+                        if (nextInSameRow) 0f else radius,
+                        if (previousInSameRow) 0f else radius,
+                        if (previousInSameRow) 0f else radius
+                    ))
+                }
+            } else if (rangeSelectionStyle) {
+                fillLeft.background = null
+            }
+            selectedBackground.isVisible = selected &&
+                (!rangeSelectionStyle || !multiDayRange || day.isRangeBoundary)
+            if (rangeSelectionStyle && selectedBackground.isVisible) {
+                val radius = 10.dp(context).toFloat()
+                selectedBackground.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(ThemeColorHelper.resolveThemeAwareResource(context, R.color.buttonPrimary_light))
+                    cornerRadius = radius
+                }
+            }
+            value.background = if (singleSelection || selected) {
                 null
             } else {
                 androidx.appcompat.content.res.AppCompatResources.getDrawable(
@@ -125,15 +182,32 @@ class LedgerCalendarAdapter(
                 )
             }
             todayDot.isVisible = false
-            val selectedColor = if (day.isRangeBoundary && singleSelection) {
+            val isInvertedSelection = selected && (!rangeSelectionStyle || day.isRangeBoundary)
+            val selectedColor = if (isInvertedSelection) {
                 ThemeColorHelper.resolveColor(context, com.google.android.material.R.attr.colorOnPrimary)
             } else if (!day.isCurrentMonth) {
                 ThemeColorHelper.resolveThemeAwareResource(context, R.color.calendar_adjacent_day)
             } else {
                 ThemeColorHelper.resolveColor(context, com.google.android.material.R.attr.colorOnSurface)
             }
-            income.setTextColor(if (day.isRangeBoundary && singleSelection) selectedColor else IncomeExpenseColorScheme.incomePrimary(context))
-            expense.setTextColor(if (day.isRangeBoundary && singleSelection) selectedColor else IncomeExpenseColorScheme.expensePrimary(context))
+            val mutedAmountColor = ThemeColorHelper.resolveColor(
+                context,
+                com.google.android.material.R.attr.colorOnSurfaceVariant
+            )
+            income.setTextColor(
+                when {
+                    isInvertedSelection -> selectedColor
+                    rangeSelectionStyle && day.income == 0.0 -> mutedAmountColor
+                    else -> IncomeExpenseColorScheme.incomePrimary(context)
+                }
+            )
+            expense.setTextColor(
+                when {
+                    isInvertedSelection -> selectedColor
+                    rangeSelectionStyle && day.expense == 0.0 -> mutedAmountColor
+                    else -> IncomeExpenseColorScheme.expensePrimary(context)
+                }
+            )
             value.setTextColor(selectedColor)
             container.isClickable = true
             container.setOnClickListener { onDayClicked(day) }
@@ -143,10 +217,13 @@ class LedgerCalendarAdapter(
             val applyPosition = {
                 val params = fill.layoutParams as FrameLayout.LayoutParams
                 params.width = itemView.width / 2
-                params.gravity = gravity or Gravity.TOP
+                params.gravity = gravity
                 fill.layoutParams = params
             }
             if (itemView.width > 0) applyPosition() else itemView.post { applyPosition() }
         }
+
+        private fun Int.dp(context: android.content.Context): Int =
+            (this * context.resources.displayMetrics.density).toInt()
     }
 }

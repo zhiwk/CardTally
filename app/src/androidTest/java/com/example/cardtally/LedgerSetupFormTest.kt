@@ -117,7 +117,7 @@ class LedgerSetupFormTest {
             )
             val accountsTitle = view.findViewById<TextView>(R.id.ledger_setup_accounts_title)
             assertEquals(View.VISIBLE, accountsTitle.visibility)
-            assertEquals(context.getString(R.string.ledger_direct_available_accounts), accountsTitle.text.toString())
+            assertEquals(context.getString(R.string.ledger_direct_accounts_count, 0, 0), accountsTitle.text.toString())
             assertTrue("the account list must be shown", view.findViewById<View>(R.id.ledger_setup_accounts).isVisible)
             val future = view.findViewById<MaterialSwitch>(R.id.ledger_setup_future)
             assertTrue("the future-account switch must be shown", future.isVisible)
@@ -251,12 +251,12 @@ class LedgerSetupFormTest {
             assertEquals(View.VISIBLE, preview.visibility)
             val previewText = view.findViewById<TextView>(R.id.ledger_setup_preview_text).text.toString()
             assertTrue(
-                previewText.contains(context.getString(R.string.ledger_direct_preview_added, "ZzVerificationAdded")),
-                "preview must name added accounts: $previewText"
+                "preview must name added accounts: $previewText",
+                previewText.contains(context.getString(R.string.ledger_direct_preview_added, "ZzVerificationAdded"))
             )
             assertTrue(
-                previewText.contains(context.getString(R.string.ledger_direct_preview_removed, "ZzVerificationRemoved")),
-                "preview must name removed accounts: $previewText"
+                "preview must name removed accounts: $previewText",
+                previewText.contains(context.getString(R.string.ledger_direct_preview_removed, "ZzVerificationRemoved"))
             )
             assertTrue(previewText.contains(context.getString(R.string.ledger_direct_preview_future_off)))
             assertEquals(View.GONE, view.findViewById<View>(R.id.button_ledger_setup_save).visibility)
@@ -371,8 +371,8 @@ class LedgerSetupFormTest {
             assertEquals(View.VISIBLE, preview.visibility)
             val previewText = view.findViewById<TextView>(R.id.ledger_setup_preview_text).text.toString()
             assertTrue(
-                previewText.contains(context.getString(R.string.ledger_direct_preview_removed, "ZzVerificationActive")),
-                "preview must name removed accounts: $previewText"
+                "preview must name removed accounts: $previewText",
+                previewText.contains(context.getString(R.string.ledger_direct_preview_removed, "ZzVerificationActive"))
             )
             assertTrue(previewText.contains(context.getString(R.string.ledger_direct_preview_future_off)))
 
@@ -410,7 +410,8 @@ class LedgerSetupFormTest {
                 activity.supportFragmentManager.beginTransaction()
                     .replace(R.id.fragment_container, LedgerSetupFragment.newCreateInstance())
                     .addToBackStack("ledger-setup-test")
-                    .commitNow()
+                    .commit()
+                activity.supportFragmentManager.executePendingTransactions()
             }
             instrumentation.waitForIdleSync()
             waitForActivityWindowFocus(scenario)
@@ -440,16 +441,35 @@ class LedgerSetupFormTest {
                 .inRoot(RootMatchers.withDecorView(sameInstance(firstDiscard.root)))
                 .perform(click())
             WindowFocusWait.waitForWindowDetached(firstDiscard.root, "discard confirmation")
-
+            waitForActivityWindowFocus(scenario)
+            instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
-                val view = (activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as LedgerSetupFragment).requireView()
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? LedgerSetupFragment
+                assertTrue("setup page must be resumed before system back", fragment?.isResumed == true)
+                val view = requireNotNull(fragment).requireView()
+                assertTrue(
+                    "setup view must belong to the focused activity window",
+                    view.isAttachedToWindow && fragment.requireActivity() === activity &&
+                        activity.window.decorView.hasWindowFocus()
+                )
                 assertEquals(syntheticLedgerName, view.findViewById<EditText>(R.id.ledger_setup_name).text.toString())
-                activity.onBackPressedDispatcher.onBackPressed()
+                assertEquals(
+                    "cancelled discard must keep the draft dirty before system back",
+                    View.VISIBLE,
+                    view.findViewById<View>(R.id.button_ledger_setup_save).visibility
+                )
+                fragment.requireActivity().onBackPressedDispatcher.onBackPressed()
             }
             val secondDiscard = WindowFocusWait.waitForFocusedWindowWithText(
                 discardTitle, "second discard confirmation"
             )
             onView(withText(discardTitle))
+                .inRoot(RootMatchers.withDecorView(sameInstance(secondDiscard.root)))
+                .check(matches(isDisplayed()))
+            onView(withText(R.string.ledger_setup_discard_message))
+                .inRoot(RootMatchers.withDecorView(sameInstance(secondDiscard.root)))
+                .check(matches(isDisplayed()))
+            onView(withText(R.string.ledger_setup_continue_editing))
                 .inRoot(RootMatchers.withDecorView(sameInstance(secondDiscard.root)))
                 .check(matches(isDisplayed()))
             onView(withText(R.string.ledger_setup_discard))

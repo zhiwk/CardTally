@@ -145,7 +145,10 @@ class AiContextSettingsFragment : Fragment() {
         buttonFetch.isEnabled = false
         buttonFetch.alpha = 0.5f
         textFetchStatus.setText(R.string.ai_context_fetch_loading)
-        modelCall = modelClient.fetch(endpoints, saved.apiKey) { result ->
+        modelCall = modelClient.fetch(
+            endpoints, saved.apiKey,
+            AiAssistantSettingsHelper.getAiRequestTimeouts(requireContext())
+        ) { result ->
             activity?.runOnUiThread {
                 if (view !== root || generation != requestGeneration) return@runOnUiThread
                 modelCall = null

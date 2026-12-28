@@ -4,7 +4,12 @@ import android.content.Context
 import android.os.Bundle
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.database.DatabaseHelper
 import com.example.cardtally.model.Asset
@@ -125,8 +130,12 @@ class RecordAssetSelectionMemoryTest {
                     .replace(R.id.fragment_container,
                         AssetRecordsFragment.newInstance("转出账户", 0.0, 0, transferSourceAssetId))
                     .commitNow()
-                manager.findFragmentById(R.id.fragment_container)!!.requireView()
-                    .findViewById<TextView>(R.id.action_record).performClick()
+            }
+            onView(withId(R.id.action_record))
+                .check(matches(isDisplayed()))
+                .perform(click())
+            scenario.onActivity { activity ->
+                val manager = activity.supportFragmentManager
                 manager.executePendingTransactions()
                 val root = manager.findFragmentById(R.id.fragment_container)!!.requireView()
                 assertEquals("转出账户", root.findViewById<TextView>(R.id.text_asset_single_value).text)

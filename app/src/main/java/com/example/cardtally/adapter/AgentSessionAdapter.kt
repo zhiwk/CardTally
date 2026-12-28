@@ -115,7 +115,7 @@ class AgentSessionAdapter(
             }
         }
         holder.cardView.setOnLongClickListener {
-            if (interactionsEnabled) {
+            if (interactionsEnabled && item.sessionId > 0L) {
                 listener.onSessionLongPressed(item)
                 true
             } else {
@@ -123,11 +123,12 @@ class AgentSessionAdapter(
             }
         }
         holder.actionButton.setOnClickListener {
-            if (interactionsEnabled) listener.onSessionActionsRequested(item)
+            if (interactionsEnabled && item.sessionId > 0L) listener.onSessionActionsRequested(item)
         }
-        holder.actionButton.isEnabled = interactionsEnabled
+        holder.actionButton.isEnabled = interactionsEnabled && item.sessionId > 0L
         holder.actionButton.alpha = if (interactionsEnabled) 1f else 0.72f
-        holder.actionButton.visibility = if (item.ledgerArchived) View.GONE else View.VISIBLE
+        holder.actionButton.visibility =
+            if (item.ledgerArchived || item.sessionId <= 0L) View.GONE else View.VISIBLE
         ViewCompat.setAccessibilityDelegate(holder.cardView, object : AccessibilityDelegateCompat() {
             override fun onInitializeAccessibilityNodeInfo(
                 host: View,
@@ -137,12 +138,14 @@ class AgentSessionAdapter(
                 info.className = "android.widget.Button"
                 info.isSelected = item.isCurrent
                 info.isEnabled = interactionsEnabled
-                info.addAction(
-                    AccessibilityNodeInfoCompat.AccessibilityActionCompat(
-                        R.id.action_agent_session_actions,
-                        host.context.getString(R.string.agent_session_action_more)
+                if (item.sessionId > 0L) {
+                    info.addAction(
+                        AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                            R.id.action_agent_session_actions,
+                            host.context.getString(R.string.agent_session_action_more)
+                        )
                     )
-                )
+                }
             }
 
             override fun performAccessibilityAction(
@@ -151,7 +154,7 @@ class AgentSessionAdapter(
                 args: Bundle?
             ): Boolean {
                 if (action == R.id.action_agent_session_actions) {
-                    if (!interactionsEnabled) return false
+                    if (!interactionsEnabled || item.sessionId <= 0L) return false
                     listener.onSessionLongPressed(item)
                     return true
                 }

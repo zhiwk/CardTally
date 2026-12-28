@@ -15,16 +15,16 @@ import com.example.cardtally.ai.AiChatArchivePolicy
 import com.example.cardtally.ai.AiChatAutoArchiveSettings
 import com.example.cardtally.ai.AiRecordAuditStore
 import com.example.cardtally.database.DatabaseHelper
-import com.example.cardtally.ai.AiRecordLocalDirectory
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.example.cardtally.network.AiThinkingEffort
 import com.example.cardtally.network.AiThinkingProfiles
+import com.example.cardtally.network.AiRequestTimeoutPolicy
+import com.example.cardtally.network.AiRequestTimeouts
 import com.example.cardtally.network.ApiEndpoints
 import com.example.cardtally.network.ApiModelClient
 import com.example.cardtally.network.ApiModelsResult
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.util.AiAssistantSettingsHelper
-import com.example.cardtally.util.AiDirectoryShareConsentDialog
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.AiChatArchiveScheduler
 import com.example.cardtally.util.StartupDestinationPreferences
@@ -47,6 +47,11 @@ class AiAssistantSettingsFragment : Fragment() {
     private lateinit var switchAiAutoArchive: MaterialSwitch
     private lateinit var editAiAutoArchiveDays: EditText
     private lateinit var buttonSaveAiAutoArchive: MaterialButton
+    private lateinit var editAiConnectTimeout: EditText
+    private lateinit var editAiReadTimeout: EditText
+    private lateinit var editAiWriteTimeout: EditText
+    private lateinit var editAiCallTimeout: EditText
+    private lateinit var timeoutInputs: List<EditText>
     private var updatingAutoArchiveSwitch = false
     private val modelClient = ApiModelClient()
     private var modelCall: Call? = null
@@ -114,75 +119,28 @@ class AiAssistantSettingsFragment : Fragment() {
         switchAiAutoArchive = root.findViewById(R.id.switch_ai_auto_archive)
         editAiAutoArchiveDays = root.findViewById(R.id.edit_ai_auto_archive_days)
         buttonSaveAiAutoArchive = root.findViewById(R.id.button_save_ai_auto_archive)
+        editAiConnectTimeout = root.findViewById(R.id.edit_ai_connect_timeout)
+        editAiReadTimeout = root.findViewById(R.id.edit_ai_read_timeout)
+        editAiWriteTimeout = root.findViewById(R.id.edit_ai_write_timeout)
+        editAiCallTimeout = root.findViewById(R.id.edit_ai_call_timeout)
+        timeoutInputs = listOf(
+            editAiConnectTimeout, editAiReadTimeout, editAiWriteTimeout, editAiCallTimeout
+        )
+        setTimeoutControls(AiAssistantSettingsHelper.getAiRequestTimeouts(requireContext()))
+        root.findViewById<MaterialButton>(R.id.button_save_ai_timeouts)
+            .setOnClickListener { saveAiRequestTimeouts() }
+        root.findViewById<MaterialButton>(R.id.button_reset_ai_timeouts)
+            .setOnClickListener { resetAiRequestTimeouts() }
         val toolsSwitch = root.findViewById<MaterialSwitch>(R.id.switch_ai_record_tools)
         toolsSwitch.isChecked = AiAssistantSettingsHelper.getRecordToolsEnabled(requireContext())
         toolsSwitch.setOnCheckedChangeListener { _, checked ->
-            if (!checked) {
-                AiAssistantSettingsHelper.saveRecordToolsEnabled(requireContext(), false)
-                return@setOnCheckedChangeListener
-            }
-            val appContext = requireContext()
-            val config = AiAssistantSettingsHelper.getMiniMaxConfig(appContext)
-            val ledgerId = DatabaseHelper(appContext).getCurrentLedger()?.id
-            if (!AiAssistantSettingsHelper.getTextDirectorySharingPreference(appContext) ||
-                !AiAssistantSettingsHelper.isMiniMaxConfigComplete(appContext) || ledgerId == null
-            ) {
-                AiAssistantSettingsHelper.saveRecordToolsEnabled(appContext, true)
-                return@setOnCheckedChangeListener
-            }
-            val directoryFingerprint = textDirectoryFingerprint(appContext, ledgerId)
-            showDirectoryConsentDialog(
-                config, ledgerId,
-                onGranted = {
-                    AiAssistantSettingsHelper.saveRecordToolsEnabled(appContext, true)
-                    AiAssistantSettingsHelper.saveTextDirectoryConsent(
-                        appContext, config, ledgerId, true, directoryFingerprint
-                    )
-                },
-                onWithoutSharing = {
-                    AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, false)
-                    AiAssistantSettingsHelper.saveRecordToolsEnabled(appContext, true)
-                    root.findViewById<MaterialSwitch>(R.id.switch_ai_directory_sharing).isChecked = false
-                },
-                onCancel = {
-                    toolsSwitch.isChecked = false
-                }
-            )
+            AiAssistantSettingsHelper.saveRecordToolsEnabled(requireContext(), checked)
         }
         val directorySwitch = root.findViewById<MaterialSwitch>(R.id.switch_ai_directory_sharing)
         directorySwitch.isChecked =
             AiAssistantSettingsHelper.getTextDirectorySharingPreference(requireContext())
         directorySwitch.setOnCheckedChangeListener { _, checked ->
-            val appContext = requireContext()
-            if (!checked) {
-                AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, false)
-                return@setOnCheckedChangeListener
-            }
-            val config = AiAssistantSettingsHelper.getMiniMaxConfig(appContext)
-            val ledgerId = DatabaseHelper(appContext).getCurrentLedger()?.id
-            if (!AiAssistantSettingsHelper.getRecordToolsEnabled(appContext) ||
-                !AiAssistantSettingsHelper.isMiniMaxConfigComplete(appContext) || ledgerId == null
-            ) {
-                AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, true)
-                return@setOnCheckedChangeListener
-            }
-            val directoryFingerprint = textDirectoryFingerprint(appContext, ledgerId)
-            showDirectoryConsentDialog(
-                config, ledgerId,
-                onGranted = {
-                    AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, true)
-                    AiAssistantSettingsHelper.saveTextDirectoryConsent(
-                        appContext, config, ledgerId, true, directoryFingerprint
-                    )
-                },
-                onWithoutSharing = {
-                    AiAssistantSettingsHelper.saveTextDirectorySharingPreference(appContext, false)
-                    directorySwitch.isChecked = false
-                },
-                onCancel = {
-                    directorySwitch.isChecked = false
-                }
-            )
+            AiAssistantSettingsHelper.saveTextDirectorySharingPreference(requireContext(), checked)
         }
         val autoArchive = AiAssistantSettingsHelper.getAutoArchiveSettings(requireContext())
         setAutoArchiveControls(autoArchive.enabled, autoArchive.days)
@@ -252,30 +210,6 @@ class AiAssistantSettingsFragment : Fragment() {
         return root
     }
 
-    private fun textDirectoryFingerprint(context: android.content.Context, ledgerId: Long): String =
-        DatabaseHelper(context, ledgerId).use { AiRecordLocalDirectory.current(it).scopeFingerprint() }
-
-    private fun showDirectoryConsentDialog(
-        config: MiniMaxConfig,
-        ledgerId: Long,
-        onGranted: () -> Unit,
-        onWithoutSharing: () -> Unit,
-        onCancel: () -> Unit
-    ) {
-        val dialog = AiDirectoryShareConsentDialog.create(
-            requireContext(), config, ledgerId,
-            onAllow = {
-                val currentLedgerId = DatabaseHelper(requireContext()).getCurrentLedger()?.id
-                if (currentLedgerId == ledgerId &&
-                    AiAssistantSettingsHelper.getMiniMaxConfig(requireContext()) == config
-                ) onGranted() else onCancel()
-            },
-            onDecline = onWithoutSharing
-        )
-        dialog.setOnCancelListener { onCancel() }
-        dialog.show()
-    }
-
     private fun setAutoArchiveControls(enabled: Boolean, days: Int) {
         updatingAutoArchiveSwitch = true
         switchAiAutoArchive.isChecked = enabled
@@ -305,6 +239,53 @@ class AiAssistantSettingsFragment : Fragment() {
         editAiAutoArchiveDays.error = null
         AiChatArchiveScheduler.applySettings(requireContext())
         Toast.makeText(requireContext(), R.string.ai_auto_archive_saved, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun setTimeoutControls(settings: AiRequestTimeouts) {
+        timeoutInputs.zip(
+            listOf(
+                settings.connectSeconds, settings.readSeconds,
+                settings.writeSeconds, settings.callSeconds
+            )
+        ).forEach { (input, seconds) ->
+            input.error = null
+            input.setText(seconds.toString())
+        }
+    }
+
+    private fun parseTimeoutInput(input: EditText): Int? =
+        input.text.toString().trim().toIntOrNull()
+            ?.takeIf { it in AiRequestTimeoutPolicy.MIN_SECONDS..AiRequestTimeoutPolicy.MAX_SECONDS }
+
+    private fun saveAiRequestTimeouts() {
+        val values = timeoutInputs.map(::parseTimeoutInput)
+        if (values.any { it == null }) {
+            timeoutInputs.zip(values).forEach { (input, seconds) ->
+                input.error = if (seconds == null) getString(R.string.ai_timeout_error) else null
+            }
+            timeoutInputs.firstOrNull { it.error != null }?.requestFocus()
+            return
+        }
+        val settings = AiRequestTimeouts(
+            connectSeconds = requireNotNull(values[0]),
+            readSeconds = requireNotNull(values[1]),
+            writeSeconds = requireNotNull(values[2]),
+            callSeconds = requireNotNull(values[3])
+        )
+        if (!AiAssistantSettingsHelper.saveAiRequestTimeouts(requireContext(), settings)) {
+            timeoutInputs.firstOrNull()?.error = getString(R.string.ai_timeout_error)
+            return
+        }
+        setTimeoutControls(settings)
+        Toast.makeText(requireContext(), R.string.ai_timeout_saved, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun resetAiRequestTimeouts() {
+        AiAssistantSettingsHelper.saveAiRequestTimeouts(
+            requireContext(), AiRequestTimeoutPolicy.DEFAULTS
+        )
+        setTimeoutControls(AiRequestTimeoutPolicy.DEFAULTS)
+        Toast.makeText(requireContext(), R.string.ai_timeout_reset_done, Toast.LENGTH_SHORT).show()
     }
 
     private fun setModels(values: List<String>, selected: String = "") {
@@ -376,7 +357,9 @@ class AiAssistantSettingsFragment : Fragment() {
         loading = true
         textAiSettingsStatus.setText(R.string.ai_settings_models_loading)
         updateButtons()
-        modelCall = modelClient.fetch(endpoints, key) { result ->
+        modelCall = modelClient.fetch(
+            endpoints, key, AiAssistantSettingsHelper.getAiRequestTimeouts(requireContext())
+        ) { result ->
             activity?.runOnUiThread {
                 // URL/key changes and leaving the screen invalidate every in-flight response.
                 if (view !== root || generation != requestGeneration) return@runOnUiThread

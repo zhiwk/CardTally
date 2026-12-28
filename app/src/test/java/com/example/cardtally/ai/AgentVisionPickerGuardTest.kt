@@ -39,14 +39,17 @@ class AgentVisionPickerGuardTest {
         assertFalse(picker.accepts(7L, 3L, 4L, currentSessionWritable = true))
         assertFalse(picker.start(0L, 3L, 4L))
         assertFalse(picker.start(7L, 0L, 4L))
+        assertTrue("temporary unsent sessions retain a distinct picker scope",
+            picker.start(-7L, 3L, 4L))
+        assertTrue(picker.accepts(-7L, 3L, 4L, currentSessionWritable = true))
     }
 
     @Test fun recreatedFragmentCanRestorePendingPickerTargetWithoutPreviewGeneration() {
         val original = AgentVisionPickerGuard()
-        assertTrue(original.start(7L, 3L, 9L))
+        assertTrue(original.start(-7L, 3L, 9L))
         val recreated = AgentVisionPickerGuard()
         recreated.restore(original.target)
-        assertTrue(recreated.accepts(7L, 3L, 9L, currentSessionWritable = true))
-        assertFalse(recreated.accepts(7L, 3L, 10L, currentSessionWritable = true))
+        assertTrue(recreated.accepts(-7L, 3L, 9L, currentSessionWritable = true))
+        assertFalse(recreated.accepts(-7L, 3L, 10L, currentSessionWritable = true))
     }
 }

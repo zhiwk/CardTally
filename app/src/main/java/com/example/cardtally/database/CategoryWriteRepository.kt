@@ -80,9 +80,15 @@ internal class CategoryWriteRepository(
 
     fun delete(id: Long) {
         val db = writableDatabase()
-        if (hasChildren(db, id)) throwError(DatabaseHelper.CategoryOperationError.HAS_CHILDREN)
-        if (isReferencedByRecord(db, id)) throwError(DatabaseHelper.CategoryOperationError.IN_USE_BY_RECORDS)
-        db.delete(columns.table, "${columns.id} = ?", arrayOf(id.toString()))
+        db.beginTransaction()
+        try {
+            if (hasChildren(db, id)) throwError(DatabaseHelper.CategoryOperationError.HAS_CHILDREN)
+            if (isReferencedByRecord(db, id)) throwError(DatabaseHelper.CategoryOperationError.IN_USE_BY_RECORDS)
+            db.delete(columns.table, "${columns.id} = ?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun updateSortOrders(categoryIds: List<Long>) {

@@ -1383,7 +1383,7 @@ class BackupArchiveManager(private val context: Context) {
             ids,
             overwriteExisting = pending.getBoolean("overwriteExisting")
         )
-        AiAssistantSettingsHelper.clearTextDirectoryConsent(context)
+        AiAssistantSettingsHelper.clearLegacyTextDirectoryConsent(context)
         DatabaseHelper(context).use { helper ->
             helper.writableDatabase.delete("backup_pending_settings", "id = 1", null)
         }

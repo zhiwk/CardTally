@@ -36,6 +36,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 class SearchFragment : Fragment() {
     private lateinit var recyclerRecords: RecyclerView
@@ -52,11 +53,13 @@ class SearchFragment : Fragment() {
     private var rangeEnd: String? = null
     private var rangeLabel = ""
     private var categoryFilterId: Long? = null
+    private var amountSorted = false
     private var queryExecutor = Executors.newSingleThreadExecutor()
     private val searchHandler = Handler(Looper.getMainLooper())
     private var pendingSearch: Runnable? = null
     @Volatile private var queryVersion = 0
     private var nextCursor: DatabaseHelper.RecordListCursor? = null
+    private var nextAmountCursor: DatabaseHelper.SearchAmountCursor? = null
     private var loadingPage = false
     private val loadedRecords = mutableListOf<Record>()
 
@@ -66,6 +69,7 @@ class SearchFragment : Fragment() {
         private const val STATE_END = "search_end"
         private const val STATE_LABEL = "search_label"
         private const val STATE_CATEGORY_ID = "search_category_id"
+        private const val STATE_AMOUNT_SORTED = "search_amount_sorted"
         fun newInstance(
             keyword: String,
             rangeStart: String? = null,
@@ -102,6 +106,7 @@ class SearchFragment : Fragment() {
             rangeEnd = it.getString(STATE_END, rangeEnd)
             rangeLabel = it.getString(STATE_LABEL, rangeLabel)
             categoryFilterId = if (it.containsKey(STATE_CATEGORY_ID)) it.getLong(STATE_CATEGORY_ID) else null
+            amountSorted = it.getBoolean(STATE_AMOUNT_SORTED, false)
         }
     }
 
@@ -111,6 +116,7 @@ class SearchFragment : Fragment() {
         outState.putString(STATE_END, rangeEnd)
         outState.putString(STATE_LABEL, rangeLabel)
         categoryFilterId?.let { outState.putLong(STATE_CATEGORY_ID, it) }
+        outState.putBoolean(STATE_AMOUNT_SORTED, amountSorted)
         super.onSaveInstanceState(outState)
     }
 
@@ -125,6 +131,7 @@ class SearchFragment : Fragment() {
         recyclerRecords = view.findViewById(R.id.recycler_records)
         textEmpty = view.findViewById(R.id.text_empty)
         editSearch = view.findViewById(R.id.edit_search)
+        val buttonSort = view.findViewById<ImageButton>(R.id.button_search_sort)
         layoutSummary = view.findViewById(R.id.layout_search_summary)
         textTotals = view.findViewById(R.id.text_search_totals)
         textFilter = view.findViewById(R.id.text_search_filter)
@@ -132,6 +139,22 @@ class SearchFragment : Fragment() {
             textFilter.text = formatRangeLabel(rangeLabel)
         }
         textFilter.setOnClickListener { showDateRangeDialog() }
+        fun updateSortButton() {
+            buttonSort.setImageResource(
+                if (amountSorted) R.drawable.tabler_coins else R.drawable.tabler_clock
+            )
+            buttonSort.contentDescription = getString(
+                if (amountSorted) R.string.search_sort_amount_accessibility
+                else R.string.search_sort_time_accessibility
+            )
+        }
+        updateSortButton()
+        buttonSort.setOnClickListener {
+            amountSorted = !amountSorted
+            updateSortButton()
+            recyclerRecords.scrollToPosition(0)
+            searchRecords()
+        }
 
         databaseHelper = DatabaseHelper(requireContext())
 
@@ -213,6 +236,7 @@ class SearchFragment : Fragment() {
         pendingSearch = null
         queryVersion++
         nextCursor = null
+        nextAmountCursor = null
         loadingPage = false
         loadedRecords.clear()
         if (searchKeyword.isBlank()) {
@@ -221,7 +245,7 @@ class SearchFragment : Fragment() {
             recyclerRecords.visibility = View.GONE
             return
         }
-        adapter?.updateDateGroups(emptyList())
+        adapter?.updateDateGroups(emptyList(), showDateTotals = !amountSorted)
         layoutSummary.visibility = View.VISIBLE
         textTotals.text = ""
         textEmpty.visibility = View.GONE
@@ -231,12 +255,17 @@ class SearchFragment : Fragment() {
         val start = rangeStart
         val end = rangeEnd
         val categoryId = categoryFilterId
+        val sortByAmount = amountSorted
         loadingPage = true
         val task = Runnable {
             pendingSearch = null
             queryExecutor.execute {
                 val totals = databaseHelper.getSearchTotals(start, end, keyword, categoryId)
-                val page = databaseHelper.getRecordsPage(start, end, keyword, categoryId)
+                val page = if (sortByAmount) {
+                    databaseHelper.getSearchAmountPage(start, end, keyword, categoryId)
+                } else {
+                    databaseHelper.getRecordsPage(start, end, keyword, categoryId)
+                }
                 activity?.runOnUiThread {
                     if (view == null || version != queryVersion) return@runOnUiThread
                     textTotals.text = getString(
@@ -245,7 +274,13 @@ class SearchFragment : Fragment() {
                         Money.toMajorDouble(totals.incomeMinor)
                     )
                     loadingPage = false
-                    appendPage(page)
+                    if (sortByAmount) {
+                        page as DatabaseHelper.SearchAmountPage
+                        appendAmountPage(page)
+                    } else {
+                        page as DatabaseHelper.RecordListPage
+                        appendPage(page)
+                    }
                 }
             }
         }
@@ -254,7 +289,6 @@ class SearchFragment : Fragment() {
     }
 
     private fun loadNextPage() {
-        val cursor = nextCursor ?: return
         if (loadingPage) return
         loadingPage = true
         val version = queryVersion
@@ -262,6 +296,28 @@ class SearchFragment : Fragment() {
         val start = rangeStart
         val end = rangeEnd
         val categoryId = categoryFilterId
+        val sortByAmount = amountSorted
+        if (sortByAmount) {
+            val amountCursor = nextAmountCursor
+            if (amountCursor == null) {
+                loadingPage = false
+                return
+            }
+            queryExecutor.execute {
+                val page = databaseHelper.getSearchAmountPage(start, end, keyword, categoryId, amountCursor)
+                activity?.runOnUiThread {
+                    if (view == null || version != queryVersion) return@runOnUiThread
+                    loadingPage = false
+                    appendAmountPage(page)
+                }
+            }
+            return
+        }
+        val cursor = nextCursor
+        if (cursor == null) {
+            loadingPage = false
+            return
+        }
         queryExecutor.execute {
             val page = databaseHelper.getRecordsPage(start, end, keyword, categoryId, cursor)
             activity?.runOnUiThread {
@@ -274,14 +330,23 @@ class SearchFragment : Fragment() {
 
     private fun appendPage(page: DatabaseHelper.RecordListPage) {
         nextCursor = page.nextCursor
-        loadedRecords.addAll(page.records)
+        appendRecords(page.records)
+    }
+
+    private fun appendAmountPage(page: DatabaseHelper.SearchAmountPage) {
+        nextAmountCursor = page.nextCursor
+        appendRecords(page.records)
+    }
+
+    private fun appendRecords(records: List<Record>) {
+        loadedRecords.addAll(records)
         if (loadedRecords.isEmpty()) {
             textEmpty.visibility = View.VISIBLE
             recyclerRecords.visibility = View.GONE
         } else {
             textEmpty.visibility = View.GONE
             recyclerRecords.visibility = View.VISIBLE
-            val dateGroups = groupRecordsByDate(loadedRecords)
+            val dateGroups = groupRecordsByDate(loadedRecords, amountSorted)
             val categories = databaseHelper.getAllCategories()
             val categoryPaths = com.example.cardtally.util.RecordCategoryDisplay.paths(categories)
             val iconCategories = categories.filter { !it.icon.isNullOrEmpty() }
@@ -322,10 +387,11 @@ class SearchFragment : Fragment() {
                     override fun onToggleMultiSelect(record: Record) {
                     }
                 }, categoryIconsById, categoryIconsByName, showTypeSubtitle = false,
-                    categoryPathsById = categoryPaths, assetNamesById = assetNames)
+                    categoryPathsById = categoryPaths, assetNamesById = assetNames,
+                    showDateTotals = !amountSorted)
                 recyclerRecords.adapter = adapter
             } else {
-                adapter?.updateDateGroups(dateGroups, categoryPaths, assetNames)
+                adapter?.updateDateGroups(dateGroups, categoryPaths, assetNames, showDateTotals = !amountSorted)
                 if (recyclerRecords.adapter == null) {
                     recyclerRecords.adapter = adapter
                 }
@@ -333,11 +399,30 @@ class SearchFragment : Fragment() {
         }
     }
 
-    private fun groupRecordsByDate(records: List<Record>): List<DateGroup> {
+    private fun groupRecordsByDate(records: List<Record>, amountSort: Boolean): List<DateGroup> {
         val grouped = records.groupBy { it.date }
-        return grouped.map { (date, records) ->
-            DateGroup(date, records)
-        }.sortedByDescending { it.date }
+        val groups = grouped.map { (date, dayRecords) ->
+            DateGroup(
+                date,
+                if (amountSort) {
+                    dayRecords.sortedWith(
+                        compareByDescending<Record> { abs(it.amount) }
+                            .thenByDescending { it.sortOrder }
+                            .thenByDescending { it.id }
+                    )
+                } else {
+                    dayRecords
+                }
+            )
+        }
+        return if (amountSort) {
+            groups.sortedWith(
+                compareByDescending<DateGroup> { group -> group.records.maxOfOrNull { abs(it.amount) } ?: 0.0 }
+                    .thenByDescending { it.date }
+            )
+        } else {
+            groups.sortedByDescending { it.date }
+        }
     }
 
     private fun showDateRangeDialog() {

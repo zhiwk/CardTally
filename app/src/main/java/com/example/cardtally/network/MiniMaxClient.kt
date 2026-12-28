@@ -14,7 +14,6 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -115,6 +114,13 @@ object AiVisionCapabilities {
 class MiniMaxClient(
     private val okHttpClient: OkHttpClient = DEFAULT_CLIENT
 ) : AiChatSender {
+    @Volatile
+    private var timeoutProvider: () -> AiRequestTimeouts = { AiRequestTimeoutPolicy.DEFAULTS }
+
+    /** The provider is sampled at request start; changing settings cannot mutate an active Call. */
+    fun configureTimeoutProvider(provider: () -> AiRequestTimeouts) {
+        timeoutProvider = provider
+    }
 
     // The single most-recent in-flight call, kept only so a legacy broad cancel
     // can be routed to the current request if needed. Each handle owns its own
@@ -212,6 +218,8 @@ class MiniMaxClient(
         systemPrompt: String?,
         callback: (MiniMaxChatResult) -> Unit
     ): MiniMaxRequestHandle {
+        val requestTimeouts = AiRequestTimeoutPolicy.normalizeStored(timeoutProvider())
+        val timedRequestClient = AiRequestTimeoutPolicy.applyTo(requestClient, requestTimeouts)
         val ownedCall = AtomicReference<okhttp3.Call?>(null)
         val preparationTask = AtomicReference<Future<*>?>(null)
         val handle = MiniMaxRequestHandle(cancelAction = {
@@ -232,7 +240,7 @@ class MiniMaxClient(
                     config = normalizedConfig,
                     messages = messages,
                     imageDataUrl = imageDataUrl,
-                    requestClient = requestClient,
+                    requestClient = timedRequestClient,
                     ownedCall = ownedCall,
                     systemPrompt = systemPrompt,
                     callback = callback
@@ -296,7 +304,11 @@ class MiniMaxClient(
                     val errorType = when (e) {
                         is SocketTimeoutException -> MiniMaxErrorType.TIMEOUT
                         is InterruptedIOException -> {
-                            if (handle.isCancelled()) MiniMaxErrorType.CANCELLED else MiniMaxErrorType.INTERRUPTED
+                            when {
+                                handle.isCancelled() -> MiniMaxErrorType.CANCELLED
+                                e.message == "timeout" -> MiniMaxErrorType.TIMEOUT
+                                else -> MiniMaxErrorType.INTERRUPTED
+                            }
                         }
                         else -> MiniMaxErrorType.NETWORK
                     }
@@ -432,7 +444,11 @@ class MiniMaxClient(
         } catch (e: InterruptedIOException) {
             callback(
                 MiniMaxChatResult.Failure(
-                    if (handle.isCancelled()) MiniMaxErrorType.CANCELLED else MiniMaxErrorType.INTERRUPTED,
+                    when {
+                        handle.isCancelled() -> MiniMaxErrorType.CANCELLED
+                        e.message == "timeout" -> MiniMaxErrorType.TIMEOUT
+                        else -> MiniMaxErrorType.INTERRUPTED
+                    },
                     e.localizedMessage
                 )
             )
@@ -525,7 +541,11 @@ class MiniMaxClient(
             val partial = accumulatedContent.toString()
             callback(
                 MiniMaxChatResult.Failure(
-                    type = if (handle.isCancelled()) MiniMaxErrorType.CANCELLED else MiniMaxErrorType.INTERRUPTED,
+                    type = when {
+                        handle.isCancelled() -> MiniMaxErrorType.CANCELLED
+                        e.message == "timeout" -> MiniMaxErrorType.TIMEOUT
+                        else -> MiniMaxErrorType.INTERRUPTED
+                    },
                     detail = partial.ifBlank { e.localizedMessage }
                 )
             )
@@ -544,10 +564,8 @@ class MiniMaxClient(
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         val VISION_BODY_EXECUTOR: ExecutorService = Executors.newSingleThreadExecutor()
 
-        val DEFAULT_CLIENT = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
+        val DEFAULT_CLIENT = AiRequestTimeoutPolicy.applyTo(
+            OkHttpClient.Builder().build(), AiRequestTimeoutPolicy.DEFAULTS
+        )
     }
 }

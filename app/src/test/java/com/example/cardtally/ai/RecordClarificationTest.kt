@@ -111,6 +111,69 @@ class RecordClarificationTest {
     }
 
     @Test
+    fun visionSuggestionAcceptsNormalizedSignedExpenseScreenshotWithoutGuessingPaymentAsset() {
+        val suggestion = RecordClarificationProtocol.parseVisionSuggestion(
+            """
+            ```cardtally-clarification
+            {"version":1,"action":"create_record","type":0,"date":"2026-12-27","category_hint":"餐饮","description":"虚构示例餐馆","amount":"38.60","amount_hint":null,"amount_approximate":false,"payment_hint":"虚构银行信用卡 1234"}
+            ```
+            """.trimIndent()
+        )
+
+        assertNotNull(suggestion)
+        assertEquals(0, suggestion?.type)
+        assertEquals("2026-12-27", suggestion?.date)
+        assertEquals("38.60", suggestion?.amount)
+        assertEquals("餐饮", suggestion?.categoryHint)
+        assertEquals("虚构银行信用卡 1234", suggestion?.paymentHint)
+        assertNull("Payment wording alone must not bind an account", suggestion?.assetId)
+    }
+
+    @Test
+    fun visionSuggestionReportsOnlyFixedFailureCategoriesWithoutEchoingResponse() {
+        fun failure(response: String) =
+            RecordClarificationProtocol.parseVisionSuggestionResult(response)
+                as RecordClarificationProtocol.VisionSuggestionResult.Failure
+
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.NO_RESPONSE,
+            failure("  ").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.FENCE,
+            failure("```cardtally-clarification\n{}\n``` extra").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.JSON,
+            failure("```cardtally-clarification\n{not-json}\n```").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.FIELDS,
+            failure("```cardtally-clarification\n{\"version\":1,\"action\":\"create_record\",\"type\":0,\"extra\":\"synthetic\"}\n```").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.FIELDS,
+            failure("```cardtally-clarification\n{\"version\":1,\"action\":\"create_record\",\"type\":0,\"category_choice\":\"c_123\"}\n```").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.AMOUNT,
+            failure("```cardtally-clarification\n{\"version\":1,\"action\":\"create_record\",\"type\":0,\"amount\":\"-38.60\"}\n```").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.AMOUNT,
+            failure("```cardtally-clarification\n{\"version\":1,\"action\":\"create_record\",\"type\":0,\"amount\":38.60}\n```").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.DATE,
+            failure("```cardtally-clarification\n{\"version\":1,\"action\":\"create_record\",\"type\":0,\"date\":\"2026-12-27T12:34:56\"}\n```").reason
+        )
+        assertEquals(
+            RecordClarificationProtocol.VisionSuggestionFailure.DATE,
+            failure("```cardtally-clarification\n{\"version\":1,\"action\":\"create_record\",\"type\":0,\"date\":20261227}\n```").reason
+        )
+    }
+
+    @Test
     fun visionSuggestionHandlesEmptyStringsApproximateHintsAndConflictsConservatively() {
         fun fenced(json: String) = "```cardtally-clarification\n$json\n```\n"
         val emptyOptional = RecordClarificationProtocol.parseVisionSuggestion(
@@ -188,13 +251,12 @@ class RecordClarificationTest {
 ```"""
         val parsed = RecordClarificationProtocol.parseVisionSuggestion(
             reply,
-            resolveCategoryChoice = { choice, type -> if (choice == "c_123" && type == 0) 71L else null },
-            resolveAccountChoice = { choice, type, evidence ->
-                if (choice == "a_456" && type == 0 &&
-                    evidence?.contains("Main card charged", ignoreCase = true) == true
-                ) 82L else null
-            }
-        )
+            { choice, type -> if (choice == "c_123" && type == 0) 71L else null }
+        ) { choice, type, evidence ->
+            if (choice == "a_456" && type == 0 &&
+                evidence?.contains("Main card charged", ignoreCase = true) == true
+            ) 82L else null
+        }
         assertEquals(71L, parsed?.categoryId)
         assertEquals(82L, parsed?.assetId)
 
@@ -671,6 +733,7 @@ class RecordClarificationTest {
     @Test
     fun safeClarificationFollowUpAcceptsFieldSupplementsButNotNewRecords() {
         listOf(
+            "对的，就是刚才那笔支出，它的资产是招行信用。",
             "青松钱包是转出账户，白鹭账户是转入账户",
             "从青松钱包转出",
             "37元",

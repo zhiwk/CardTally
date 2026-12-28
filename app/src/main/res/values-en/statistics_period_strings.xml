@@ -2,4 +2,18 @@
 <resources>
     <string name="statistics_period_sheet_hint">Choose a start and end date; no dates or Reset means all records.</string>
     <string name="statistics_period_reset_all">Reset to all records</string>
+    <string name="statistics_previous_period">Previous period</string>
+    <string name="statistics_next_period">Next period</string>
+    <string name="statistics_all_time">All time</string>
+    <string name="statistics_pick_year">Select year</string>
+    <string name="statistics_pick_month">Select month</string>
+    <string name="statistics_pick_week_hint">Tap any day to select its whole week</string>
+    <string name="statistics_year_pattern">yyyy</string>
+    <string name="statistics_month_pattern">MMMM yyyy</string>
+    <string name="statistics_date_pattern">MMM d, yyyy</string>
+    <string name="statistics_short_date_pattern">MMM d</string>
+    <string name="statistics_year_number">%1$d</string>
+    <string name="statistics_year_accessibility">Year %1$d</string>
+    <string name="statistics_month_accessibility">Month %1$d</string>
+    <string name="statistics_month_number">%1$d</string>
 </resources>

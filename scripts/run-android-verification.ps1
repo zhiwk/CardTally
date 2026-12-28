@@ -48,7 +48,7 @@ if (-not $SkipDeviceTests) {
         $selectedDeviceGroups = @($deviceTestGroups | Where-Object { $_.Name -in $DeviceGroups })
     }
 }
-$expectedSelectedDeviceTests = [int](($selectedDeviceGroups | Measure-Object -Property Expected -Sum).Sum)
+$expectedSelectedDeviceTests = [int](($selectedDeviceGroups | ForEach-Object { [int]$_.Expected } | Measure-Object -Sum).Sum)
 $runDeviceTests = $selectedDeviceGroups.Count -gt 0
 $script:deviceTouched = $false
 if ($SkipDebugBuild -and $SkipUnitTests -and -not $runDeviceTests) {
@@ -68,8 +68,8 @@ function Assert-DeviceGroupCoverage {
     if ($duplicate.Count -gt 0 -or $difference.Count -gt 0) {
         throw "Device test groups do not cover each androidTest class exactly once. Duplicates: $($duplicate.Name -join ', '); differences: $($difference.InputObject -join ', ')"
     }
-    if (($deviceTestGroups | ForEach-Object { $_.Expected } | Measure-Object -Sum).Sum -ne 427) {
-        throw 'Expected device test counts must total 427; review the group manifest.'
+    if (($deviceTestGroups | ForEach-Object { $_.Expected } | Measure-Object -Sum).Sum -ne 435) {
+        throw 'Expected device test counts must total 435; review the group manifest.'
     }
 }
 
@@ -84,6 +84,7 @@ function Invoke-BoundedAdb([string[]]$Arguments, [int]$TimeoutSeconds = 5) {
     $stdout = Join-Path $runLogRoot "adb-$($script:adbInvocation).stdout.log"
     $stderr = Join-Path $runLogRoot "adb-$($script:adbInvocation).stderr.log"
     $process = Start-Process -FilePath 'adb.exe' -ArgumentList $Arguments -WorkingDirectory $root -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    $null = $process.Handle
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         Stop-ProcessTree $process.Id
         return $null
@@ -128,6 +129,7 @@ function Invoke-Stage([string]$Name, [string[]]$Arguments, [int]$TimeoutSeconds)
     # code of a .bat file directly.
     $cmdArguments = @('/d', '/c', 'call', ('"' + $gradle + '"')) + $Arguments
     $process = Start-Process -FilePath $env:ComSpec -ArgumentList $cmdArguments -WorkingDirectory $root -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    $null = $process.Handle
     try {
         $finished = $process.WaitForExit($TimeoutSeconds * 1000)
         if (-not $finished) {

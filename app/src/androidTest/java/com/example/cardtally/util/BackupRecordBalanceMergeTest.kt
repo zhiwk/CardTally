@@ -543,8 +543,17 @@ class BackupRecordBalanceMergeTest {
 
     private fun records(): List<Record> {
         val walletLedger = DatabaseHelper(context).use { helper ->
-            helper.readableDatabase.rawQuery("SELECT ledger_id FROM assets WHERE name = 'Wallet'", null)
-                .use { cursor -> check(cursor.moveToFirst()); cursor.getLong(0) }
+            val db = helper.readableDatabase
+            db.rawQuery(
+                "SELECT r.ledger_id FROM records r JOIN assets a " +
+                    "ON a.id = r.asset_id OR a.id = r.destination_asset_id " +
+                    "WHERE a.name = 'Wallet' ORDER BY r.id LIMIT 1",
+                null
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0)
+                else db.rawQuery("SELECT ledger_id FROM assets WHERE name = 'Wallet' LIMIT 1", null)
+                    .use { assetCursor -> check(assetCursor.moveToFirst()); assetCursor.getLong(0) }
+            }
         }
         return DatabaseHelper(context, walletLedger).use { it.getAllRecords() }
     }

@@ -254,7 +254,7 @@ class AgentReasoningMessageTest {
         instrumentation.runOnMainSync {
             val adapterContext = themedContext()
             var opened: AiRecordSnapshot? = null
-            val adapter = AgentChatAdapter { opened = it }
+            val adapter = AgentChatAdapter(onOpenRecord = { opened = it })
             val receipt = "已完成：新增账单\n账单 7"
             val snapshot = recordSnapshot()
             val message = AiChatMessage(
@@ -309,7 +309,7 @@ class AgentReasoningMessageTest {
         instrumentation.runOnMainSync {
             val adapterContext = themedContext()
             var opened: AiRecordSnapshot? = null
-            val adapter = AgentChatAdapter { opened = it }
+            val adapter = AgentChatAdapter(onOpenRecord = { opened = it })
             val receipt = "已完成：修改账单\n账单 7"
             val before = recordSnapshot(amount = "12.50", note = "旧备注")
             val after = recordSnapshot(amount = "20.00", note = "新备注")
@@ -444,7 +444,7 @@ class AgentReasoningMessageTest {
             val receipt = "已完成：删除账单\n账单 7"
             var deleteOpened: AiRecordSnapshot? = null
             val deleteHolder = bindWithAdapter(
-                adapterContext, AgentChatAdapter { deleteOpened = it },
+                adapterContext, AgentChatAdapter(onOpenRecord = { deleteOpened = it }),
                 AiChatMessage(
                     id = 3L, role = AiChatRole.ASSISTANT, content = "$receipt\n\n已删除",
                     isLocalOnly = true,
@@ -535,7 +535,7 @@ class AgentReasoningMessageTest {
                     isLocalOnly = true,
                     toolCards = listOf(AiToolCard(
                         AiToolCardType.QUERY, AiToolStatus.SUCCESS,
-                        query = query.copy(explicitDetails = true)
+                        query = query.copy(explicitDetails = true, hasMore = false)
                     )),
                     transcriptPrefixLength = receipt.length
                 )
@@ -898,6 +898,14 @@ class AgentReasoningMessageTest {
             assertDirect(AiChatMessage(
                 role = AiChatRole.ASSISTANT, content = "请问这笔支出发生在哪一天？"
             ))
+            val recordRead = assertDirect(AiChatMessage(
+                role = AiChatRole.ASSISTANT, content = "这是这笔记录",
+                isLocalOnly = true,
+                toolCards = listOf(AiToolCard(
+                    AiToolCardType.RECORD_READ, AiToolStatus.SUCCESS, after = snapshot
+                ))
+            ))
+            assertNotNull(recordRead.layoutRecordCards.findViewById<View>(R.id.text_ai_compact_caption))
             val plain = assertDirect(AiChatMessage(
                 role = AiChatRole.ASSISTANT, content = "记录编号 **110** 已保存"
             ))
@@ -1134,7 +1142,7 @@ class AgentReasoningMessageTest {
             val adapterContext = themedContext()
             val snapshot = recordSnapshot().copy(description = null)
             var opened: AiRecordSnapshot? = null
-            val adapter = AgentChatAdapter { opened = it }
+            val adapter = AgentChatAdapter(onOpenRecord = { opened = it })
             val holder = bindWithAdapter(
                 adapterContext, adapter,
                 AiChatMessage(
@@ -1260,7 +1268,8 @@ class AgentReasoningMessageTest {
             assertTrue("stored transcript keeps raw Markdown and local prefix", storedVisible.contains("### 查询结果"))
             assertTrue(storedVisible.contains("**日期**"))
             assertEquals(View.GONE, holder.textMessage.visibility)
-            assertNull(holder.textCoverageNotice.text)
+            assertEquals("", holder.textCoverageNotice.text.toString())
+            assertEquals(View.GONE, holder.textCoverageNotice.visibility)
             assertNull(holder.layoutRecordCards.findViewById<View>(R.id.layout_ai_query_card))
             val queryDisclosure = queryToggle(holder.layoutRecordCards)
             assertNotNull("query results start folded", queryDisclosure)
@@ -1975,6 +1984,58 @@ class AgentReasoningMessageTest {
     }
 
     @Test
+    fun newUserTurnRebindsHistoricalClarificationAndRejectsStaleAction() {
+        instrumentation.runOnMainSync {
+            val adapterContext = themedContext()
+            val clarification = AiClarificationCard(
+                id = "turn-clear", ledgerId = 1L, sessionId = 2L, createdAtMillis = 1_000L,
+                type = 0, date = "2026-12-24", categoryId = 3L,
+                categoryPath = "医疗 / 药品", categoryIcon = "tabler_pill",
+                description = "买药", amountHint = "6.00", paymentHint = "支付宝",
+                question = "请确认"
+            )
+            var active = true
+            var actionCount = 0
+            val assistant = AiChatMessage(
+                id = 511L, sessionId = 2L, role = AiChatRole.ASSISTANT,
+                content = "请确认", clarification = clarification
+            )
+            val adapter = AgentChatAdapter(
+                onClarificationAction = { _, _ -> actionCount++ },
+                isClarificationActive = { active },
+                nowMillis = { 2_000L }
+            )
+            adapter.submitMessages(listOf(assistant))
+            val parent = FrameLayout(adapterContext)
+            val holder = adapter.onCreateViewHolder(parent, 0)
+            adapter.onBindViewHolder(holder, 0)
+            val oldFields = holder.layoutRecordCards.getChildAt(0)
+                .findViewById<LinearLayout>(R.id.layout_ai_clarification_fields)
+            val oldActionRow = oldFields.getChildAt(0)
+            assertTrue(oldActionRow.isClickable)
+
+            active = false
+            adapter.appendMessage(AiChatMessage(
+                id = 512L, sessionId = 2L, role = AiChatRole.USER, content = "继续"
+            ))
+            oldActionRow.performClick()
+            assertEquals(0, actionCount)
+            // The host refreshes the prior card after clearing its active clarification identity.
+            adapter.replaceMessageAt(0, assistant)
+            adapter.onBindViewHolder(holder, 0)
+            val inactiveCard = holder.layoutRecordCards.getChildAt(0)
+            assertEquals(
+                View.GONE,
+                inactiveCard.findViewById<View>(R.id.layout_ai_clarification_fields).visibility
+            )
+            assertEquals(
+                adapterContext.getString(R.string.ai_clarification_inactive),
+                inactiveCard.findViewById<TextView>(R.id.text_ai_clarification_inactive).text.toString()
+            )
+        }
+    }
+
+    @Test
     fun localClarificationPreview_disclosesOnDeviceOnlyAndNeverSendsToModel() {
         instrumentation.runOnMainSync {
             val adapterContext = themedContext()
@@ -2083,9 +2144,11 @@ class AgentReasoningMessageTest {
                 (holder.container as LinearLayout).indexOfChild(holder.layoutRecordCards) <
                     (holder.container as LinearLayout).indexOfChild(holder.textMessage)
             )
+            val expandedToggle = childContaining(holder.layoutRecordCards, R.id.text_ai_reply_toggle)
+            assertNotNull(expandedToggle)
             assertEquals(
                 adapterContext.getString(R.string.ai_reply_hide),
-                toggle.findViewById<TextView>(R.id.text_ai_reply_toggle).text.toString()
+                expandedToggle!!.findViewById<TextView>(R.id.text_ai_reply_toggle).text.toString()
             )
         }
     }

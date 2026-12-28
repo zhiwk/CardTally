@@ -321,6 +321,12 @@ internal class RecordReadRepository(
         arrayOf(id.toString(), currentLedgerId().toString())
     ).use { cursor -> if (cursor.moveToFirst()) fromCursor(cursor) else null }
 
+    /** Deletion-only lookup; callers must verify the record's actual ledger inside the write transaction. */
+    fun getByIdForDeletion(db: SQLiteDatabase, id: Long): Record? = db.rawQuery(
+        "SELECT * FROM ${columns.table} WHERE ${columns.id} = ?",
+        arrayOf(id.toString())
+    ).use { cursor -> if (cursor.moveToFirst()) fromCursor(cursor) else null }
+
     fun getAll(): List<Record> = query(
         "SELECT * FROM ${columns.table} WHERE ${columns.ledgerId} = ? " +
             "ORDER BY ${columns.date} DESC, ${columns.sortOrder} ASC",
@@ -351,6 +357,71 @@ internal class RecordReadRepository(
     ): DatabaseHelper.RecordListPage {
         val (selection, args) = selection(startDate, endDate, keyword, categoryId)
         return pagedQuery(selection, args, after, descendingWithinDate, limit)
+    }
+
+    /**
+     * Search amount pages are paged by complete date groups. The group key is the maximum
+     * absolute stored amount for that date; records within each returned group use the same
+     * absolute-amount ordering with deterministic time/order and ID tie-breakers.
+     */
+    fun searchAmountPage(
+        startDate: String? = null,
+        endDate: String? = null,
+        keyword: String? = null,
+        categoryId: Long? = null,
+        after: DatabaseHelper.SearchAmountCursor? = null,
+        limit: Int = pageLimit
+    ): DatabaseHelper.SearchAmountPage {
+        require(limit in 1..pageLimit)
+        val (selection, args) = selection(startDate, endDate, keyword, categoryId)
+        val cursorHaving = if (after == null) "" else
+            " HAVING MAX(ABS(${columns.amount})) < CAST(? AS INTEGER) OR " +
+                "(MAX(ABS(${columns.amount})) = CAST(? AS INTEGER) AND ${columns.date} < ?)"
+        val groupArgs = args.toMutableList()
+        if (after != null) {
+            groupArgs += after.maxAmountMinor.toString()
+            groupArgs += after.maxAmountMinor.toString()
+            groupArgs += after.date
+        }
+        val groupKeys = readableDatabase().rawQuery(
+            "SELECT ${columns.date}, MAX(ABS(${columns.amount})) AS group_amount " +
+                "FROM ${columns.table} WHERE $selection GROUP BY ${columns.date}" +
+                cursorHaving +
+                " ORDER BY group_amount DESC, ${columns.date} DESC LIMIT ${limit + 1}",
+            groupArgs.toTypedArray()
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getLong(1))
+            }
+        }
+        val hasMore = groupKeys.size > limit
+        val pageKeys = if (hasMore) groupKeys.dropLast(1) else groupKeys
+        if (pageKeys.isEmpty()) return DatabaseHelper.SearchAmountPage(emptyList(), null)
+
+        val dates = pageKeys.map { it.first }
+        val datePlaceholders = dates.joinToString(",") { "?" }
+        val dateOrder = dates.joinToString(" ") { "WHEN ${columns.date} = ? THEN ?" }
+        val recordArgs = args.toMutableList().apply {
+            addAll(dates)
+            dates.forEachIndexed { index, date ->
+                add(date)
+                add(index.toString())
+            }
+        }
+        val records = query(
+            "SELECT * FROM ${columns.table} WHERE $selection AND ${columns.date} IN ($datePlaceholders) " +
+                "ORDER BY CASE $dateOrder ELSE ${dates.size} END, " +
+                "ABS(${columns.amount}) DESC, ${columns.sortOrder} DESC, ${columns.id} DESC",
+            recordArgs.toTypedArray()
+        )
+        val next = if (hasMore) {
+            pageKeys.last().let { (date, amount) ->
+                DatabaseHelper.SearchAmountCursor(amount, date)
+            }
+        } else {
+            null
+        }
+        return DatabaseHelper.SearchAmountPage(records, next)
     }
 
     fun assetPage(

@@ -1,5 +1,6 @@
 package com.example.cardtally
 
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -473,7 +474,8 @@ class LedgerManagementFragmentTest {
                 fm.beginTransaction()
                     .replace(R.id.fragment_container, create())
                     .addToBackStack("ledger-management-test")
-                    .commitNow()
+                    .commit()
+                fm.executePendingTransactions()
             }
             instrumentation.waitForIdleSync()
             block(scenario)
@@ -505,11 +507,33 @@ class LedgerManagementFragmentTest {
     }
 
     private fun clickDialogButton(root: View, label: String) {
-        val target = directClickableText(root, label) ?: clickableWithText(root, label)
-            ?: error("Missing clickable dialog action: $label")
-        assertTrue("dialog action must be visible: $label", target.isShown)
-        assertTrue("dialog action must be enabled: $label", target.isEnabled)
-        target.performClick()
+        val deadline = SystemClock.uptimeMillis() + 10_000L
+        var lastState = "dialog action not inspected"
+        while (SystemClock.uptimeMillis() <= deadline) {
+            var clicked = false
+            instrumentation.runOnMainSync {
+                val attached = root.isAttachedToWindow
+                val focused = root.hasWindowFocus()
+                val target = if (attached) {
+                    directClickableText(root, label) ?: clickableWithText(root, label)
+                } else {
+                    null
+                }
+                lastState = "attached=$attached focused=$focused target=${target != null} " +
+                    "shown=${target?.isShown} enabled=${target?.isEnabled}"
+                if (attached && focused && target != null) {
+                    assertTrue("dialog action must be visible: $label", target.isShown)
+                    assertTrue("dialog action must be enabled: $label", target.isEnabled)
+                    target.performClick()
+                    clicked = true
+                }
+            }
+            if (clicked) return
+            Thread.sleep(25L)
+        }
+        throw AssertionError(
+            "Dialog action '$label' did not become focused and clickable within 10000ms: $lastState"
+        )
     }
 
     private fun directClickableText(root: View, label: String): View? {

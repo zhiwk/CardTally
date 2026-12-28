@@ -161,9 +161,7 @@ internal class AiRecordAssistant(
         directorySelectionNeedsClarification = false
         val candidateDirectory = if (clarificationIntent) AiRecordLocalDirectory.current(db) else null
         if (candidateDirectory != null &&
-            AiAssistantSettingsHelper.textDirectoryConsentDecision(
-                context, config, ledgerId, candidateDirectory.scopeFingerprint()
-            ) == true
+            AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context)
         ) {
             val candidate = candidateDirectory
             val payload = candidate.payload()
@@ -229,9 +227,7 @@ internal class AiRecordAssistant(
         AiAssistantSettingsHelper.getMiniMaxConfig(context) == config &&
         LedgerSession.getCurrentId(context) == ledgerId &&
         (localDirectory == null ||
-            (AiAssistantSettingsHelper.textDirectoryConsentDecision(
-                context, config, ledgerId, localDirectory?.scopeFingerprint().orEmpty()
-            ) == true &&
+            (AiAssistantSettingsHelper.isTextDirectorySharingAllowed(context) &&
                 localDirectory?.stillCurrent(db) == true)) &&
         AiAssistantSettingsHelper.getActiveSessionId(context) == sessionId &&
         db.getAiChatSessionById(sessionId)?.ledgerId == ledgerId
@@ -295,7 +291,13 @@ internal class AiRecordAssistant(
                 structuredQueryRequired
             ) && receipts.isNotEmpty()
         if (structuredQueryRequired && aggregateQueryCount == 0) {
-            if (isClarificationQuestion(rawText)) {
+            if (RecordClarificationProtocol.stripExplicitMarkerIfPresent(rawText) != null) {
+                finish(
+                    context.getString(R.string.ai_clarification_invalid),
+                    isError = true, status = AiToolStatus.FAILED,
+                    collapseProcess = collapse
+                )
+            } else if (isClarificationQuestion(rawText)) {
                 finish(rawText, status = AiToolStatus.INFO, collapseProcess = receipts.isNotEmpty())
             } else {
                 finish(
@@ -611,10 +613,7 @@ internal class AiRecordAssistant(
                 tools.any { it.name in setOf("record_options", "query_records", "get_record") ||
                     it.name in RecordToolProtocol.writeNames }
             ) {
-                tools.filter {
-                    it.name in setOf("record_options", "query_records", "get_record") ||
-                        it.name in RecordToolProtocol.writeNames
-                }.forEach { auditRejectedTool(it.name) }
+                tools.forEach { auditRejectedTool(it.name) }
                 finish(
                     context.getString(R.string.ai_aggregate_use_structured),
                     isError = true, status = AiToolStatus.FAILED,
@@ -775,8 +774,6 @@ internal class AiRecordAssistant(
         val category = draft.categoryId?.let { directory.categoryForToken(it, type) }
         val source = draft.assetId?.let(directory::assetForToken)
         val destination = draft.destinationAssetId?.let(directory::assetForToken)
-        val accountEvidenceText = listOfNotNull(continuationPriorUserText, currentUserRequest)
-            .joinToString("\n")
         val validTransfer = when (type) {
             2 -> directory.validTransferEvidence(
                 currentUserRequest, source, destination, continuationPriorUserText
@@ -786,7 +783,7 @@ internal class AiRecordAssistant(
         }
         val validExpenseAsset = when (type) {
             0, 1 -> source == null ||
-                directory.validExpenseOrIncomeAccountEvidence(accountEvidenceText, source, type)
+                directory.validExpenseOrIncomeAccountEvidence(currentUserRequest, source, type)
             null -> source == null
             else -> true
         }

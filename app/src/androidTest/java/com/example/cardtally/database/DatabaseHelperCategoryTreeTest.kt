@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
+import com.example.cardtally.model.RecurringRecord
 import com.example.cardtally.util.CategoryHierarchySettingsHelper
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -170,5 +171,68 @@ class DatabaseHelperCategoryTreeTest {
         }
         assertEquals(DatabaseHelper.CategoryOperationError.IN_USE_BY_RECORDS, quickException.error)
         assertFalse(databaseHelper.getAllCategories().any { it.name == "不能新增的子类" })
+
+        val recurringCategoryId = databaseHelper.addCategory(Category(name = "被重复任务引用分类", type = 0))
+        val pausedTemplateId = databaseHelper.saveRecurringRecord(
+            RecurringRecord(
+                ledgerId = databaseHelper.getCurrentLedger()!!.id,
+                type = 0,
+                name = "暂停中的模板",
+                amountMinor = 200,
+                categoryId = recurringCategoryId,
+                categoryName = "被重复任务引用分类",
+                startDate = "2099-01-01",
+                nextDueDate = "2099-01-01",
+                enabled = false
+            )
+        )
+        val recurringException = expectCategoryOperationException {
+            databaseHelper.deleteCategory(recurringCategoryId)
+        }
+        assertEquals(DatabaseHelper.CategoryOperationError.IN_USE_BY_RECORDS, recurringException.error)
+        assertTrue(databaseHelper.getCategoryById(recurringCategoryId) != null)
+
+        databaseHelper.saveRecurringRecord(
+            databaseHelper.getRecurringRecordById(pausedTemplateId)!!.copy(note = "仍可编辑")
+        )
+        assertEquals("仍可编辑", databaseHelper.getRecurringRecordById(pausedTemplateId)?.note)
+
+        val recurringLedgerId = databaseHelper.addLedger("归档模板账本")
+        databaseHelper.saveRecurringRecord(
+            RecurringRecord(
+                ledgerId = recurringLedgerId,
+                type = 0,
+                name = "归档后暂停的模板",
+                amountMinor = 300,
+                categoryId = recurringCategoryId,
+                categoryName = "被重复任务引用分类",
+                startDate = "2099-01-01",
+                nextDueDate = "2099-01-01"
+            )
+        )
+        val archivedTemplateId = databaseHelper.getAllRecurringRecords()
+            .single { it.ledgerId == recurringLedgerId }.id
+        assertTrue(databaseHelper.archiveLedger(recurringLedgerId))
+        assertFalse(databaseHelper.getRecurringRecordById(archivedTemplateId)!!.enabled)
+
+        databaseHelper.saveRecurringRecord(
+            databaseHelper.getRecurringRecordById(pausedTemplateId)!!.copy(categoryId = null)
+        )
+        val archivedOnlyException = expectCategoryOperationException {
+            databaseHelper.deleteCategory(recurringCategoryId)
+        }
+        assertEquals(DatabaseHelper.CategoryOperationError.IN_USE_BY_RECORDS, archivedOnlyException.error)
+        assertTrue(databaseHelper.getCategoryById(recurringCategoryId) != null)
+
+        assertTrue(databaseHelper.restoreLedger(recurringLedgerId))
+        val restoredTemplate = databaseHelper.getRecurringRecordById(archivedTemplateId)!!
+        assertTrue(restoredTemplate.enabled)
+        databaseHelper.saveRecurringRecord(restoredTemplate.copy(note = "恢复后可编辑"))
+        assertEquals("恢复后可编辑", databaseHelper.getRecurringRecordById(archivedTemplateId)?.note)
+        databaseHelper.saveRecurringRecord(
+            databaseHelper.getRecurringRecordById(archivedTemplateId)!!.copy(categoryId = null)
+        )
+        databaseHelper.deleteCategory(recurringCategoryId)
+        assertFalse(databaseHelper.getAllCategories().any { it.id == recurringCategoryId })
     }
 }

@@ -79,6 +79,30 @@ class AiRecordLocalDirectoryTest {
     }
 
     @Test
+    fun visibleCardSuffixAloneDoesNotMatchCompleteLocalAssetName() {
+        val account = Asset(id = 96L, name = "青松银行信用卡 [尾号 1234]", type = 1)
+        val directory = AiRecordLocalDirectory(
+            categoriesByToken = emptyMap(),
+            assetsByToken = mapOf(1_234_567_890_125L to account),
+            categoryPaths = emptyMap()
+        )
+
+        assertNull(
+            "payment hint and matching suffix alone are not complete asset-name evidence",
+            directory.resolveVisionAccount(
+                "a_1234567890125", 0, "银行信用卡尾号 1234 支付成功"
+            )
+        )
+        assertEquals(
+            account.id,
+            directory.resolveVisionAccount(
+                "a_1234567890125", 0,
+                "青松银行信用卡 [尾号 1234] 作为付款卡支付成功"
+            )
+        )
+    }
+
+    @Test
     fun bankCardEvidenceAcceptsOnlyTheUniqueLocalBankAndCardType() {
         val credit = Asset(
             id = 91L, name = "青松银行", type = 1, categoryLabel = "信用卡"

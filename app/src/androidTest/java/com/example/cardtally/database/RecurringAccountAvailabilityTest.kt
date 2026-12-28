@@ -25,7 +25,7 @@ class RecurringAccountAvailabilityTest {
         IsolatedTestGuard.requireIsolatedBuild()
         context = InstrumentationRegistry.getInstrumentation().targetContext
         previousLedgerId = LedgerSession.getCurrentId(context)
-        context.deleteDatabase(DATABASE_NAME)
+        context.deleteDatabase("CardTally.db")
         database = DatabaseHelper(context)
         LedgerSession.setCurrentId(context, database.getMasterLedgerId())
     }
@@ -33,7 +33,7 @@ class RecurringAccountAvailabilityTest {
     @After
     fun tearDown() {
         database.close()
-        context.deleteDatabase(DATABASE_NAME)
+        context.deleteDatabase("CardTally.db")
         LedgerSession.setCurrentId(context, previousLedgerId ?: -1L)
     }
 

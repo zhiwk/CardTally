@@ -19,12 +19,14 @@ data class LedgerScreenState(
     val detailsScrollOffset: Int,
     val statisticsScrollPosition: Int,
     val statisticsScrollOffset: Int,
-    val openFilterSurface: FilterSurface
+    val openFilterSurface: FilterSurface,
+    val periodAnchor: String? = null
 ) {
     fun writeTo(bundle: Bundle) {
         bundle.putString(KEY_VIEW, view.token)
         bundle.putString(KEY_STATISTICS_TYPE, statisticsType.token)
         bundle.putString(KEY_PERIOD_PRESET, periodPreset.token)
+        bundle.putNullableString(KEY_PERIOD_ANCHOR, periodAnchor)
         bundle.putNullableString(KEY_CUSTOM_START_DATE, customStartDate)
         bundle.putNullableString(KEY_CUSTOM_END_DATE, customEndDate)
         bundle.putString(KEY_CHART_MODE, chartMode.token)
@@ -39,6 +41,7 @@ data class LedgerScreenState(
         private const val KEY_VIEW = "state_view"
         private const val KEY_STATISTICS_TYPE = "state_statistics_type"
         private const val KEY_PERIOD_PRESET = "state_period_preset"
+        private const val KEY_PERIOD_ANCHOR = "state_period_anchor"
         private const val KEY_CUSTOM_START_DATE = "state_custom_start_date"
         private const val KEY_CUSTOM_END_DATE = "state_custom_end_date"
         private const val KEY_CHART_MODE = "state_chart_mode"
@@ -62,6 +65,7 @@ data class LedgerScreenState(
                 view = LedgerViewState.values().firstOrNull { it.token == bundle.getString(KEY_VIEW) } ?: startupView,
                 statisticsType = StatisticsType.values().firstOrNull { it.token == bundle.getString(KEY_STATISTICS_TYPE) } ?: StatisticsType.EXPENSE,
                 periodPreset = period,
+                periodAnchor = bundle.getString(KEY_PERIOD_ANCHOR),
                 customStartDate = startDate,
                 customEndDate = endDate,
                 chartMode = ChartMode.values().firstOrNull { it.token == bundle.getString(KEY_CHART_MODE) } ?: ChartMode.LINE,

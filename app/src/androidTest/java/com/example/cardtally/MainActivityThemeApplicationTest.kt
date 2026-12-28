@@ -1,17 +1,26 @@
 package com.example.cardtally
 
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ListView
+import android.widget.PopupWindow
 import android.widget.RadioButton
 import android.widget.TextView
+import androidx.core.view.descendants
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.cardtally.util.IncomeExpenseColorScheme
 import com.example.cardtally.util.ThemeHelper
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -57,10 +66,11 @@ class MainActivityThemeApplicationTest {
                 val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
                 assertEquals(true, fragment is SettingsFragment)
                 assertEquals(darkBackground, (fragment?.view?.background as ColorDrawable).color)
-                val ledgerEntry = fragment!!.requireView().findViewById<android.view.ViewGroup>(R.id.card_ledger_management)
+                val ledgerEntry = fragment!!.requireView().findViewById<ViewGroup>(R.id.card_ledger_management)
                 assertEquals(
-                    activity.getString(R.string.ledger_direct_title),
-                    (ledgerEntry.getChildAt(0) as android.widget.TextView).text.toString()
+                    1,
+                    ledgerEntry.descendants.filterIsInstance<TextView>()
+                        .count { it.text.toString() == activity.getString(R.string.ledger_direct_title) }
                 )
                 assertEquals(R.id.nav_settings, activity.findViewById<BottomNavigationView>(R.id.bottom_navigation).selectedItemId)
             }
@@ -232,17 +242,135 @@ class MainActivityThemeApplicationTest {
                     (photoRow.getChildAt(0) as android.widget.LinearLayout).childCount)
                 assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.nav_shell).visibility)
                 assertEquals(R.id.nav_settings, activity.findViewById<BottomNavigationView>(R.id.bottom_navigation).selectedItemId)
-                settingsRoot.findViewById<View>(R.id.card_income_expense_color).performClick()
+                val colorAnchor = settingsRoot.findViewById<View>(R.id.card_income_expense_color)
+                colorAnchor.requestRectangleOnScreen(
+                    Rect(0, 0, colorAnchor.width, colorAnchor.height), true
+                )
             }
             instrumentation.waitForIdleSync()
-            for (label in listOf(R.string.settings_income_expense_color_income_green_expense_red,
-                R.string.settings_income_expense_color_income_red_expense_green, R.string.settings_income_expense_color_both_black)) {
-                androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withText(label))
-                    .inRoot(androidx.test.espresso.matcher.RootMatchers.isPlatformPopup())
-                    .check(androidx.test.espresso.assertion.ViewAssertions.matches(androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed()))
+            var colorOptionLabels: List<String> = emptyList()
+            var targetColorIndex = 0
+            var targetColorLabel = ""
+            var originalColorMode = 0
+            lateinit var incomeExpenseMenu: PopupWindow
+            scenario.onActivity { activity ->
+                val settings = currentSettings(activity)
+                val settingsRoot = settings.requireView()
+                val colorAnchor = settingsRoot.findViewById<View>(R.id.card_income_expense_color)
+                assertTrue("color anchor must be attached before click", colorAnchor.isAttachedToWindow)
+                assertTrue("color anchor must be shown before click", colorAnchor.isShown)
+                assertTrue("color anchor must be laid out before click",
+                    colorAnchor.width > 0 && colorAnchor.height > 0)
+                val anchorVisible = Rect()
+                assertTrue("color anchor must have visible bounds before click",
+                    colorAnchor.getGlobalVisibleRect(anchorVisible))
+                val visibleFrame = Rect()
+                activity.window.decorView.getWindowVisibleDisplayFrame(visibleFrame)
+                assertTrue("color anchor must intersect the visible window before click",
+                    Rect.intersects(visibleFrame, anchorVisible))
+                assertEquals("color anchor must be fully visible horizontally",
+                    colorAnchor.width, anchorVisible.width())
+                assertEquals("color anchor must be fully visible vertically",
+                    colorAnchor.height, anchorVisible.height())
+                colorOptionLabels = listOf(
+                    R.string.settings_income_expense_color_income_green_expense_red,
+                    R.string.settings_income_expense_color_income_red_expense_green,
+                    R.string.settings_income_expense_color_both_black
+                ).map { activity.getString(it) }
+                originalColorMode = IncomeExpenseColorScheme.getMode(activity)
+                targetColorIndex = (originalColorMode + 1) % colorOptionLabels.size
+                targetColorLabel = colorOptionLabels[targetColorIndex]
+                colorAnchor.performClick()
+                incomeExpenseMenu = requireNotNull(choicePopup(settings)) {
+                    "clicking the visible color row must create the color menu PopupWindow"
+                }
+                assertTrue("color menu PopupWindow must be showing after click",
+                    incomeExpenseMenu.isShowing)
             }
-            androidx.test.espresso.Espresso.pressBack()
             instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val popup = requireNotNull(choicePopup(currentSettings(activity)))
+                assertEquals(incomeExpenseMenu, popup)
+                assertTrue("color menu PopupWindow must remain showing after layout", popup.isShowing)
+                val content = requireNotNull(popup.contentView)
+                assertTrue("color menu content must be attached", content.isAttachedToWindow)
+                assertTrue("color menu content must be shown", content.isShown)
+                assertTrue("color menu must be a separate window",
+                    content.rootView !== activity.window.decorView)
+                val menuTexts = (content as ViewGroup).descendants.filterIsInstance<TextView>()
+                for (label in colorOptionLabels) {
+                    val options = menuTexts.filter { it.text.toString() == label }
+                    assertEquals("color menu must show one '$label' option", 1, options.count())
+                    val option = options.single()
+                    assertTrue("color option '$label' must be visible", option.isShown)
+                    assertEquals(View.VISIBLE, option.visibility)
+                    assertTrue("color option '$label' must be laid out", option.width > 0 && option.height > 0)
+                    val visible = Rect()
+                    assertTrue("color option '$label' must have visible bounds", option.getGlobalVisibleRect(visible))
+                    assertEquals("color option '$label' must be fully visible horizontally",
+                        option.width, visible.width())
+                    assertEquals("color option '$label' must be fully visible vertically",
+                        option.height, visible.height())
+                }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                assertFalse("Back must dismiss the color menu", incomeExpenseMenu.isShowing)
+                assertFalse("Back with an open color menu must not finish Settings", activity.isFinishing)
+                currentSettings(activity)
+            }
+            scenario.onActivity { activity ->
+                val settings = currentSettings(activity)
+                val colorAnchor = settings.requireView().findViewById<View>(R.id.card_income_expense_color)
+                assertTrue("color anchor must remain visible after menu dismissal", colorAnchor.isShown)
+                colorAnchor.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val settings = currentSettings(activity)
+                val popup = requireNotNull(choicePopup(settings))
+                assertTrue("reopened color menu must be showing", popup.isShowing)
+                activity.onBackPressedDispatcher.onBackPressed()
+                assertFalse(
+                    "Activity back while the color menu is showing must dismiss only the menu",
+                    popup.isShowing
+                )
+                assertFalse("Activity back with the menu open must not finish Settings", activity.isFinishing)
+                currentSettings(activity)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val settings = currentSettings(activity)
+                val colorAnchor = settings.requireView().findViewById<View>(R.id.card_income_expense_color)
+                assertTrue("color anchor must remain visible for option selection", colorAnchor.isShown)
+                colorAnchor.performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val settings = currentSettings(activity)
+                val popup = requireNotNull(choicePopup(settings))
+                assertTrue("reopened color menu must be showing", popup.isShowing)
+                val content = requireNotNull(popup.contentView) as ViewGroup
+                try {
+                    val list = content.descendants.filterIsInstance<ListView>().single()
+                    val target = content.descendants.filterIsInstance<TextView>()
+                        .single { it.text.toString() == targetColorLabel }
+                    val position = list.getPositionForView(target)
+                    assertEquals(targetColorIndex, position)
+                    list.performItemClick(target, position, list.getItemIdAtPosition(position))
+                    assertFalse("choosing an option must dismiss the color menu", popup.isShowing)
+                    assertEquals(targetColorIndex, IncomeExpenseColorScheme.getMode(activity))
+                    assertEquals(
+                        targetColorLabel,
+                        settings.requireView().findViewById<TextView>(R.id.text_income_expense_color)
+                            .text.toString()
+                    )
+                    assertFalse("choosing an option must not finish Settings", activity.isFinishing)
+                } finally {
+                    IncomeExpenseColorScheme.saveMode(activity, originalColorMode)
+                }
+            }
             scenario.onActivity { activity ->
                 activity.findViewById<BottomNavigationView>(R.id.bottom_navigation).selectedItemId = R.id.nav_ledger
             }
@@ -252,5 +380,17 @@ class MainActivityThemeApplicationTest {
                 assertEquals(activity.getColor(R.color.background_light), (fragment?.view?.background as ColorDrawable).color)
             }
         }
+    }
+
+    private fun currentSettings(activity: MainActivity): SettingsFragment {
+        val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+        assertTrue("settings page must remain current", fragment is SettingsFragment)
+        return fragment as SettingsFragment
+    }
+
+    private fun choicePopup(settings: SettingsFragment): PopupWindow? {
+        val field = SettingsFragment::class.java.getDeclaredField("settingsChoicePopup")
+        field.isAccessible = true
+        return field.get(settings) as? PopupWindow
     }
 }

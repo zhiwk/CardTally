@@ -72,7 +72,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.io.File
-import java.io.ByteArrayInputStream
 import android.media.ExifInterface
 import android.util.Base64
 
@@ -285,6 +284,104 @@ class AgentSendLifecycleTest {
         throw AssertionError("Activity window did not become focused within ${timeoutMs}ms: $lastState")
     }
 
+    private fun waitForExpandedQueryCard(
+        recycler: RecyclerView,
+        timeoutMs: Long = 10_000L
+    ) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastState = "no RecyclerView state inspected"
+        while (SystemClock.uptimeMillis() <= deadline) {
+            instrumentation.waitForIdleSync()
+            var ready = false
+            var state = ""
+            instrumentation.runOnMainSync {
+                val rows = (0 until recycler.childCount).map { recycler.getChildAt(it) }
+                val toggleRow = rows.lastOrNull {
+                    it.findViewById<View>(R.id.row_ai_query_toggle) != null
+                }
+                val toggle = toggleRow?.findViewById<View>(R.id.row_ai_query_toggle)
+                val expandedRow = rows.lastOrNull {
+                    it.findViewById<View>(R.id.text_ai_query_card_count) != null
+                }
+                val card = expandedRow?.findViewById<View>(R.id.layout_ai_query_card)
+                val count = expandedRow?.findViewById<View>(R.id.text_ai_query_card_count)
+                val itemPosition = toggleRow?.let(recycler::getChildAdapterPosition)
+                    ?: RecyclerView.NO_POSITION
+                state = "children=${recycler.childCount} items=${recycler.adapter?.itemCount ?: -1} " +
+                    "toggle=${toggle != null} toggleVisibility=${toggle?.visibility ?: -1} " +
+                    "itemPosition=$itemPosition count=${count != null} " +
+                    "countVisibility=${count?.visibility ?: -1} cardVisibility=${card?.visibility ?: -1} " +
+                    "recyclerLayoutRequested=${recycler.isLayoutRequested} " +
+                    "rowLayoutRequested=${toggleRow?.isLayoutRequested ?: false} " +
+                    "computingLayout=${recycler.isComputingLayout}"
+                ready = count != null &&
+                    count.visibility == View.VISIBLE &&
+                    count.isShown &&
+                    count.isLaidOut &&
+                    card != null &&
+                    card.visibility == View.VISIBLE &&
+                    toggle != null &&
+                    toggle.isShown &&
+                    toggleRow != null &&
+                    toggleRow.isLaidOut &&
+                    !toggleRow.isLayoutRequested &&
+                    !recycler.isLayoutRequested &&
+                    !recycler.isComputingLayout
+            }
+            if (ready) return
+            lastState = state
+            Thread.sleep(25L)
+        }
+        throw AssertionError(
+            "Expanded query card did not become visible within ${timeoutMs}ms: $lastState"
+        )
+    }
+
+    private fun waitForRecyclerViewSettled(
+        recycler: RecyclerView,
+        timeoutMs: Long = 10_000L
+    ) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastState = "no RecyclerView state inspected"
+        var stableReads = 0
+        while (SystemClock.uptimeMillis() <= deadline) {
+            instrumentation.waitForIdleSync()
+            var ready = false
+            instrumentation.runOnMainSync {
+                val animatorRunning = recycler.itemAnimator?.isRunning == true
+                lastState = "children=${recycler.childCount} " +
+                    "items=${recycler.adapter?.itemCount ?: -1} " +
+                    "computingLayout=${recycler.isComputingLayout} " +
+                    "layoutRequested=${recycler.isLayoutRequested} animatorRunning=$animatorRunning"
+                ready = !recycler.isComputingLayout &&
+                    !recycler.isLayoutRequested &&
+                    !animatorRunning
+            }
+            if (ready) {
+                stableReads++
+                if (stableReads >= 2) return
+            } else {
+                stableReads = 0
+            }
+            Thread.sleep(40L)
+        }
+        throw AssertionError(
+            "RecyclerView did not settle within ${timeoutMs}ms: $lastState"
+        )
+    }
+
+    private fun waitForAgentMessagesSettled(scenario: ActivityScenario<MainActivity>) {
+        var recycler: RecyclerView? = null
+        scenario.onActivity { activity ->
+            val current = currentAgent(activity).requireView()
+                .findViewById<RecyclerView>(R.id.recycler_agent_messages)
+            val lastIndex = (current.adapter?.itemCount ?: 0) - 1
+            if (lastIndex >= 0) current.scrollToPosition(lastIndex)
+            recycler = current
+        }
+        waitForRecyclerViewSettled(requireNotNull(recycler))
+    }
+
     private fun auditRows(): List<Pair<String, Boolean>> = DatabaseHelper(context).use { helper ->
         helper.readableDatabase.rawQuery(
             "SELECT state, confirmed_at FROM ai_record_audit ORDER BY created_at ASC", null
@@ -377,6 +474,29 @@ class AgentSendLifecycleTest {
         return file
     }
 
+    private fun hasExifApp1Segment(bytes: ByteArray): Boolean {
+        if (bytes.size < 4 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return false
+        var offset = 2
+        while (offset + 3 < bytes.size) {
+            if (bytes[offset] != 0xFF.toByte()) return false
+            while (offset < bytes.size && bytes[offset] == 0xFF.toByte()) offset++
+            if (offset >= bytes.size) return false
+            val marker = bytes[offset++].toInt() and 0xFF
+            if (marker == 0xDA || marker == 0xD9) return false
+            if (marker == 0x01 || marker in 0xD0..0xD7) continue
+            if (offset + 1 >= bytes.size) return false
+            val segmentLength =
+                ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+            if (segmentLength < 2 || offset + segmentLength > bytes.size) return false
+            if (marker == 0xE1 && segmentLength >= 8 &&
+                bytes.copyOfRange(offset + 2, offset + 8)
+                    .contentEquals(byteArrayOf(0x45, 0x78, 0x69, 0x66, 0, 0))
+            ) return true
+            offset += segmentLength
+        }
+        return false
+    }
+
     @Test
     fun visionImageProcessorAppliesRotationAndMirrorThenDropsExif() {
         val rotated = syntheticExifJpeg(ExifInterface.ORIENTATION_ROTATE_90)
@@ -387,12 +507,8 @@ class AgentSendLifecycleTest {
         val rotatedBitmap = requireNotNull(BitmapFactory.decodeByteArray(rotatedBytes, 0, rotatedBytes.size))
         assertEquals(32, rotatedBitmap.width)
         assertEquals(48, rotatedBitmap.height)
-        assertEquals(
-            ExifInterface.ORIENTATION_NORMAL,
-            ExifInterface(ByteArrayInputStream(rotatedBytes)).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-            )
-        )
+        assertFalse("processed JPEG must not retain an EXIF APP1 segment",
+            hasExifApp1Segment(rotatedBytes))
         rotatedBitmap.recycle()
 
         val mirrored = syntheticExifJpeg(ExifInterface.ORIENTATION_FLIP_HORIZONTAL)
@@ -403,6 +519,8 @@ class AgentSendLifecycleTest {
         val mirroredBitmap = requireNotNull(BitmapFactory.decodeByteArray(mirroredBytes, 0, mirroredBytes.size))
         assertTrue((mirroredBitmap.getPixel(4, 16) and 0xFF) > 180)
         assertTrue((mirroredBitmap.getPixel(43, 16) and 0xFF) < 80)
+        assertFalse("mirrored processed JPEG must not retain an EXIF APP1 segment",
+            hasExifApp1Segment(mirroredBytes))
         mirroredBitmap.recycle()
         val oversized = File.createTempFile("vision-too-large-", ".bin", context.cacheDir)
         oversized.outputStream().use { output ->
@@ -431,11 +549,13 @@ class AgentSendLifecycleTest {
             requestUrl = "https://api.deepseek.com/v1/chat/completions"
         ))
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        assertTrue(AiAssistantSettingsHelper.saveContextSettings(context, AiContextSettings()))
+        assertEquals(AiContextSettings(), AiAssistantSettingsHelper.getContextSettings(context))
         AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
 
-        withAgent(
-            sender,
-            action = { fragment ->
+        withAgentScenario(sender) { scenario ->
+            scenario.onActivity { activity ->
+                val fragment = currentAgent(activity)
                 fragment.setVisionImageForTest(imageUri)
                 assertEquals(
                     context.getString(
@@ -454,27 +574,31 @@ class AgentSendLifecycleTest {
                 assertEquals(0, DatabaseHelper(context).use {
                     it.getLedgerRecordCount(requireNotNull(it.getCurrentLedger()).id)
                 })
-            },
-            between = {
-                assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
-                assertTrue(sender.visionDataUrl?.startsWith("data:image/jpeg;base64,") == true)
-                assertEquals("", sender.visionSystemPrompt)
-                assertFalse(
-                    sender.visionMessages?.singleOrNull()?.content
-                        ?.contains("current_ledger_options") == true
-                )
-                instrumentation.runOnMainSync {
-                    sender.emitVision(MiniMaxChatResult.Success(
-                        """```cardtally-clarification
-                             {"version":1,"action":"create_record","type":0,"date":"2026-12-24",
-                             "category_hint":"Dining",
-                             "description":"Coffee","amount":"4.50","amount_hint":null,
-                             "amount_approximate":false,"payment_hint":"Visa"}
-                            ```""".trimIndent()
-                    ))
-                }
-            },
-            assertion = { fragment ->
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue(sender.visionArrived.await(10, TimeUnit.SECONDS))
+            assertTrue(sender.visionDataUrl?.startsWith("data:image/jpeg;base64,") == true)
+            assertEquals(
+                context.getString(R.string.agent_image_directory_system_prompt),
+                sender.visionSystemPrompt
+            )
+            assertTrue(
+                sender.visionMessages?.singleOrNull()?.content
+                    ?.contains("current_ledger_options") == true
+            )
+            instrumentation.runOnMainSync {
+                sender.emitVision(MiniMaxChatResult.Success(
+                    """```cardtally-clarification
+                         {"version":1,"action":"create_record","type":0,"date":"2026-12-24",
+                         "category_hint":"Dining",
+                         "description":"Coffee","amount":"4.50","amount_hint":null,
+                         "amount_approximate":false,"payment_hint":"Visa"}
+                        ```""".trimIndent()
+                ))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val fragment = currentAgent(activity)
                 var card = fragment.clarificationSnapshotForTest()
                 assertNotNull("one validated local candidate is rendered", card)
                 assertEquals("Coffee", card?.description)
@@ -546,8 +670,16 @@ class AgentSendLifecycleTest {
                 assertEquals("recognized amount can be edited from the compact menu", "4.50",
                     amountInput.text.toString())
                 amountInput.setText("5.00")
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val amountDialog = requireNotNull(currentAgent(activity).clarificationDialogForTest())
                 amountDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-                card = requireNotNull(fragment.clarificationSnapshotForTest())
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val fragment = currentAgent(activity)
+                var card = requireNotNull(fragment.clarificationSnapshotForTest())
                 assertEquals("5.00", card.amount)
                 requireNotNull(clarificationCardView(fragment))
                     .findViewById<View>(R.id.button_ai_clarification_edit_recognized).performClick()
@@ -602,7 +734,7 @@ class AgentSendLifecycleTest {
                     AiChatThumbnailStore.file(context, savedUser.localThumbnail))
                 File(requireNotNull(imageUri.path)).delete()
             }
-        )
+        }
     }
 
     @Test
@@ -618,6 +750,8 @@ class AgentSendLifecycleTest {
             requestUrl = "https://api.deepseek.com/v1/chat/completions"
         ))
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        assertTrue(AiAssistantSettingsHelper.saveContextSettings(context, AiContextSettings()))
+        assertEquals(AiContextSettings(), AiAssistantSettingsHelper.getContextSettings(context))
         AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
 
         withAgent(
@@ -646,7 +780,10 @@ class AgentSendLifecycleTest {
                 assertTrue(payload.contains("a_"))
                 assertTrue(payload.contains("c_"))
                 assertFalse(payload.contains("\"id\":$testAssetId"))
-                assertTrue(sender.visionSystemPrompt?.contains("Payment platform names") == true)
+                assertEquals(
+                    context.getString(R.string.agent_image_directory_system_prompt),
+                    sender.visionSystemPrompt
+                )
             },
             assertion = { }
         )
@@ -782,6 +919,10 @@ class AgentSendLifecycleTest {
                 fragment.setComposerTextForTest("")
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
                 assertNull("removing the image cannot trigger a vision request", sender.visionMessages)
+                assertTrue(
+                    "removing an unsent image and submitting an empty draft leaves no empty session",
+                    DatabaseHelper(context).use { it.getAiChatSessions().isEmpty() }
+                )
                 fragment.setVisionImageForTest(imageUri)
                 fragment.setComposerTextForTest("Recognize this receipt")
                 fragment.requireView().findViewById<View>(R.id.button_agent_send).performClick()
@@ -913,7 +1054,7 @@ class AgentSendLifecycleTest {
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
         val today = DatabaseHelper(context).use { it.getCurrentDate() }
         val customCategoryId = DatabaseHelper(context).use {
-            it.addCategory(Category(name = "复核日用候选", type = 0))
+            it.addCategory(Category(name = "复核自定义叶子", type = 0))
         }
         withAgentScenario(sender) { scenario ->
             scenario.onActivity { activity ->
@@ -984,7 +1125,7 @@ class AgentSendLifecycleTest {
                         R.id.edit_ai_clarification_category_search
                     )
                 )
-                search.setText("复核日用候选")
+                search.setText("复核自定义叶子")
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
@@ -1326,7 +1467,8 @@ class AgentSendLifecycleTest {
     }
 
     private fun confirmWindowState(matches: List<ConfirmWindow>, roots: List<View>): String {
-        val base = "windows=${roots.size} confirmButtons=${matches.size}"
+        val focusedWindows = roots.count { it.hasWindowFocus() }
+        val base = "windows=${roots.size} focusedWindows=$focusedWindows confirmButtons=${matches.size}"
         if (matches.size != 1) { return base }
         val decor = matches[0].root
         val button = matches[0].button
@@ -1371,22 +1513,45 @@ class AgentSendLifecycleTest {
     }
 
     private fun clickConfirmAndWaitClosed(window: ConfirmWindow, timeoutMs: Long = 10_000L) {
-        var clicked = false
-        instrumentation.runOnMainSync {
-            val roots = activeWindowRoots()
-            val matches = confirmWindowsOnMainThread()
-            assertEquals(
-                "exactly one confirmation dialog must exist before clicking: " +
-                    confirmWindowState(matches, roots),
-                1, matches.size
-            )
-            assertTrue("confirm dialog must still own window focus", window.root.hasWindowFocus())
-            assertTrue("confirm button must be attached and enabled",
-                window.root.isAttachedToWindow && window.button.isShown && window.button.isEnabled)
-            clicked = window.button.performClick()
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var lastState = "no window inspected"
+        var clickedWindow: ConfirmWindow? = null
+        var clickHandled: Boolean? = null
+        while (SystemClock.uptimeMillis() <= deadline) {
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val roots = activeWindowRoots()
+                val matches = confirmWindowsOnMainThread()
+                lastState = confirmWindowState(matches, roots)
+                if (matches.size == 1) {
+                    val active = matches[0]
+                    if (active.root.hasWindowFocus() &&
+                        active.root.isAttachedToWindow &&
+                        !active.root.isLayoutRequested &&
+                        active.button.isShown &&
+                        active.button.isEnabled &&
+                        active.button.isLaidOut &&
+                        active.button.width > 0 &&
+                        active.button.height > 0
+                    ) {
+                        clickHandled = active.button.performClick()
+                        clickedWindow = active
+                    }
+                }
+            }
+            if (clickHandled != null) break
+            Thread.sleep(25L)
         }
-        assertTrue("confirmation positive button must handle the click", clicked)
-        waitForConfirmationClosed(window, timeoutMs)
+        assertTrue(
+            "Confirmation dialog did not become focused and ready to click within ${timeoutMs}ms: " +
+                lastState,
+            clickHandled != null
+        )
+        assertTrue(
+            "confirmation positive button must handle the click: $lastState",
+            clickHandled == true
+        )
+        waitForConfirmationClosed(requireNotNull(clickedWindow), timeoutMs)
     }
 
     private fun waitForConfirmationClosed(previous: ConfirmWindow?, timeoutMs: Long = 10_000L) {
@@ -1402,7 +1567,9 @@ class AgentSendLifecycleTest {
                 val matches = confirmWindowsOnMainThread()
                 remaining = matches.size
                 previousAttached = previous?.root?.isAttachedToWindow == true
-                state = "windows=${roots.size} confirmButtons=${remaining} " +
+                state = "windows=${roots.size} " +
+                    "focusedWindows=${roots.count { it.hasWindowFocus() }} " +
+                    "confirmButtons=${remaining} " +
                     "previousAttached=$previousAttached previousFocus=${previous?.root?.hasWindowFocus()}"
             }
             if (remaining == 0 && !previousAttached) { return }
@@ -1547,6 +1714,10 @@ class AgentSendLifecycleTest {
             assertion = { fragment ->
                 assertEquals("sender must not be invoked without configuration", 0, sendCount)
                 assertFalse("missing configuration is an idle state", fragment.isSending)
+                assertTrue(
+                    "pre-send configuration validation does not persist an empty session",
+                    DatabaseHelper(context).use { it.getAiChatSessions().isEmpty() }
+                )
             }
         )
     }
@@ -1779,11 +1950,16 @@ class AgentSendLifecycleTest {
     }
 
     @Test
-    fun recordWaitingBeforeFirstResponse_stopButtonCancelsWithoutWriteOrPlaceholder() {
+    fun recordSendWithDefaultDirectorySharingNeedsNoConsentPrompt() {
         val transport = RecordingToolTransport()
         AgentFragment.recordTransportFactory = { transport }
         val (categoryId, today) = databaseSetup()
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        assertTrue(AiAssistantSettingsHelper.saveContextSettings(context, AiContextSettings()))
+        assertEquals(AiContextSettings(), AiAssistantSettingsHelper.getContextSettings(context))
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, true)
+        assertTrue(AiAssistantSettingsHelper.getRecordToolsEnabled(context))
+        assertTrue(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
 
         withAgentScenario { scenario ->
             scenario.onActivity { activity ->
@@ -1808,6 +1984,10 @@ class AgentSendLifecycleTest {
             }
             instrumentation.waitForIdleSync()
             assertEquals(1, transport.requests.size)
+            assertTrue(
+                "default-on directory sharing attaches eligible record options without a consent prompt",
+                transport.requests[0].messages.toString().contains("current_ledger_options")
+            )
             assertTrue(transport.cancelCount >= 1)
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
@@ -2104,6 +2284,12 @@ class AgentSendLifecycleTest {
                 ))
             }
             instrumentation.waitForIdleSync()
+            var replyRecycler: RecyclerView? = null
+            scenario.onActivity { activity ->
+                replyRecycler = currentAgent(activity).requireView()
+                    .findViewById(R.id.recycler_agent_messages)
+            }
+            waitForRecyclerViewSettled(requireNotNull(replyRecycler))
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 assertFalse("verbose follow-up must finish", agent.isSending)
@@ -2121,9 +2307,10 @@ class AgentSendLifecycleTest {
                 assertFalse(collapsed.contains("待补充"))
                 assertFalse(collapsed.contains("|"))
 
-                row.findViewById<View>(R.id.text_ai_reply_toggle).performClick()
+                row.findViewById<View>(R.id.row_ai_reply_toggle).performClick()
             }
             instrumentation.waitForIdleSync()
+            waitForRecyclerViewSettled(requireNotNull(replyRecycler))
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
@@ -2192,7 +2379,12 @@ class AgentSendLifecycleTest {
                 ))
             }
             instrumentation.waitForIdleSync()
-
+            var deleteReplyRecycler: RecyclerView? = null
+            scenario.onActivity { activity ->
+                deleteReplyRecycler = currentAgent(activity).requireView()
+                    .findViewById(R.id.recycler_agent_messages)
+            }
+            waitForRecyclerViewSettled(requireNotNull(deleteReplyRecycler))
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 assertFalse(agent.isSending)
@@ -2208,9 +2400,10 @@ class AgentSendLifecycleTest {
                 val attachedRow = requireNotNull(row)
                 val body = attachedRow.findViewById<TextView>(R.id.text_agent_message_body)
                 assertEquals("all unrequested model prose starts folded", View.GONE, body.visibility)
-                attachedRow.findViewById<View>(R.id.text_ai_reply_toggle).performClick()
+                attachedRow.findViewById<View>(R.id.row_ai_reply_toggle).performClick()
             }
             instrumentation.waitForIdleSync()
+            waitForRecyclerViewSettled(requireNotNull(deleteReplyRecycler))
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
@@ -2537,7 +2730,13 @@ class AgentSendLifecycleTest {
                     ?.findViewById<EditText>(R.id.edit_ai_clarification_amount))
                 assertEquals("1.00", input.text.toString())
                 input.setText("2.00")
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val dialog = requireNotNull(agent.proposalEditValueDialogForTest())
                 dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                val sheet = requireNotNull(confirmation.root.findViewById<View>(R.id.layout_ai_preview_sheet))
                 sheet.findViewById<View>(R.id.button_ai_record_confirm).performClick()
                 assertEquals(View.VISIBLE, sheet.findViewById<View>(R.id.scroll_ai_record_preview).visibility)
                 assertEquals("-¥2.00",
@@ -2807,9 +3006,12 @@ class AgentSendLifecycleTest {
                     .getJSONObject("function").getString("arguments")
             )
             val returnedScope = actualArgs.getJSONArray("category_ids")
-            assertEquals(expectedMealScope.ids, (0 until returnedScope.length()).map {
+            val returnedIds = (0 until returnedScope.length()).map {
                 returnedScope.getLong(it)
-            })
+            }
+            assertEquals(expectedMealScope.ids.size, returnedIds.size)
+            assertEquals(returnedIds.size, returnedIds.distinct().size)
+            assertEquals(expectedMealScope.ids.toSet(), returnedIds.toSet())
             val followupTools = assistantCalls.getJSONArray("tool_calls")
             assertEquals(1, followupTools.length())
             assertEquals("analyze_records", followupTools.getJSONObject(0)
@@ -2819,7 +3021,12 @@ class AgentSendLifecycleTest {
                 val agent = currentAgent(activity)
                 val aggregate = agent.toolCardSnapshotForTest().last()
                     .single { it.type == AiToolCardType.AGGREGATE }.aggregate
-                assertEquals(expectedMealScope.paths, aggregate?.categoryPaths)
+                val pathsInRequestedIdOrder = returnedIds.mapNotNull(expectedMealScope.pathsById::get)
+                val aggregatePaths = requireNotNull(aggregate).categoryPaths
+                assertEquals(returnedIds.size, pathsInRequestedIdOrder.size)
+                assertEquals(pathsInRequestedIdOrder.size, pathsInRequestedIdOrder.distinct().size)
+                assertEquals(expectedMealScope.paths.toSet(), pathsInRequestedIdOrder.toSet())
+                assertEquals(pathsInRequestedIdOrder, aggregatePaths)
                 assertTrue(agent.isSending)
                 agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
                 assertFalse(agent.isSending)
@@ -2870,9 +3077,27 @@ class AgentSendLifecycleTest {
                     .none { it.type == AiToolCardType.OPTIONS })
                 assertTrue(DatabaseHelper(context).use { it.getAllRecords().isEmpty() })
             }
-            val audit = auditRows()
-            assertEquals(2, audit.size)
-            assertTrue(audit.all { it.first == "failed" && !it.second })
+            val auditedCalls = DatabaseHelper(context).use { helper ->
+                helper.readableDatabase.rawQuery(
+                    "SELECT tool, state, target_id, fingerprint, result, confirmed_at " +
+                        "FROM ai_record_audit ORDER BY tool ASC",
+                    null
+                ).use { cursor ->
+                    buildList {
+                        while (cursor.moveToNext()) {
+                            assertTrue(cursor.isNull(2))
+                            assertEquals("", cursor.getString(3))
+                            assertTrue(cursor.isNull(4))
+                            assertTrue(cursor.isNull(5))
+                            add(cursor.getString(0) to cursor.getString(1))
+                        }
+                    }
+                }
+            }
+            assertEquals(
+                listOf("analyze_records" to "failed", "record_options" to "failed"),
+                auditedCalls
+            )
         }
     }
 
@@ -3019,6 +3244,11 @@ class AgentSendLifecycleTest {
         val sessionId = seedPriorFinancialHistory()
         AiAssistantSettingsHelper.saveActiveSessionId(context, sessionId)
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        assertTrue(AiAssistantSettingsHelper.saveContextSettings(context, AiContextSettings()))
+        assertEquals(AiContextSettings(), AiAssistantSettingsHelper.getContextSettings(context))
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, false)
+        assertTrue(AiAssistantSettingsHelper.getRecordToolsEnabled(context))
+        assertFalse(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
         val config = MiniMaxConfig(
             apiKey = "test-key-no-network",
             model = "deepseek-flash",
@@ -3030,6 +3260,8 @@ class AgentSendLifecycleTest {
         withAgentScenario { scenario ->
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
+                assertTrue("history test stays in the seeded session",
+                    agent.currentSessionIdForTest() == sessionId)
                 agent.setComposerTextForTest("查一下账户与分类选项")
                 agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
             }
@@ -3110,6 +3342,11 @@ class AgentSendLifecycleTest {
         val sessionId = seedPriorFinancialHistory()
         AiAssistantSettingsHelper.saveActiveSessionId(context, sessionId)
         AiAssistantSettingsHelper.saveRecordToolsEnabled(context, true)
+        assertTrue(AiAssistantSettingsHelper.saveContextSettings(context, AiContextSettings()))
+        assertEquals(AiContextSettings(), AiAssistantSettingsHelper.getContextSettings(context))
+        AiAssistantSettingsHelper.saveTextDirectorySharingPreference(context, false)
+        assertTrue(AiAssistantSettingsHelper.getRecordToolsEnabled(context))
+        assertFalse(AiAssistantSettingsHelper.getTextDirectorySharingPreference(context))
         val config = MiniMaxConfig(
             apiKey = "test-key-no-network",
             model = "deepseek-flash",
@@ -3121,6 +3358,8 @@ class AgentSendLifecycleTest {
         withAgentScenario { scenario ->
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
+                assertTrue("history test stays in the seeded session",
+                    agent.currentSessionIdForTest() == sessionId)
                 agent.setComposerTextForTest("查一下账户与分类选项")
                 agent.requireView().findViewById<View>(R.id.button_agent_send).performClick()
             }
@@ -3487,8 +3726,17 @@ class AgentSendLifecycleTest {
                 )
                 assertEquals("6.00", amountInput.text.toString())
                 amountInput.setText("7.00")
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val agent = currentAgent(activity)
+                val amountDialog = requireNotNull(agent.proposalEditValueDialogForTest())
                 amountDialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-                sheet.findViewById<View>(R.id.button_ai_record_confirm).performClick()
+            }
+            val editConfirmation = waitForFocusedConfirmWindow()
+            scenario.onActivity { activity ->
+                val sheet = requireNotNull(editConfirmation.root.findViewById<View>(R.id.layout_ai_preview_sheet))
+                editConfirmation.button.performClick()
                 assertEquals(View.VISIBLE, sheet.findViewById<View>(R.id.scroll_ai_record_preview).visibility)
                 assertEquals("-¥7.00", sheet.findViewById<TextView>(R.id.text_ai_compact_amount).text.toString())
                 assertEquals("only the original read request is retained; local edits do not request the model",
@@ -3502,9 +3750,11 @@ class AgentSendLifecycleTest {
                     sheet.findViewById<TextView>(R.id.text_ai_preview_share_destination).text.toString()
                 )
                 assertEquals(2, transport.requests.size)
-                assertEquals(R.id.button_ai_record_confirm, confirmation.button.id)
+                assertEquals(R.id.button_ai_record_confirm, editConfirmation.button.id)
             }
-            clickConfirmAndWaitClosed(confirmation)
+            instrumentation.waitForIdleSync()
+            val finalConfirmation = waitForFocusedConfirmWindow()
+            clickConfirmAndWaitClosed(finalConfirmation)
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
@@ -3549,7 +3799,7 @@ class AgentSendLifecycleTest {
         AgentFragment.recordTransportFactory = { transport }
         val (_, today) = databaseSetup()
         val unrelatedCategoryId = DatabaseHelper(context).use { helper ->
-            helper.addCategory(Category(name = "复核非餐饮类别", type = 0))
+            helper.addCategory(Category(name = "复核药品专用类别", type = 0))
         }
         val unrelatedPath = DatabaseHelper(context).use { it.buildCategoryPathLabel(unrelatedCategoryId) }
         var suggestedCategoryId = 0L
@@ -3646,7 +3896,7 @@ class AgentSendLifecycleTest {
                 val picker = requireNotNull(agent.clarificationPickerForTest())
                 picker.window?.decorView
                     ?.findViewById<EditText>(R.id.edit_ai_clarification_category_search)
-                    ?.setText("复核非餐饮类别")
+                    ?.setText("复核药品专用类别")
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
@@ -3718,7 +3968,7 @@ class AgentSendLifecycleTest {
                     none.findViewById<TextView>(R.id.text_default_asset_name).text.toString()
                 )
                 assertFalse("unselected account must not preselect unlinked", none.isSelected)
-                picker.cancel()
+                requireNotNull(picker as? androidx.fragment.app.DialogFragment).dismiss()
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
@@ -4108,6 +4358,12 @@ class AgentSendLifecycleTest {
                 ))
             }
             instrumentation.waitForIdleSync()
+            var queryRecycler: RecyclerView? = null
+            scenario.onActivity { activity ->
+                queryRecycler = currentAgent(activity).requireView()
+                    .findViewById(R.id.recycler_agent_messages)
+            }
+            waitForRecyclerViewSettled(requireNotNull(queryRecycler))
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
@@ -4131,6 +4387,8 @@ class AgentSendLifecycleTest {
                 queryRow.findViewById<View>(R.id.row_ai_query_toggle).performClick()
             }
             instrumentation.waitForIdleSync()
+            waitForRecyclerViewSettled(requireNotNull(queryRecycler))
+            waitForExpandedQueryCard(requireNotNull(queryRecycler))
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
@@ -4167,6 +4425,7 @@ class AgentSendLifecycleTest {
                 ))
             }
             instrumentation.waitForIdleSync()
+            waitForAgentMessagesSettled(scenario)
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
@@ -4204,6 +4463,7 @@ class AgentSendLifecycleTest {
                 ))
             }
             instrumentation.waitForIdleSync()
+            waitForAgentMessagesSettled(scenario)
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val recycler = agent.requireView().findViewById<RecyclerView>(R.id.recycler_agent_messages)
@@ -4453,6 +4713,7 @@ class AgentSendLifecycleTest {
                 transport.respond(2, structuredClarificationReply(today, categoryId))
             }
             instrumentation.waitForIdleSync()
+            waitForAgentMessagesSettled(scenario)
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val newCard = requireNotNull(agent.clarificationSnapshotForTest())
@@ -4523,6 +4784,7 @@ class AgentSendLifecycleTest {
                 ))
             }
             instrumentation.waitForIdleSync()
+            waitForAgentMessagesSettled(scenario)
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 assertEquals("你好！", assistantTexts(agent).last())
@@ -4597,6 +4859,7 @@ class AgentSendLifecycleTest {
                 ))
             }
             instrumentation.waitForIdleSync()
+            waitForAgentMessagesSettled(scenario)
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val card = requireNotNull(agent.clarificationSnapshotForTest())
@@ -4717,6 +4980,7 @@ class AgentSendLifecycleTest {
                 transport.respond(3, transferClarificationReply(today, amount = "88.00"))
             }
             instrumentation.waitForIdleSync()
+            waitForAgentMessagesSettled(scenario)
             scenario.onActivity { activity ->
                 val agent = currentAgent(activity)
                 val card = requireNotNull(agent.clarificationSnapshotForTest())

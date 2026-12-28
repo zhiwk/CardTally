@@ -84,6 +84,27 @@ object LanguageHelper {
         return Locale.forLanguageTag(getCurrentLanguageTag(context))
     }
 
+    /**
+     * Locale used only by statistics date labels. Unlike the app-wide language locale, this
+     * preserves a system region (and follows any system language) when no app language was chosen.
+     */
+    fun getStatisticsDateLocale(context: Context): Locale {
+        return Locale.forLanguageTag(
+            resolveStatisticsDateLocaleTag(savedLanguage(context), systemLanguage(context))
+        )
+    }
+
+    internal fun resolveStatisticsDateLocaleTag(saved: String?, system: String): String {
+        val systemLocale = Locale.forLanguageTag(system)
+        val explicit = saved?.takeIf { it.isNotBlank() } ?: return systemLocale.toLanguageTag()
+        val explicitLocale = Locale.forLanguageTag(normalizeLanguageTag(explicit))
+        return if (systemLocale.language.equals(explicitLocale.language, ignoreCase = true)) {
+            systemLocale.toLanguageTag()
+        } else {
+            explicitLocale.toLanguageTag()
+        }
+    }
+
     fun getLanguageDisplayNameResId(languageTag: String): Int {
         return when (normalizeLanguageTag(languageTag)) {
             LANGUAGE_ENGLISH -> R.string.language_option_english

@@ -49,6 +49,11 @@ internal class DatabaseSchemaUpgradeManager(
             return
         }
 
+        upgradePreservingData(db, oldVersion)
+    }
+
+    /** Applies the supported, non-destructive schema migrations without the verification reset. */
+    internal fun upgradePreservingData(db: SQLiteDatabase, oldVersion: Int) {
         // Daily data is retained. Its supported upgrade path adds the later safe
         // columns/tables and performance indices without resetting financial rows.
         if (oldVersion < 33) {

@@ -119,9 +119,34 @@ class ScreenStateBundleTest {
     }
 
     @Test
+    fun ledger_restoresMonthPeriodAnchor() {
+        val state = LedgerScreenState(
+            view = LedgerViewState.STATISTICS_EXPENSE,
+            statisticsType = StatisticsType.EXPENSE,
+            periodPreset = PeriodPreset.MONTH,
+            customStartDate = null,
+            customEndDate = null,
+            chartMode = ChartMode.PIE,
+            detailsScrollPosition = 0,
+            detailsScrollOffset = 0,
+            statisticsScrollPosition = 0,
+            statisticsScrollOffset = 0,
+            openFilterSurface = FilterSurface.NONE,
+            periodAnchor = "2026-08-01"
+        )
+        val bundle = Bundle()
+
+        state.writeTo(bundle)
+
+        assertEquals(state, LedgerScreenState.readFrom(Bundle(bundle), LedgerViewState.DETAILS))
+    }
+
+    @Test
     fun agent_roundTripsComposerSessionDrawerAndBothScrollPositions() {
         // Given: configured Agent state with local draft text
-        val state = AgentScreenState(8L, "unsent draft", true, 12, 5, 2, 7)
+        val state = AgentScreenState(
+            -8L, "unsent draft", true, 12, 5, 2, 7, isTransientSession = true
+        )
         val bundle = Bundle()
 
         // When: process-style state is restored

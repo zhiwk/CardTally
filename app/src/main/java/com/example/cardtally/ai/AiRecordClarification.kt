@@ -34,6 +34,15 @@ internal object RecordClarificationProtocol {
         val malformed: Boolean
     )
 
+    enum class VisionSuggestionFailure {
+        NO_RESPONSE, FENCE, JSON, FIELDS, AMOUNT, DATE
+    }
+
+    sealed interface VisionSuggestionResult {
+        data class Success(val draft: Draft) : VisionSuggestionResult
+        data class Failure(val reason: VisionSuggestionFailure) : VisionSuggestionResult
+    }
+
     private data class Extraction(
         val keptLines: List<String>,
         val bodies: List<String>,
@@ -116,49 +125,105 @@ internal object RecordClarificationProtocol {
         content: String,
         resolveCategoryChoice: ((String, Int) -> Long?)? = null,
         resolveAccountChoice: ((String, Int, String?) -> Long?)? = null
-    ): Draft? {
+    ): Draft? = when (
+        val result = parseVisionSuggestionResult(
+            content,
+            allowDirectoryChoices = resolveCategoryChoice != null || resolveAccountChoice != null,
+            resolveCategoryChoice = resolveCategoryChoice,
+            resolveAccountChoice = resolveAccountChoice
+        )
+    ) {
+        is VisionSuggestionResult.Success -> result.draft
+        is VisionSuggestionResult.Failure -> null
+    }
+
+    /** Parses once and returns only a fixed local failure category, never response content. */
+    fun parseVisionSuggestionResult(
+        content: String,
+        allowDirectoryChoices: Boolean = false,
+        resolveCategoryChoice: ((String, Int) -> Long?)? = null,
+        resolveAccountChoice: ((String, Int, String?) -> Long?)? = null
+    ): VisionSuggestionResult {
+        if (content.isBlank()) {
+            return VisionSuggestionResult.Failure(VisionSuggestionFailure.NO_RESPONSE)
+        }
         val extraction = extractExplicit(content)
         if (!extraction.hadMarker || extraction.unclosed || extraction.bodies.size != 1 ||
             extraction.keptLines.any { it.isNotBlank() }
-        ) return null
+        ) return VisionSuggestionResult.Failure(VisionSuggestionFailure.FENCE)
         val obj = try {
             JSONObject(extraction.bodies.single().trim())
         } catch (_: Exception) {
-            return null
+            return VisionSuggestionResult.Failure(VisionSuggestionFailure.JSON)
         }
         val allowedKeys = setOf(
             "version", "action", "type", "date", "category_hint", "description", "amount",
             "amount_hint", "amount_approximate", "payment_hint",
             "category_choice", "account_choice", "account_evidence"
         )
-        if (obj.keys().asSequence().any { it !in allowedKeys }) return null
-        val type = jsonInt(obj, "type")?.takeIf { it == 0 || it == 1 } ?: return null
+        if (obj.keys().asSequence().any { it !in allowedKeys }) {
+            return VisionSuggestionResult.Failure(VisionSuggestionFailure.FIELDS)
+        }
+        if (!allowDirectoryChoices &&
+            setOf("category_choice", "account_choice", "account_evidence").any { obj.has(it) }
+        ) return VisionSuggestionResult.Failure(VisionSuggestionFailure.FIELDS)
+        if (jsonInt(obj, "version") != 1 || obj.optString("action") != "create_record") {
+            return VisionSuggestionResult.Failure(VisionSuggestionFailure.FIELDS)
+        }
+        val type = jsonInt(obj, "type")?.takeIf { it == 0 || it == 1 }
+            ?: return VisionSuggestionResult.Failure(VisionSuggestionFailure.FIELDS)
         for (key in setOf(
             "date", "category_hint", "description", "amount", "amount_hint", "payment_hint",
             "category_choice", "account_choice", "account_evidence"
         )) {
-            if (obj.has(key) && !obj.isNull(key) && obj.opt(key) !is String) return null
+            if (obj.has(key) && !obj.isNull(key) && obj.opt(key) !is String) {
+                val reason = when (key) {
+                    "date" -> VisionSuggestionFailure.DATE
+                    "amount", "amount_hint" -> VisionSuggestionFailure.AMOUNT
+                    else -> VisionSuggestionFailure.FIELDS
+                }
+                return VisionSuggestionResult.Failure(reason)
+            }
         }
         val description = obj.opt("description") as? String
         val categoryHint = obj.opt("category_hint") as? String
         val paymentHint = obj.opt("payment_hint") as? String
         val categoryChoice = (obj.opt("category_choice") as? String)
-            ?.takeIf { it.isNotBlank() && it.length <= 64 }
+            ?.takeIf { it.isNotBlank() }
         val accountChoice = (obj.opt("account_choice") as? String)
-            ?.takeIf { it.isNotBlank() && it.length <= 64 }
+            ?.takeIf { it.isNotBlank() }
         val accountEvidence = (obj.opt("account_evidence") as? String)
-            ?.takeIf { it.isNotBlank() && it.length <= 160 }
-        if (description != null && description.length > 160) return null
-        if (categoryHint != null && categoryHint.length > 64) return null
-        if (paymentHint != null && paymentHint.length > 24) return null
-        if (obj.has("amount_approximate") && obj.opt("amount_approximate") !is Boolean) return null
-        val draft = parseDraft(obj.toString()) ?: return null
-        if (draft.type != type) return null
+            ?.takeIf { it.isNotBlank() }
+        if ((description?.length ?: 0) > 160 ||
+            (categoryHint?.length ?: 0) > 64 ||
+            (paymentHint?.length ?: 0) > 24 ||
+            (categoryChoice?.length ?: 0) > 64 ||
+            (accountChoice?.length ?: 0) > 64 ||
+            (accountEvidence?.length ?: 0) > 160 ||
+            (obj.has("amount_approximate") && obj.opt("amount_approximate") !is Boolean)
+        ) return VisionSuggestionResult.Failure(VisionSuggestionFailure.FIELDS)
+
         val rawDate = (obj.opt("date") as? String)?.trim().orEmpty()
-        if (rawDate.isNotEmpty() && draft.date == null) return null
-        return draft.copy(
-            categoryId = categoryChoice?.let { resolveCategoryChoice?.invoke(it, type) },
-            assetId = accountChoice?.let { resolveAccountChoice?.invoke(it, type, accountEvidence) }
+        val date = rawDate.takeIf { it.isNotEmpty() }
+        if (date != null && !AiRecordEngine.validDate(date)) {
+            return VisionSuggestionResult.Failure(VisionSuggestionFailure.DATE)
+        }
+        val money = parseMoneyFields(obj)
+            ?: return VisionSuggestionResult.Failure(VisionSuggestionFailure.AMOUNT)
+        return VisionSuggestionResult.Success(
+            Draft(
+                type = type,
+                date = date,
+                categoryHint = categoryHint?.trim()?.replace(whitespace, " ")
+                    ?.takeIf { it.isNotEmpty() },
+                description = description?.trim()?.takeIf { it.isNotEmpty() },
+                amount = money.amount,
+                amountHint = money.amountHint,
+                paymentHint = paymentHint?.trim()?.replace(whitespace, " ")
+                    ?.takeIf { it.isNotEmpty() },
+                categoryId = categoryChoice?.let { resolveCategoryChoice?.invoke(it, type) },
+                assetId = accountChoice?.let { resolveAccountChoice?.invoke(it, type, accountEvidence) }
+            )
         )
     }
 

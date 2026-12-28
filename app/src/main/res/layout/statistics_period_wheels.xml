@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="168dp"
+    android:layout_marginTop="8dp">
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/period_wheel_item_height"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_statistics_period_wheel_selected" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="160dp"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <com.example.cardtally.view.StatisticsPeriodWheelRecyclerView
+            android:id="@+id/picker_year"
+            android:layout_width="120dp"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/statistics_pick_year"
+            android:nestedScrollingEnabled="false"
+            android:overScrollMode="never"
+            android:scrollbars="none" />
+
+        <com.example.cardtally.view.StatisticsPeriodWheelRecyclerView
+            android:id="@+id/picker_month"
+            android:layout_width="120dp"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/statistics_pick_month"
+            android:nestedScrollingEnabled="false"
+            android:overScrollMode="never"
+            android:scrollbars="none" />
+    </LinearLayout>
+</FrameLayout>

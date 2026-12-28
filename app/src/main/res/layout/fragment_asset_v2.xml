@@ -43,9 +43,9 @@
                     android:layout_marginEnd="8dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/ledger_book_switch_content_description"
-                    android:padding="8dp"
-                    android:src="@drawable/ic_book"
-                    app:tint="@color/onSurface_light" />
+                    android:padding="10dp"
+                    android:src="@drawable/tabler_book"
+                    app:tint="?attr/colorOnSurface" />
                 <ImageButton
                     android:id="@+id/btn_archive"
                     android:layout_width="40dp"

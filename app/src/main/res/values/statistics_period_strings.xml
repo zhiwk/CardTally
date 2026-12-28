@@ -2,4 +2,18 @@
 <resources>
     <string name="statistics_period_sheet_hint">选择开始和结束日期；未选择日期或重置后表示全部记录。</string>
     <string name="statistics_period_reset_all">重置为全部记录</string>
+    <string name="statistics_previous_period">上一周期</string>
+    <string name="statistics_next_period">下一周期</string>
+    <string name="statistics_all_time">全部周期</string>
+    <string name="statistics_pick_year">选择年份</string>
+    <string name="statistics_pick_month">选择月份</string>
+    <string name="statistics_pick_week_hint">点选任意一天，选中所在整周</string>
+    <string name="statistics_year_pattern">yyyy年</string>
+    <string name="statistics_month_pattern">yyyy年M月</string>
+    <string name="statistics_date_pattern">yyyy年M月d日</string>
+    <string name="statistics_short_date_pattern">M月d日</string>
+    <string name="statistics_year_number">%1$d年</string>
+    <string name="statistics_year_accessibility">年份 %1$d</string>
+    <string name="statistics_month_accessibility">月份 %1$d</string>
+    <string name="statistics_month_number">%1$d月</string>
 </resources>

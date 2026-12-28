@@ -55,7 +55,10 @@ class DatabaseHelperLedgerArchiveTest {
             assertNotNull(helper.getArchivedLedgers().single().archivedAt)
             assertFalse("archived ledgers cannot be permanently deleted", helper.deleteLedgers(setOf(ledgerId)))
             assertEquals(1, helper.getLedgerRecordCount(ledgerId))
-            assertEquals(ledgerId, helper.getAiChatSessionById(sessionId)?.ledgerId)
+            assertEquals(
+                ledgerId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(sessionId)).ledgerId
+            )
             assertEquals(firstId, helper.getCurrentLedger()?.id)
             assertEquals(0, recurringInt(enabledTaskId, "enabled"))
             assertEquals(1, recurringInt(enabledTaskId, "archive_was_enabled"))
@@ -69,7 +72,10 @@ class DatabaseHelperLedgerArchiveTest {
             assertTrue(helper.restoreLedger(ledgerId))
             assertNull(helper.getLedgers().first { it.id == ledgerId }.archivedAt)
             assertEquals(1, helper.getLedgerRecordCount(ledgerId))
-            assertEquals(ledgerId, helper.getAiChatSessionById(sessionId)?.ledgerId)
+            assertEquals(
+                ledgerId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(sessionId)).ledgerId
+            )
             assertEquals(1, recurringInt(enabledTaskId, "enabled"))
             assertEquals(0, recurringInt(disabledTaskId, "enabled"))
             assertEquals(-1, recurringIntOrNull(disabledTaskId, "archive_was_enabled"))
@@ -126,7 +132,7 @@ class DatabaseHelperLedgerArchiveTest {
                     expectedRecurringCounts = mapOf(firstId to 1, secondId to 1)
                 )
             )
-            assertEquals(setOf(firstId, secondId), helper.getLedgers().map { it.id }.toSet())
+            assertEquals(setOf(retainedId, firstId, secondId), helper.getLedgers().map { it.id }.toSet())
             assertTrue(helper.getArchivedLedgers().isEmpty())
             assertEquals(1, recurringInt(enabledTask, "enabled"))
 
@@ -141,8 +147,14 @@ class DatabaseHelperLedgerArchiveTest {
             assertEquals(setOf(firstId, secondId), helper.getArchivedLedgers().map { it.id }.toSet())
             assertEquals(1, helper.getLedgerRecordCount(firstId))
             assertEquals(1, helper.getLedgerRecordCount(secondId))
-            assertEquals(firstId, helper.getAiChatSessionById(firstSession)?.ledgerId)
-            assertEquals(secondId, helper.getAiChatSessionById(secondSession)?.ledgerId)
+            assertEquals(
+                firstId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(firstSession)).ledgerId
+            )
+            assertEquals(
+                secondId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(secondSession)).ledgerId
+            )
             assertEquals(0, recurringInt(enabledTask, "enabled"))
             assertEquals(1, recurringInt(enabledTask, "archive_was_enabled"))
             assertEquals(0, recurringInt(disabledTask, "enabled"))
@@ -153,8 +165,14 @@ class DatabaseHelperLedgerArchiveTest {
             assertTrue(helper.restoreLedger(secondId))
             assertEquals(1, recurringInt(enabledTask, "enabled"))
             assertEquals(0, recurringInt(disabledTask, "enabled"))
-            assertEquals(firstId, helper.getAiChatSessionById(firstSession)?.ledgerId)
-            assertEquals(secondId, helper.getAiChatSessionById(secondSession)?.ledgerId)
+            assertEquals(
+                firstId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(firstSession)).ledgerId
+            )
+            assertEquals(
+                secondId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(secondSession)).ledgerId
+            )
         } finally {
             firstScoped.close()
             secondScoped.close()
@@ -200,7 +218,10 @@ class DatabaseHelperLedgerArchiveTest {
             )
             assertEquals(1, helper.getLedgerRecordCount(firstId))
             assertEquals(1, helper.getLedgerRecordCount(secondId))
-            assertEquals(firstId, helper.getAiChatSessionById(sessionId)?.ledgerId)
+            assertEquals(
+                firstId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(sessionId)).ledgerId
+            )
             assertEquals(1, recurringInt(firstTask, "enabled"))
             assertEquals(1, recurringInt(secondTask, "enabled"))
 
@@ -215,8 +236,12 @@ class DatabaseHelperLedgerArchiveTest {
             assertEquals(0, helper.getLedgerRecordCount(firstId))
             assertEquals(0, helper.getLedgerRecordCount(secondId))
             assertEquals(balanceBeforeDelete, helper.getAllAssets().single { it.id == assetId }.amount, 0.0)
-            assertNotNull("AI conversation survives deletion", helper.getAiChatSessionById(sessionId))
-            assertNull(helper.getAiChatSessionById(sessionId)?.ledgerId)
+            val survivingSession = helper.getAiChatSessionAcrossLedgers(sessionId)
+            assertNotNull("AI conversation survives deletion", survivingSession)
+            assertNull(
+                "deleted ledger attribution is cleared",
+                survivingSession?.ledgerId
+            )
             assertEquals(0, recurringInt(firstTask, "enabled"))
             assertEquals(0, recurringInt(secondTask, "enabled"))
         } finally {
@@ -253,7 +278,10 @@ class DatabaseHelperLedgerArchiveTest {
             assertEquals(1, helper.getLedgerRecordCount(secondSourceId))
             assertEquals(firstSourceId.toInt(), recurringInt(firstTask, "ledger_id"))
             assertEquals(secondSourceId.toInt(), recurringInt(secondTask, "ledger_id"))
-            assertEquals(firstSourceId, helper.getAiChatSessionById(sessionId)?.ledgerId)
+            assertEquals(
+                firstSourceId,
+                requireNotNull(helper.getAiChatSessionAcrossLedgers(sessionId)).ledgerId
+            )
 
             assertTrue(
                 helper.mergeLedgersInto(
@@ -267,7 +295,9 @@ class DatabaseHelperLedgerArchiveTest {
             assertEquals(2, helper.getLedgerRecordCount(targetId))
             assertEquals(targetId.toInt(), recurringInt(firstTask, "ledger_id"))
             assertEquals(targetId.toInt(), recurringInt(secondTask, "ledger_id"))
-            assertNull(helper.getAiChatSessionById(sessionId)?.ledgerId)
+            val mergedSession = helper.getAiChatSessionAcrossLedgers(sessionId)
+            assertNotNull("AI conversation survives merge", mergedSession)
+            assertNull("merged source ledger attribution is cleared", mergedSession?.ledgerId)
         } finally {
             firstScoped.close()
             secondScoped.close()
@@ -383,7 +413,7 @@ class DatabaseHelperLedgerArchiveTest {
         assertTrue(helper.getLedgers().any { it.id == firstDeletedId })
         assertTrue(helper.getLedgers().any { it.id == secondDeletedId })
         assertEquals(1, helper.getLedgerRecordCount(firstDeletedId))
-        assertEquals(1, helper.getLedgerRecordCount(secondDeletedId))
+        assertEquals(2, helper.getLedgerRecordCount(secondDeletedId))
         assertEquals(2, helper.getLedgerRecordCount(retainedId))
         helper.writableDatabase.insertOrThrow(
             "ledger_asset_policy",

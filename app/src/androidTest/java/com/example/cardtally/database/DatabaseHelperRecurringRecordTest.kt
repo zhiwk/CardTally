@@ -322,10 +322,18 @@ class DatabaseHelperRecurringRecordTest {
                     listOf("2026-09-18", "2026-09-19", "2026-09-20"),
                     scoped.getAllRecords().map { it.date }.sorted()
                 )
-                assertEquals(65.0, scoped.getAllAssets().single().amount, 0.0)
+                assertEquals(
+                    65.0,
+                    scoped.getAllAssets().single { it.id == sharedAsset }.amount,
+                    0.0
+                )
             }
             DatabaseHelper(context, mainLedgerId).use { scoped ->
-                assertEquals(90.0, scoped.getAllAssets().single().amount, 0.0)
+                assertEquals(
+                    90.0,
+                    scoped.getAllAssets().single { it.id == mainAsset }.amount,
+                    0.0
+                )
             }
         } finally {
             threads.shutdownNow()

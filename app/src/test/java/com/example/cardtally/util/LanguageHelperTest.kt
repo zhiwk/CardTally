@@ -24,6 +24,21 @@ class LanguageHelperTest {
     }
 
     @Test
+    fun statisticsDateLocale_withoutExplicitChoiceFollowsCompleteSystemLocale() {
+        assertEquals("en-US", LanguageHelper.resolveStatisticsDateLocaleTag(null, "en-US"))
+        assertEquals("en-GB", LanguageHelper.resolveStatisticsDateLocaleTag("", "en-GB"))
+        assertEquals("ja-JP", LanguageHelper.resolveStatisticsDateLocaleTag(null, "ja-JP"))
+    }
+
+    @Test
+    fun statisticsDateLocale_explicitChoiceKeepsMatchingSystemRegionOnly() {
+        assertEquals("en-GB", LanguageHelper.resolveStatisticsDateLocaleTag("en", "en-GB"))
+        assertEquals("en", LanguageHelper.resolveStatisticsDateLocaleTag("en", "zh-TW"))
+        assertEquals("zh-TW", LanguageHelper.resolveStatisticsDateLocaleTag("zh-CN", "zh-TW"))
+        assertEquals("zh-CN", LanguageHelper.resolveStatisticsDateLocaleTag("zh-CN", "ja-JP"))
+    }
+
+    @Test
     fun normalizeLanguageTag_mapsEnglishVariantsToEnglish() {
         assertEquals(LanguageHelper.LANGUAGE_ENGLISH, LanguageHelper.normalizeLanguageTag("en-US"))
     }

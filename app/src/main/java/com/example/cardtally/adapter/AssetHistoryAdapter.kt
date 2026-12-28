@@ -113,7 +113,7 @@ class AssetHistoryAdapter(
             return
         }
         when (val row = requireContentRowAt(position)) {
-            is Row.Header -> (holder as DateGroupAdapter.DateHeaderViewHolder).bind(row.group)
+            is Row.Header -> (holder as DateGroupAdapter.DateHeaderViewHolder).bind(row.group, showTotals = true)
             is Row.Item -> when (val entry = row.entry) {
                 is AssetHistoryEntry.Bill -> {
                     val recordHolder = holder as DateGroupAdapter.RecordViewHolder

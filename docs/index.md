@@ -22,6 +22,7 @@
 | [偏好设置、启动与返回](task/preferences.md) | `SettingsFragment` | light-ux-preference-state-contract；DESIGN / Startup destination preference |
 | [记一笔、编辑与页内新增分类](task/records.md) | `AddRecordFragment` | business_rules §9–11；optional-record-assets |
 | [重复记账与改期](task/recurring.md) | `RecurringRecordEditFragment` | business_rules §13；备份模块 |
+| [搜索结果与排序分页](task/search.md) | `SearchFragment` | business_rules §5；搜索金额排序与完整日期组游标 |
 | [构建、安装、测试与真机截图](task/verification.md) | `app/build.gradle` | AGENTS / 构建、测试与运营安全；串行验证指南 / 执行授权 |
 | [视觉规范](../DESIGN.md) | 对应 Fragment、layout 与 values | 分册索引 → 相关组件或页面 |
 | [产品方向与信息架构](../AGENTS.md#opc-工作方式) | MainActivity、目标页面 | requirements/plans 中对应计划与 IA |

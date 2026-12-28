@@ -12,6 +12,7 @@ internal class RecordWriteRepository(
     private val currentLedgerId: () -> Long,
     private val validateRecord: (SQLiteDatabase, Record, Set<Long>) -> Unit,
     private val findRecord: (SQLiteDatabase, Long) -> Record?,
+    private val findRecordForDeletion: (SQLiteDatabase, Long) -> Record?,
     private val recordFromCursor: (android.database.Cursor) -> Record,
     private val recordValues: (Record) -> ContentValues,
     private val undoValues: (Record, DatabaseHelper.RecordDeletionToken, Double) -> ContentValues,
@@ -95,15 +96,24 @@ internal class RecordWriteRepository(
         }
     }
 
-    fun delete(id: Long, deletedAtEpochMs: Long, undoWindowMs: Long): DatabaseHelper.RecordDeletionResult {
+    fun delete(
+        id: Long,
+        deletedAtEpochMs: Long,
+        undoWindowMs: Long,
+        expectedLedgerId: Long? = null
+    ): DatabaseHelper.RecordDeletionResult {
         val db = writableDatabase()
         db.beginTransaction()
         try {
-            val record = findRecord(db, id)
+            val record = findRecordForDeletion(db, id)
                 ?: run {
                     db.setTransactionSuccessful()
                     return DatabaseHelper.RecordDeletionResult.NotFound
                 }
+            if (expectedLedgerId != null && record.ledgerId != expectedLedgerId) {
+                db.setTransactionSuccessful()
+                return DatabaseHelper.RecordDeletionResult.NotFound
+            }
             if (!isLedgerActive(db, record.ledgerId)) {
                 return DatabaseHelper.RecordDeletionResult.Blocked(
                     DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_LEDGER
@@ -120,7 +130,13 @@ internal class RecordWriteRepository(
             )
             if (record.type == 2) {
                 applyAssetEffect(db, record, true)
-                check(db.delete(columns.recordsTable, "${columns.recordId} = ?", arrayOf(id.toString())) == 1)
+                check(
+                    db.delete(
+                        columns.recordsTable,
+                        "${columns.recordId} = ? AND ${columns.recordLedgerId} = ?",
+                        arrayOf(id.toString(), requireNotNull(record.ledgerId).toString())
+                    ) == 1
+                )
                 db.setTransactionSuccessful()
                 return DatabaseHelper.RecordDeletionResult.Deleted
             }
@@ -139,7 +155,13 @@ internal class RecordWriteRepository(
                 expiresAtEpochMs = deletedAtEpochMs + undoWindowMs
             )
             check(db.insertOrThrow(columns.undoTable, null, undoValues(record, token, appliedBalanceDelta)) != -1L)
-            check(db.delete(columns.recordsTable, "${columns.recordId} = ?", arrayOf(id.toString())) == 1)
+            check(
+                db.delete(
+                    columns.recordsTable,
+                    "${columns.recordId} = ? AND ${columns.recordLedgerId} = ?",
+                    arrayOf(id.toString(), requireNotNull(record.ledgerId).toString())
+                ) == 1
+            )
             deleteRecordPhotos(record)
             db.setTransactionSuccessful()
             return DatabaseHelper.RecordDeletionResult.Undoable(token)

@@ -1,22 +1,21 @@
-# 当前有效状态 · 2026-12-27
+# 当前有效状态 · 2026-12-29
 
 覆盖式更新，不追加历史；历史见 archive 与 git log。这里区分工作树清单与已执行结果。
 
 ## 构建与验证
 
-- 最近有记录的日常 Debug 构建与签名核验、JVM 329 项及隔离设备测试源码编译于 12-24 通过。当时无设备或可用模拟器，未安装、未跑设备测试。此结果不覆盖之后的改动。
-- 最近有记录的隔离全量为 12-22 Android 17 V11，14 组 252 项通过；backup-db 使用前台测试宿主，不能推断后台结果。
+- R15 当前送测源码的 verification Debug 主 APK SHA-256：`2afd5f9a749644f9eccbfaac14f687dc4cacd49b572dbfc93e626d11d5c181ff`。送测前源码摘要 `app/build/reports/verification/submission-source-before-r15-20261229.json` 内部指纹为 `4ac45f756147ec5ec3fc09f39cfe137d955df46918eed64b7b451414faa10548`；构建后复核一致。摘要和 APK 均标记基线提交 `08fcca925d3b2d92c715cca02a5fe61597134ef2`、构建时工作树有未提交改动，摘要文件与调试日志只保存在本机验证目录，不提交。
+- R15 Android 17 隔离设备全量 14 组 **435/435 PASS**；日常 JVM 强制重跑 **406/406 通过**。这些结果覆盖本轮送测源码；验证记录仅为本机证据。
 
 ## 当前测试清单（静态口径）
 
-- `app/src/test/`：72 个 Kotlin 文件含 `@Test`，共 395 处标注；不等于本轮执行数。
-- `app/src/androidTest/`：59 个文件。分组以 [设备清单](../../scripts/verification-device-groups.ps1) 为准，14 组，静态预期 427 项；未运行。资产头部筛选新增 2 项、账本相关源码新增 7 项清单预期。修正上一快照中 `DatabaseHelperLedgerArchiveTest` 同时计入 ledger-db 与 asset-groups 的重复统计。
-- agent 107、amount-render 10、ledger-form 18、main-layout 45、record-layout 12、record-sheets 5、screen-state 11。
-- asset-groups 42、category-db 24、record-db 39、session-recurring-db 44、ledger-db 10、backup-db 38、preferences 22。
+- `app/src/test/`：本轮 JVM 实际 **406 项通过**；静态源码计数与实际执行数口径不同。
+- `app/src/androidTest/`：14 组静态预期 435 项，R15 全量 **435 项通过**。资产头部筛选新增 2 项、账本相关源码新增 7 项、AI 请求超时偏好新增 1 项、搜索金额排序与完整日期组分页新增 2 项；统计周期、locale 日期格式与账本状态回归对应 main-layout 加 2、screen-state 加 1；AgentReasoningMessageTest 新增 1 项旧澄清卡在新用户轮次后的失效回归。修正上一快照中 `DatabaseHelperLedgerArchiveTest` 同时计入 ledger-db 与 asset-groups 的重复统计。
+- agent 108、amount-render 10、ledger-form 18、main-layout 48、record-layout 12、record-sheets 5、screen-state 12。
+- asset-groups 42、category-db 24、record-db 39、session-recurring-db 44、ledger-db 12、backup-db 38、preferences 23。
 
-## 未验证与待办
+## 未验证与发布状态
 
-- 2026-12-25 全局资产与 v51 数据库迁移（所有正常资产默认全部现有及未来账本可用，旧库和备份兼容）、v50 资产归档时间、ZIP v8/JSON v4 资产策略、手动余额摘要与资产流水按账本筛选已有改动。2026-12-26 用户确认资产侧无适用账本入口/展示、账本新建编辑是唯一关联入口；归档资产从全部账本隐藏并清除 allow/override/旧资产侧策略，恢复按恢复时逐账本自动加入开关重建关联。2026-12-27 用户更新资产详情流水筛选：仅列现存未归档账本，无流水/资产不可用仍列，旧选中账本归档后回退全部，全部仍含归档历史及缺失/无效账本引用；资产标题头部另增一项筛选交互源码测试。账本生命周期 v52 迁移仍移除主账本保护并事务保护至少一个未归档账本；本轮新增批量归档/删除：选择模式 0/1/多选/全选均常驻合并、归档、红色永久删除，按选择条件禁用，窄屏纵向；新勾选列表图标和双语读屏描述。删除预览逐本列账单/重复任务与未来资产纳入策略（隐式默认开启也明示）、稳定资产 ID 对应的删除与保留账本引用、范围关联和旧共享池关系；无 ID 名称快照单列，不推断资产，金额不显示。长预览可滚动；确认到事务复验完整影响指纹及最少一本活跃账本，任何陈旧引用或策略整批拒绝。归档保留历史、资产关联/余额及 AI 归属，重复任务按原状态暂停/恢复；当前账本成功操作后切至未选中有效账本。删除保留全局资产/余额和其他账本记录，按原语义处理 AI 会话与重复任务。源码测试涵盖事务原子性、陈旧资产引用/策略、删除与归档取消、多选按钮和当前回退；设备清单静态预期 427（ledger-form 18、main-layout 45、asset-groups 42），未运行。限制：窄屏/大字体和所有现场行为均未验证。
-- 12-25 的[识图金额解析、清晰展示图与跨视图图片生命周期](../task/ai-image.md)、[本机分类建议、待补充卡片重构与行交互](../task/ai-confirmation.md)、只读查询结果默认折叠与同轮连续查询合并入口，以及会话入口/空会话复用/去自动欢迎占位/按最后真实消息时间排序、引导词/上下文压缩设置、助手内本机上下文设置确认流程、模型窗口可选元数据解析、会话自动归档与手动重命名/归档/取消归档/删除、跨账本只读历史与当前账本切换、末条消息发送方摘要同步等源码改动：2026-12-27 dev Debug 编译通过；JVM 与设备测试未运行。旧 APK 不代表当前工作树。
-- 真实 API、系统选图、展示图清晰度/裁切/全屏查看、缩略图渲染与清理、窄屏深浅色与大字体、输入法、无障碍和当前设备清单待授权验证；本轮账本批量操作、数据库事务和资产流水筛选源码均未运行。历史快照中的 Debug 编译结果不覆盖本轮改动。语言切换轻微闪屏待复核。
+- R15 已完成隔离真机全量与 JVM 强制重跑；设备清单 14 组 435/435、JVM 406/406 均通过。verification Debug APK 不是正式签名 Release APK；GitHub Release workflow 的独立 JVM 门禁、签名 Release 构建与草稿核验仍须发布流程执行。
+- 本轮改动覆盖 AI 账单/目录/会话、AI 请求超时、统计周期及年月滚轮日历、账本资产/搜索排序、备份导入及相关 UI/稳定性回归。未调用真实 AI API；第三方服务行为、不同设备字体/IME/读屏及未被测试覆盖的交互仍不能由本轮通过结果推定。
 - 历史依据：[原快照](../archive/current-snapshot-history-2026-12.md)、[设备验证记录](../archive/2026-12-21-build-test-verification.md)。

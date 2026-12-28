@@ -1,6 +1,7 @@
 package com.example.cardtally.ai
 
 import com.example.cardtally.network.MiniMaxConfig
+import com.example.cardtally.network.AiRequestTimeouts
 import org.json.JSONArray
 
 internal fun interface RecordToolCallHandle {
@@ -8,6 +9,8 @@ internal fun interface RecordToolCallHandle {
 }
 
 internal interface RecordToolTransport {
+    fun configureTimeoutProvider(provider: () -> AiRequestTimeouts) = Unit
+
     fun send(
         config: MiniMaxConfig,
         messages: JSONArray,
@@ -21,6 +24,10 @@ internal interface RecordToolTransport {
 
 internal class OkHttpRecordToolTransport : RecordToolTransport {
     private val client = RecordToolClient()
+
+    override fun configureTimeoutProvider(provider: () -> AiRequestTimeouts) {
+        client.configureTimeoutProvider(provider)
+    }
 
     override fun send(
         config: MiniMaxConfig,

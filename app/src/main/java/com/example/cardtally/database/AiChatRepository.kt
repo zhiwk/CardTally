@@ -131,8 +131,8 @@ internal class AiChatRepository(
             "ORDER BY candidate.${columns.messageCreatedAt} DESC, " +
             "candidate.${columns.messageId} DESC LIMIT 1) " +
             "WHERE $archiveWhere " +
-            "ORDER BY CASE WHEN last_message.${columns.messageId} IS NULL THEN 1 ELSE 0 END ASC, " +
-            "last_message.${columns.messageCreatedAt} DESC, " +
+            "AND last_message.${columns.messageId} IS NOT NULL " +
+            "ORDER BY last_message.${columns.messageCreatedAt} DESC, " +
             "s.${columns.sessionCreatedAt} DESC, s.${columns.sessionId} DESC"
         return readableDatabase().rawQuery(sql, null).use { cursor ->
             buildList {

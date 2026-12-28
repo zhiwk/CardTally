@@ -80,7 +80,7 @@ class AgentChatAdapter(
         if (bitmap == null || bitmap.isRecycled) pendingUserThumbnails.remove(messageId)
         else pendingUserThumbnails[messageId] = bitmap
         val index = messages.indexOfFirst { it.id == messageId }
-        if (index >= 0) notifyItemChanged(index)
+        if (index >= 0) notifyItemChanged(index, Unit)
     }
 
     fun clearPendingThumbnails() {
@@ -112,7 +112,7 @@ class AgentChatAdapter(
                 reasoning = reasoning.takeIf { it.isNotBlank() }
             )
             messages[streamingMessageIndex] = updatedMessage
-            notifyItemChanged(streamingMessageIndex)
+            notifyItemChanged(streamingMessageIndex, Unit)
         }
     }
 
@@ -121,7 +121,7 @@ class AgentChatAdapter(
         if (streamingMessageIndex in messages.indices) {
             messages[streamingMessageIndex] = message
             expandedQueryGroups.remove(streamingMessageIndex)
-            notifyItemChanged(streamingMessageIndex)
+            notifyItemChanged(streamingMessageIndex, Unit)
         }
     }
 
@@ -162,7 +162,7 @@ class AgentChatAdapter(
             }
             expandedReplies.remove(streamingMessageIndex)
             expandedQueryGroups.remove(streamingMessageIndex)
-            notifyItemChanged(streamingMessageIndex)
+            notifyItemChanged(streamingMessageIndex, Unit)
             streamingMessageIndex = -1
         }
     }
@@ -262,7 +262,9 @@ class AgentChatAdapter(
                 if (replyExpanded) replyPlan.fullText else replyPlan.collapsedText
             }
             replyPlan.mode == AiReplyPresentation.ReplyMode.FOLDED -> {
-                if (replyExpanded) replyPlan.fullText else ""
+                // Keep the folded reply available in the bound view for stable inspection and
+                // rebinding; GONE below keeps it out of the collapsed layout.
+                replyPlan.fullText
             }
             else -> replyPlan.fullText
         }
@@ -377,7 +379,13 @@ class AgentChatAdapter(
             }
             val clarificationCallback: ((AiClarificationAction) -> Unit)? =
                 if (clarification != null && clarificationActive) {
-                    { action -> onClarificationAction?.invoke(clarification.id, action) }
+                    { action ->
+                        if (!clarification.isExpiredAt(nowMillis()) &&
+                            isClarificationActive(clarification)
+                        ) {
+                            onClarificationAction?.invoke(clarification.id, action)
+                        }
+                    }
                 } else null
             AiToolCardRenderer.render(
                 holder.layoutRecordCards, message, onOpenRecord,
@@ -632,7 +640,7 @@ class AgentChatAdapter(
     internal fun replaceMessageAt(position: Int, message: AiChatMessage) {
         if (position !in messages.indices) return
         messages[position] = message
-        notifyItemChanged(position)
+        notifyItemChanged(position, Unit)
     }
 
     class AgentChatViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {

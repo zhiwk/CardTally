@@ -7,6 +7,8 @@ import com.example.cardtally.ai.AiChatAutoArchiveSettings
 import com.example.cardtally.ai.AiContextPolicy
 import com.example.cardtally.ai.AiContextSettings
 import com.example.cardtally.network.AiThinkingEffort
+import com.example.cardtally.network.AiRequestTimeoutPolicy
+import com.example.cardtally.network.AiRequestTimeouts
 import com.example.cardtally.network.MiniMaxConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -25,9 +27,13 @@ object AiAssistantSettingsHelper {
     private const val KEY_COMPRESSION_TRIGGER_PERCENT = "compression_trigger_percent"
     private const val KEY_AUTO_ARCHIVE_ENABLED = "auto_archive_enabled"
     private const val KEY_AUTO_ARCHIVE_DAYS = "auto_archive_days"
+    private const val KEY_AI_CONNECT_TIMEOUT_SECONDS = "ai_connect_timeout_seconds"
+    private const val KEY_AI_READ_TIMEOUT_SECONDS = "ai_read_timeout_seconds"
+    private const val KEY_AI_WRITE_TIMEOUT_SECONDS = "ai_write_timeout_seconds"
+    private const val KEY_AI_CALL_TIMEOUT_SECONDS = "ai_call_timeout_seconds"
     private const val KEY_TEXT_DIRECTORY_SHARING = "text_directory_sharing"
-    private const val KEY_TEXT_DIRECTORY_CONSENT_STATE = "text_directory_consent_state"
-    private const val KEY_TEXT_DIRECTORY_CONSENT_SCOPE = "text_directory_consent_scope"
+    private const val KEY_LEGACY_TEXT_DIRECTORY_CONSENT_STATE = "text_directory_consent_state"
+    private const val KEY_LEGACY_TEXT_DIRECTORY_CONSENT_SCOPE = "text_directory_consent_scope"
     internal val autoArchiveLock = Any()
     // Legacy editable target; ignored now, but retained in backup validation and cleared on save.
     private const val KEY_COMPRESSION_TARGET_TOKENS = "compression_target_tokens"
@@ -38,71 +44,29 @@ object AiAssistantSettingsHelper {
     fun saveRecordToolsEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("record_tools_enabled", enabled).apply()
-        if (!enabled) clearTextDirectoryConsent(context)
+        if (!enabled) clearLegacyTextDirectoryConsent(context)
     }
 
-    /** Preference is independent of the per-service/per-ledger disclosure consent. */
+    /** This preference alone controls optional directory sharing; callers still validate request scope. */
     fun getTextDirectorySharingPreference(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_TEXT_DIRECTORY_SHARING, true)
 
+    fun isTextDirectorySharingAllowed(context: Context): Boolean =
+        getRecordToolsEnabled(context) && getTextDirectorySharingPreference(context)
+
     fun saveTextDirectorySharingPreference(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_TEXT_DIRECTORY_SHARING, enabled).apply()
-        clearTextDirectoryConsent(context)
+        clearLegacyTextDirectoryConsent(context)
     }
 
-    fun textDirectoryConsentDecision(
-        context: Context,
-        config: MiniMaxConfig,
-        ledgerId: Long,
-        directoryFingerprint: String = ""
-    ): Boolean? {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(KEY_TEXT_DIRECTORY_SHARING, true) ||
-            !prefs.getBoolean("record_tools_enabled", false)
-        ) return false
-        if (prefs.getString(KEY_TEXT_DIRECTORY_CONSENT_SCOPE, null) !=
-            textDirectoryConsentScope(config, ledgerId, directoryFingerprint)
-        ) return null
-        return when (prefs.getString(KEY_TEXT_DIRECTORY_CONSENT_STATE, null)) {
-            "granted" -> true
-            "declined" -> false
-            else -> null
-        }
-    }
-
-    fun saveTextDirectoryConsent(
-        context: Context,
-        config: MiniMaxConfig,
-        ledgerId: Long,
-        granted: Boolean,
-        directoryFingerprint: String = ""
-    ) {
+    /** Removes obsolete per-service/per-ledger decisions; they never grant sharing. */
+    fun clearLegacyTextDirectoryConsent(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putString(KEY_TEXT_DIRECTORY_CONSENT_SCOPE, textDirectoryConsentScope(config, ledgerId, directoryFingerprint))
-            .putString(KEY_TEXT_DIRECTORY_CONSENT_STATE, if (granted) "granted" else "declined")
+            .remove(KEY_LEGACY_TEXT_DIRECTORY_CONSENT_SCOPE)
+            .remove(KEY_LEGACY_TEXT_DIRECTORY_CONSENT_STATE)
             .apply()
-        if (!granted) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_TEXT_DIRECTORY_SHARING, false).apply()
-        }
-    }
-
-    fun clearTextDirectoryConsent(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .remove(KEY_TEXT_DIRECTORY_CONSENT_SCOPE)
-            .remove(KEY_TEXT_DIRECTORY_CONSENT_STATE)
-            .apply()
-    }
-
-    private fun textDirectoryConsentScope(config: MiniMaxConfig, ledgerId: Long, directoryFingerprint: String): String {
-        val normalized = config.normalized()
-        // API-key edits explicitly clear consent; never persist even a derivative of the secret.
-        val value = "${normalized.requestUrl}\u0000${normalized.model}\u0000$ledgerId\u0000$directoryFingerprint"
-        return java.security.MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
     }
 
     fun saveAiAssistantEnabled(context: Context, enabled: Boolean) {
@@ -121,7 +85,7 @@ object AiAssistantSettingsHelper {
     fun saveApiKey(context: Context, apiKey: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_AI_API_KEY, apiKey.trim()).apply()
-        clearTextDirectoryConsent(context)
+        clearLegacyTextDirectoryConsent(context)
     }
 
     fun getApiKey(context: Context): String {
@@ -136,7 +100,7 @@ object AiAssistantSettingsHelper {
     fun saveModel(context: Context, model: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_MINIMAX_MODEL, model.trim()).apply()
-        clearTextDirectoryConsent(context)
+        clearLegacyTextDirectoryConsent(context)
     }
 
     fun getModel(context: Context): String {
@@ -151,7 +115,7 @@ object AiAssistantSettingsHelper {
     fun saveRequestUrl(context: Context, requestUrl: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_MINIMAX_REQUEST_URL, requestUrl.trim()).apply()
-        clearTextDirectoryConsent(context)
+        clearLegacyTextDirectoryConsent(context)
     }
 
     fun getRequestUrl(context: Context): String {
@@ -179,7 +143,7 @@ object AiAssistantSettingsHelper {
             .putString(KEY_THINKING_EFFORT, normalized.thinkingEffort.storageValue)
             .putBoolean(KEY_EXPLICIT_CONFIG, true)
             .apply()
-        clearTextDirectoryConsent(context)
+        clearLegacyTextDirectoryConsent(context)
     }
 
     fun getMiniMaxConfig(context: Context): MiniMaxConfig {
@@ -286,6 +250,35 @@ object AiAssistantSettingsHelper {
                 .putInt(KEY_AUTO_ARCHIVE_DAYS, settings.days)
                 .apply()
         }
+        return true
+    }
+
+    fun getAiRequestTimeouts(context: Context): AiRequestTimeouts {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return AiRequestTimeoutPolicy.normalizeStored(AiRequestTimeouts(
+            connectSeconds = prefs.getInt(
+                KEY_AI_CONNECT_TIMEOUT_SECONDS, AiRequestTimeoutPolicy.DEFAULTS.connectSeconds
+            ),
+            readSeconds = prefs.getInt(
+                KEY_AI_READ_TIMEOUT_SECONDS, AiRequestTimeoutPolicy.DEFAULTS.readSeconds
+            ),
+            writeSeconds = prefs.getInt(
+                KEY_AI_WRITE_TIMEOUT_SECONDS, AiRequestTimeoutPolicy.DEFAULTS.writeSeconds
+            ),
+            callSeconds = prefs.getInt(
+                KEY_AI_CALL_TIMEOUT_SECONDS, AiRequestTimeoutPolicy.DEFAULTS.callSeconds
+            )
+        ))
+    }
+
+    fun saveAiRequestTimeouts(context: Context, settings: AiRequestTimeouts): Boolean {
+        if (!AiRequestTimeoutPolicy.isValid(settings)) return false
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_AI_CONNECT_TIMEOUT_SECONDS, settings.connectSeconds)
+            .putInt(KEY_AI_READ_TIMEOUT_SECONDS, settings.readSeconds)
+            .putInt(KEY_AI_WRITE_TIMEOUT_SECONDS, settings.writeSeconds)
+            .putInt(KEY_AI_CALL_TIMEOUT_SECONDS, settings.callSeconds)
+            .apply()
         return true
     }
 }

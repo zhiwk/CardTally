@@ -66,6 +66,7 @@ class LedgerSetupFragment : Fragment() {
     private var pendingCreatePreview: DatabaseHelper.NewLedgerAvailabilityPreview? = null
     private var iconPicker: Dialog? = null
     private var discardDialog: AlertDialog? = null
+    private var closeBackCallback: OnBackPressedCallback? = null
 
     private val editingLedgerId: Long?
         get() = arguments?.getLong(ARG_LEDGER_ID, -1L)?.takeIf { it > 0L }
@@ -136,11 +137,21 @@ class LedgerSetupFragment : Fragment() {
         return root
     }
 
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-        requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = requestClose()
-        })
+    override fun onResume() {
+        super.onResume()
+        if (closeBackCallback == null) {
+            val callback = object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = requestClose()
+            }
+            closeBackCallback = callback
+            requireActivity().onBackPressedDispatcher.addCallback(callback)
+        }
+    }
+
+    override fun onPause() {
+        closeBackCallback?.remove()
+        closeBackCallback = null
+        super.onPause()
     }
 
     private fun initializeDraft(state: Bundle?) {
@@ -373,6 +384,8 @@ class LedgerSetupFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        closeBackCallback?.remove()
+        closeBackCallback = null
         iconPicker?.dismiss()
         iconPicker = null
         discardDialog?.dismiss()

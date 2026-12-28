@@ -12,6 +12,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.text.InputType
 import android.net.Uri
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import com.example.cardtally.database.DatabaseHelper
@@ -62,6 +63,7 @@ class SettingsFragment : Fragment() {
     private val transferExecutor = Executors.newSingleThreadExecutor()
     private var pendingExportPassword: CharArray? = null
     private var settingsChoicePopup: PopupWindow? = null
+    private var settingsChoiceBackCallback: OnBackPressedCallback? = null
 
     private val exportLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -502,6 +504,7 @@ class SettingsFragment : Fragment() {
     override fun onDestroyView() {
         settingsChoicePopup?.dismiss()
         settingsChoicePopup = null
+        clearSettingsChoiceBackCallback()
         if (::databaseHelper.isInitialized) {
             databaseHelper.close()
         }
@@ -596,8 +599,32 @@ class SettingsFragment : Fragment() {
     private fun showSettingsChoiceMenu(anchor: View, labels: List<String>, selected: Int,
         widthDp: Int, onSelected: (Int) -> Unit) {
         settingsChoicePopup?.dismiss()
+        clearSettingsChoiceBackCallback()
         settingsChoicePopup = com.example.cardtally.util.SettingsChoiceMenu.show(
-            anchor, labels, selected, widthDp, { settingsChoicePopup = null }, onSelected)
+            anchor, labels, selected, widthDp,
+            {
+                settingsChoicePopup = null
+                clearSettingsChoiceBackCallback()
+            },
+            onSelected
+        )
+        if (settingsChoicePopup != null) {
+            val callback = object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    settingsChoicePopup?.dismiss()
+                }
+            }
+            settingsChoiceBackCallback = callback
+            requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, callback)
+        }
+    }
+
+    private fun clearSettingsChoiceBackCallback() {
+        settingsChoiceBackCallback?.let { callback ->
+            callback.isEnabled = false
+            callback.remove()
+        }
+        settingsChoiceBackCallback = null
     }
 
     private fun updateIncomeExpenseColorText() {

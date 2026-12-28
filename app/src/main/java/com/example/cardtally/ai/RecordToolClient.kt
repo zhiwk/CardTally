@@ -7,6 +7,8 @@ import com.example.cardtally.network.AiThinkingProfiles
 import com.example.cardtally.network.MiniMaxConfig
 import com.example.cardtally.network.MiniMaxErrorType
 import com.example.cardtally.network.MiniMaxPayloadParser
+import com.example.cardtally.network.AiRequestTimeoutPolicy
+import com.example.cardtally.network.AiRequestTimeouts
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -19,7 +21,6 @@ import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
-import java.util.concurrent.TimeUnit
 
 /** Tools use non-streaming Chat Completions; ordinary chat keeps its existing streaming path. */
 class RecordToolClient {
@@ -28,8 +29,14 @@ class RecordToolClient {
         data class Failure(val type: MiniMaxErrorType, val statusCode: Int? = null,
                            val protocolReason: RecordToolProtocol.FailureReason? = null) : Result()
     }
-    private val client = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS)
+    private val client = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).build()
+    @Volatile
+    private var timeoutProvider: () -> AiRequestTimeouts = { AiRequestTimeoutPolicy.DEFAULTS }
+
+    internal fun configureTimeoutProvider(provider: () -> AiRequestTimeouts) {
+        timeoutProvider = provider
+    }
 
     internal fun buildRequestBody(
         config: MiniMaxConfig,
@@ -60,6 +67,7 @@ class RecordToolClient {
         allowRecordOptions: Boolean = true,
         callback: (Result) -> Unit
     ): Call {
+        val requestTimeouts = AiRequestTimeoutPolicy.normalizeStored(timeoutProvider())
         AppDiagnostics.event(DiagnosticEvent.AI_TOOLS, DiagnosticOutcome.STARTED)
         val body = buildRequestBody(
             config, messages, allowWrites, allowRecordRows, allowAggregate, allowRecordOptions
@@ -67,7 +75,10 @@ class RecordToolClient {
         val request = Request.Builder().url(config.requestUrl)
             .header("Authorization", "Bearer ${config.apiKey}").header("Accept", "application/json")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        return client.newCall(request).also { call -> call.enqueue(object : Callback {
+        val requestClient = AiRequestTimeoutPolicy.applyTo(
+            client, requestTimeouts
+        )
+        return requestClient.newCall(request).also { call -> call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 val failure = requestFailure(call, e)
                 AppDiagnostics.event(DiagnosticEvent.AI_TOOLS,

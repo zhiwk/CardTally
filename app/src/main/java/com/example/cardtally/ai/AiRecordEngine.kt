@@ -433,7 +433,8 @@ class AiRecordEngine(
                 "delete_record" -> {
                     val recordId = id(args, "record_id")
                     val old = requireNotNull(db.getRecordById(recordId))
-                    when (val deleted = db.deleteRecord(recordId)) {
+                    val expectedLedgerId = requireNotNull(old.ledgerId)
+                    when (val deleted = db.deleteRecord(recordId, expectedLedgerId = expectedLedgerId)) {
                         is DatabaseHelper.RecordDeletionResult.Undoable,
                         is DatabaseHelper.RecordDeletionResult.Deleted -> Unit
                         is DatabaseHelper.RecordDeletionResult.Blocked ->

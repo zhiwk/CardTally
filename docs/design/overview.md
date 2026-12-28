@@ -38,6 +38,13 @@ If long amounts or enlarged text cannot fit, place the full text below the ring 
 The compact donut viewport is 200dp, growing with font scale, with a 63dp maximum path radius; title is 16sp and the existing mode switch has a 48dp target and action-specific accessible name.
 No chart library is introduced; ECharts is a layout reference only.
 
+### Statistics period calendar
+- A single selected date remains a full-cell inverse selection.
+- For a multi-day selection, each contiguous selected run in a calendar row is a full-cell-height, low-contrast neutral band. Join neighboring cells edge-to-edge; round only the run's two outer edges.
+- Only the actual range endpoints use the inset, four-corner inverse surface. Keep the neutral band beneath their rounded inner corners; do not expose page-colored gaps between cells.
+- Keep 6dp vertical row separation without increasing the sheet's calendar footprint: use a 58dp cell with 3dp top/bottom margins. Preserve localized dates, adjacent-month and future amount rules; zero amounts remain visible in secondary ink.
+- This treatment is opt-in for the Statistics period calendar. Ledger month and single-date hosts retain their existing rendering.
+
 ### Floating action button
 - **Shared primary-page visibility:** Ledger, Statistics and Assets share `ScrollingFabController` for the 24dp direction threshold, 1.5-second fully-idle restoration, Material fade/scale, hidden-action accessibility and lifecycle cleanup.
   Statistics and Assets use the outer `FabScrollView` only; touch/fling events drive direction, not layout/restoration.

@@ -55,7 +55,11 @@ internal object AiRecordLocalPaymentAccounts {
         RegexOption.IGNORE_CASE
     )
     private val expenseCue = Regex(
-        """用|刷|消费|支付|付款|付了|扣款|花了|吃饭|吃|喝|买|购|打车|乘车|停车|加油|充值|缴费|交费|订了|租了|记一笔|记一下|记录一下|帮我记|bought|paid|spent|charged|using|with""",
+        """支出|用|刷|消费|支付|付款|付了|扣款|花了|吃饭|吃|喝|买|购|打车|乘车|停车|加油|充值|缴费|交费|订了|租了|记一笔|记一下|记录一下|帮我记|\bexpense\b|bought|paid|spent|charged|using|with""",
+        RegexOption.IGNORE_CASE
+    )
+    private val transferPurpose = Regex(
+        """转账|转帐|转出|转入|转给|transfer|withdraw|cash advance""",
         RegexOption.IGNORE_CASE
     )
     private val bankWord = Regex("""银行|bank""", RegexOption.IGNORE_CASE)
@@ -81,6 +85,37 @@ internal object AiRecordLocalPaymentAccounts {
             .distinctBy { it.id }
         if (validAccounts.isEmpty()) return Matched()
         val lower = source.lowercase(Locale.ROOT)
+        // A complete local bank-asset name is sufficient evidence when the user's own text
+        // also makes the expense/payment direction explicit. This covers short but unique names
+        // (for example "招行信用") that do not contain a card-type suffix. Do not infer from
+        // model prose, a channel name, a transfer, a negation, or an ambiguous duplicate name.
+        val exactNamed = validAccounts.filter { account ->
+            isDedicatedAccountName(account.name) &&
+                hasExactNameReference(source, account.name)
+        }
+        if (exactNamed.isNotEmpty()) {
+            val blocked = negation.containsMatchIn(source) ||
+                blockedPurpose.containsMatchIn(source) ||
+                transferPurpose.containsMatchIn(source)
+            val directionText = exactNamed.fold(source) { text, account ->
+                text.replace(account.name.trim(), " ", ignoreCase = true)
+            }
+            val explicitExpense = expenseCue.containsMatchIn(directionText)
+            val mentions = cardTermPattern.findAll(source).mapNotNull { match ->
+                val value = match.value.lowercase(Locale.ROOT)
+                cardTerms.firstOrNull { it.text.lowercase(Locale.ROOT) == value }?.label
+            }.toSet()
+            val hasConflictingCardType = mentions.any { mention ->
+                exactNamed.none { canonicalLabel(it.categoryLabel) == mention }
+            }
+            val exactIds = if (!blocked && !hasConflictingCardType && explicitExpense) {
+                exactNamed.mapTo(linkedSetOf()) { it.id }
+            } else emptySet()
+            return Matched(
+                assetId = exactIds.singleOrNull(),
+                explicitMention = true
+            )
+        }
         val mentions = cardTermPattern.findAll(lower).mapNotNull { match ->
             val value = match.value.lowercase(Locale.ROOT)
             val label = cardTerms.firstOrNull { it.text.lowercase(Locale.ROOT) == value }?.label
@@ -111,7 +146,8 @@ internal object AiRecordLocalPaymentAccounts {
             } || mentionedNearBankWord(clause, localStart, localEnd)
             if (nearBank) explicit = true
             val blocked = negation.containsMatchIn(clause) ||
-                blockedPurpose.containsMatchIn(clause)
+                blockedPurpose.containsMatchIn(clause) ||
+                transferPurpose.containsMatchIn(clause)
             if (blocked || !expenseCue.containsMatchIn(clause)) continue
             val sameLabel = prepared.filter { it.label == mention.label }
             val dedicated = sameLabel.filter { account ->
@@ -146,6 +182,11 @@ internal object AiRecordLocalPaymentAccounts {
         "信用卡" -> "信用卡"
         "储蓄卡", "借记卡" -> "储蓄卡"
         else -> null
+    }
+
+    private fun hasExactNameReference(text: String, name: String): Boolean {
+        val value = name.trim()
+        return value.isNotEmpty() && text.contains(value, ignoreCase = true)
     }
 
     private fun bankKeys(account: Account): List<String> {
