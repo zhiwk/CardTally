@@ -18,6 +18,7 @@ import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.testing.WindowFocusWait
 import com.example.cardtally.util.LedgerSession
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -373,18 +374,40 @@ class LedgerManagementFragmentTest {
     fun selectorRow_switchesCurrentLedgerAndReturns() {
         val secondName = "ZzVerificationSecond"
         val secondId = databaseHelper.addLedger(secondName)
+        val originalId = LedgerSession.getCurrentId(context) ?: databaseHelper.getMasterLedgerId()
 
         launchOnBackStack({ LedgerManagementFragment.newLedgerSelectorInstance() }) { scenario ->
             scenario.onActivity { activity ->
                 val root = currentView(activity)
-                assertEquals(View.GONE, root.findViewById<View>(R.id.button_ledger_management_add).visibility)
+                assertEquals(View.VISIBLE, root.findViewById<View>(R.id.button_ledger_management_add).visibility)
                 assertEquals(View.GONE, root.findViewById<View>(R.id.button_ledger_management_manage).visibility)
                 assertEquals(View.GONE, root.findViewById<View>(R.id.ledger_management_selection_actions).visibility)
                 assertEquals(
                     context.getString(R.string.ledger_direct_selector_title),
                     root.findViewById<TextView>(R.id.ledger_management_title).text.toString()
                 )
-                ledgerRow(root, secondName).performClick()
+                root.findViewById<View>(R.id.button_ledger_management_add).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val setup = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    as? LedgerSetupFragment
+                assertTrue("selector add opens the ledger create page", setup != null)
+                val setupView = requireNotNull(setup).requireView()
+                assertTrue(
+                    "new ledgers default to automatically including future assets",
+                    setupView.findViewById<MaterialSwitch>(R.id.ledger_setup_future).isChecked
+                )
+                setupView.findViewById<View>(R.id.button_ledger_setup_back).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val selector = currentView(activity)
+                assertTrue("back returns to the ledger selector", activity.supportFragmentManager
+                    .findFragmentById(R.id.fragment_container) is LedgerManagementFragment)
+                assertEquals(View.VISIBLE, selector.findViewById<View>(R.id.button_ledger_management_add).visibility)
+                assertEquals(originalId, LedgerSession.getCurrentId(context) ?: -1L)
+                ledgerRow(selector, secondName).performClick()
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->

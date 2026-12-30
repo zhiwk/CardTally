@@ -22,6 +22,7 @@ import com.example.cardtally.model.Record
 import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.testing.WindowFocusWait
 import com.example.cardtally.util.LedgerSession
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.materialswitch.MaterialSwitch
 import org.hamcrest.CoreMatchers.sameInstance
 import org.junit.After
@@ -122,6 +123,9 @@ class LedgerSetupFormTest {
             val future = view.findViewById<MaterialSwitch>(R.id.ledger_setup_future)
             assertTrue("the future-account switch must be shown", future.isVisible)
             assertTrue("new ledgers automatically include future accounts", future.isChecked)
+            val selectAll = view.findViewById<MaterialCheckBox>(R.id.ledger_setup_toggle_all)
+            assertFalse("empty available-asset lists keep select all unchecked", selectAll.isChecked)
+            assertFalse("empty available-asset lists disable select all", selectAll.isEnabled)
 
             val save = view.findViewById<View>(R.id.button_ledger_setup_save)
             val name = view.findViewById<EditText>(R.id.ledger_setup_name)
@@ -170,22 +174,23 @@ class LedgerSetupFormTest {
                 "unrestricted accounts remain available",
                 databaseHelper.isAssetAvailable(databaseHelper.getLedgers().first().id, allowedId)
             )
-            val toggle = view.findViewById<TextView>(R.id.ledger_setup_toggle_all)
-            assertEquals(context.getString(R.string.ledger_direct_select_all), toggle.text.toString())
+            val toggle = view.findViewById<MaterialCheckBox>(R.id.ledger_setup_toggle_all)
+            assertFalse("partial asset selection appears unchecked", toggle.isChecked)
+            assertTrue("select all is available when active assets exist", toggle.isEnabled)
+            assertEquals(context.getString(R.string.ledger_direct_select_all), toggle.contentDescription.toString())
+            accountRow(view, "ZzVerificationAllowed").performClick()
+            assertFalse("single-asset changes refresh the select-all checkbox", toggle.isChecked)
+            assertFalse(checkbox(accountRow(view, "ZzVerificationAllowed")).isChecked)
             toggle.performClick()
             assertTrue(checkbox(accountRow(view, "ZzVerificationAllowed")).isChecked)
             assertTrue("Select all covers every active account", checkbox(accountRow(view, "ZzVerificationRestricted")).isChecked)
-            assertEquals(
-                context.getString(R.string.ledger_direct_clear_all),
-                view.findViewById<TextView>(R.id.ledger_setup_toggle_all).text.toString()
-            )
-            view.findViewById<TextView>(R.id.ledger_setup_toggle_all).performClick()
+            assertTrue("all-selected assets show the checkbox checked", toggle.isChecked)
+            assertEquals(context.getString(R.string.ledger_direct_clear_all), toggle.contentDescription.toString())
+            toggle.performClick()
             assertFalse(checkbox(accountRow(view, "ZzVerificationAllowed")).isChecked)
             assertFalse(checkbox(accountRow(view, "ZzVerificationRestricted")).isChecked)
-            assertEquals(
-                context.getString(R.string.ledger_direct_select_all),
-                view.findViewById<TextView>(R.id.ledger_setup_toggle_all).text.toString()
-            )
+            assertFalse("clearing all returns the checkbox to unchecked", toggle.isChecked)
+            assertEquals(context.getString(R.string.ledger_direct_select_all), toggle.contentDescription.toString())
             assertTrue("future-account policy is independent of select all", view.findViewById<MaterialSwitch>(R.id.ledger_setup_future).isChecked)
         }
     }
@@ -419,7 +424,6 @@ class LedgerSetupFormTest {
                 val view = (activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as LedgerSetupFragment).requireView()
                 view.findViewById<EditText>(R.id.ledger_setup_name).setText(syntheticLedgerName)
                 view.findViewById<MaterialSwitch>(R.id.ledger_setup_future).isChecked = false
-                accountRow(view, "ZzVerificationAccount").performClick()
             }
 
             scenario.recreate()
@@ -428,7 +432,11 @@ class LedgerSetupFormTest {
                 val view = (activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as LedgerSetupFragment).requireView()
                 assertEquals(syntheticLedgerName, view.findViewById<EditText>(R.id.ledger_setup_name).text.toString())
                 assertFalse(view.findViewById<MaterialSwitch>(R.id.ledger_setup_future).isChecked)
-                assertFalse(checkbox(accountRow(view, "ZzVerificationAccount")).isChecked)
+                assertTrue(checkbox(accountRow(view, "ZzVerificationAccount")).isChecked)
+                assertTrue(
+                    "restored all-selected asset draft restores the select-all checkbox",
+                    view.findViewById<MaterialCheckBox>(R.id.ledger_setup_toggle_all).isChecked
+                )
                 view.findViewById<View>(R.id.button_ledger_setup_back).performClick()
             }
             val firstDiscard = WindowFocusWait.waitForFocusedWindowWithText(

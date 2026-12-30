@@ -1,7 +1,9 @@
 package com.example.cardtally
 
+import android.Manifest
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -80,6 +82,7 @@ open class AddRecordFragment : Fragment() {
     companion object {
         private const val CATEGORY_RESELECTION_REQUIRED = -1L
         private const val KEY_RECORD_ID = "record_id"
+        private const val KEY_PENDING_PHOTO_URI = "pending_photo_uri"
         private const val KEY_INITIAL_FORM_STATE = "initial_form_state"
         private const val KEY_ENTRY_LEDGER_ID = "entry_ledger_id"
 
@@ -223,13 +226,23 @@ open class AddRecordFragment : Fragment() {
             photoUris.add(uri.toString())
             showPhotoPreview()
         } else if (uri != null) {
-            requireContext().contentResolver.delete(uri, null, null)
+            deletePhotoUris(listOf(uri.toString()))
         }
         pendingPhotoUri = null
+    }
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchPhotoCapture()
+        } else {
+            if (isAdded) Toast.makeText(requireContext(), R.string.record_photo_camera_permission_denied, Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingPhotoUri = savedInstanceState?.getString(KEY_PENDING_PHOTO_URI)?.let(Uri::parse)
         editingRecordId = when {
             savedInstanceState?.containsKey(KEY_RECORD_ID) == true -> savedInstanceState.getLong(KEY_RECORD_ID)
             arguments?.containsKey(KEY_RECORD_ID) == true -> arguments?.getLong(KEY_RECORD_ID)
@@ -650,6 +663,7 @@ open class AddRecordFragment : Fragment() {
         // An editor can become a new-entry form after “再记”. Persist that
         // transition explicitly so restoration cannot fall back to its old id.
         outState.putLong(KEY_RECORD_ID, editingRecordId ?: 0L)
+        pendingPhotoUri?.let { outState.putString(KEY_PENDING_PHOTO_URI, it.toString()) }
     }
 
     override fun onResume() {
@@ -1490,14 +1504,36 @@ open class AddRecordFragment : Fragment() {
                 return
             }
         }
-        val directory = File(requireContext().filesDir, "record_photos").apply { mkdirs() }
-        val photoFile = File(directory, "record_${System.currentTimeMillis()}.jpg")
-        pendingPhotoUri = FileProvider.getUriForFile(
-            requireContext(),
-            "${requireContext().packageName}.fileprovider",
-            photoFile
-        )
-        takePhotoLauncher.launch(pendingPhotoUri)
+        if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (_: Exception) {
+                Toast.makeText(requireContext(), R.string.record_photo_camera_unavailable, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        launchPhotoCapture()
+    }
+
+    private fun launchPhotoCapture() {
+        if (!isAdded) return
+        var photoFile: File? = null
+        try {
+            val directory = File(requireContext().filesDir, "record_photos").apply { mkdirs() }
+            val targetFile = File(directory, "record_${System.currentTimeMillis()}.jpg")
+            photoFile = targetFile
+            pendingPhotoUri = FileProvider.getUriForFile(
+                requireContext(),
+                "${requireContext().packageName}.fileprovider",
+                targetFile
+            )
+            takePhotoLauncher.launch(requireNotNull(pendingPhotoUri))
+        } catch (_: Exception) {
+            pendingPhotoUri?.let { deletePhotoUris(listOf(it.toString())) }
+            photoFile?.let { runCatching { if (it.exists()) it.delete() } }
+            pendingPhotoUri = null
+            context?.let { Toast.makeText(it, R.string.record_photo_camera_unavailable, Toast.LENGTH_SHORT).show() }
+        }
     }
 
     private fun showPhotoPreview() {
@@ -1568,7 +1604,7 @@ open class AddRecordFragment : Fragment() {
     private fun deletePhotoUris(uris: Collection<String>) {
         uris.forEach { uriString ->
             runCatching {
-                requireContext().contentResolver.delete(Uri.parse(uriString), null, null)
+                context?.applicationContext?.contentResolver?.delete(Uri.parse(uriString), null, null)
             }
         }
     }

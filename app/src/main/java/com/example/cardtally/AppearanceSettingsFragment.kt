@@ -36,7 +36,7 @@ class AppearanceSettingsFragment : Fragment() {
     private var syncingSelection = false
     private var appearanceReady = false
     private var syncingIconSelection = false
-    private val chooseWallpaper = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val chooseWallpaper = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) importWallpaper(uri)
     }
 
@@ -52,15 +52,9 @@ class AppearanceSettingsFragment : Fragment() {
         view.findViewById<View>(R.id.btn_back).setOnClickListener { parentFragmentManager.popBackStack() }
         WallpaperHelper.bindImage(view.findViewById<ImageView>(R.id.image_wallpaper_preview))
         view.findViewById<View>(R.id.button_choose_wallpaper).setOnClickListener {
-            chooseWallpaper.launch(arrayOf("image/*"))
-        }
-        view.findViewById<View>(R.id.button_reset_wallpaper).apply {
-            isEnabled = WallpaperHelper.hasCustomImage(requireContext())
-            setOnClickListener {
-                runWallpaperUpdate(view, R.string.theme_wallpaper_reset_failed, R.string.theme_wallpaper_applying) {
-                    WallpaperHelper.restoreDefault(it)
-                }
-            }
+            chooseWallpaper.launch(
+                androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
         }
         listOf(R.id.text_solid_background, R.id.text_picture_background).forEach { id ->
             ViewCompat.setAccessibilityHeading(view.findViewById(id), true)
@@ -251,8 +245,6 @@ class AppearanceSettingsFragment : Fragment() {
             isEnabled = !importing
             setText(if (importing) busyRes else R.string.theme_wallpaper_choose)
         }
-        root.findViewById<View>(R.id.button_reset_wallpaper).isEnabled =
-            !importing && WallpaperHelper.hasCustomImage(requireContext())
         listOf(R.id.group_theme, R.id.group_wallpaper_palette).forEach { id ->
             val group = root.findViewById<RadioGroup>(id)
             for (index in 0 until group.childCount) {

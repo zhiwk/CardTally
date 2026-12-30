@@ -25,6 +25,7 @@ import com.example.cardtally.model.Asset
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.LedgerSession
 import com.example.cardtally.util.TablerIconCatalog
+import com.google.android.material.checkbox.MaterialCheckBox
 
 class LedgerSetupFragment : Fragment() {
     companion object {
@@ -47,7 +48,7 @@ class LedgerSetupFragment : Fragment() {
     private lateinit var iconView: ImageView
     private lateinit var accountContainer: LinearLayout
     private lateinit var accountCount: TextView
-    private lateinit var selectAllButton: TextView
+    private lateinit var selectAllButton: MaterialCheckBox
     private lateinit var futureSwitch: com.google.android.material.materialswitch.MaterialSwitch
     private lateinit var saveButton: com.google.android.material.button.MaterialButton
     private lateinit var previewPanel: View
@@ -193,7 +194,10 @@ class LedgerSetupFragment : Fragment() {
         accountContainer.removeAllViews()
         accountCount.text = getString(R.string.ledger_direct_accounts_count, selectedAssetIds.size, assets.size)
         val allSelected = assets.isNotEmpty() && assets.all { it.id in selectedAssetIds }
-        selectAllButton.setText(if (allSelected) R.string.ledger_direct_clear_all else R.string.ledger_direct_select_all)
+        selectAllButton.isChecked = allSelected
+        selectAllButton.isEnabled = assets.isNotEmpty()
+        selectAllButton.contentDescription =
+            getString(if (allSelected) R.string.ledger_direct_clear_all else R.string.ledger_direct_select_all)
         assets.forEach { asset -> accountContainer.addView(accountRow(asset)) }
     }
 

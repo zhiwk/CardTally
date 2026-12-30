@@ -556,6 +556,8 @@
     <string name="record_transfer_select_assets">Choose both the from and to assets</string>
     <string name="record_transfer_same_asset">From and to assets must differ</string>
     <string name="record_photo_limit_reached">Up to %1$d photos per record</string>
+    <string name="record_photo_camera_permission_denied">Camera permission was not granted. Your draft is unchanged.</string>
+    <string name="record_photo_camera_unavailable">Cannot start the camera. Check camera availability and try again.</string>
     <string name="record_photo_preview_description">View photo %1$d</string>
     <string name="record_photo_delete_description">Delete photo %1$d</string>
     <string name="record_photo_fullscreen_description">Full-screen photo, tap to close</string>
@@ -992,10 +994,8 @@
     <string name="theme_wallpaper_deleting">Deleting…</string>
     <string name="theme_wallpaper_delete_failed">Cannot delete this picture. Please try again.</string>
     <string name="theme_wallpaper_choose">Add picture</string>
-    <string name="theme_wallpaper_reset">Restore default picture</string>
     <string name="theme_wallpaper_importing">Saving picture…</string>
     <string name="theme_wallpaper_import_failed">Cannot read or save this picture. Choose a valid image no larger than 32MB.</string>
-    <string name="theme_wallpaper_reset_failed">Cannot restore the default picture. Please try again.</string>
 
     <string name="ai_record_enable">Allow AI record proposals</string>
     <string name="ai_record_enable_hint">When enabled, AI can query this ledger’s records, assets and categories and send necessary query results and recent session history to your configured service and model. Highest/lowest, totals, averages, counts, category rankings and period comparisons are calculated locally in SQLite; dates, metrics and limited filters are fixed from the current request. Only scope, necessary metrics and limited hits are sent, not the full candidate list. Meal scope comes from the complete local expense-leaf catalog and does not fetch asset options for the analysis; drinks/snacks are included only when explicitly asked. Separate non-ranking itemized requests still send records by page, up to 20 per page. Recent session text is included when sending after reopening or changing APIs. Turning tools off does not clear saved session history. Final create, update and delete still require native confirmation. Asset balances, attachments, operation logs and credentials are not sent.</string>

@@ -21,9 +21,6 @@ object WallpaperHelper {
     private const val LEGACY_IMAGE_ID = "legacy"
     private val defaultImages = linkedMapOf(
         DEFAULT_IMAGE_ID to R.drawable.appearance_wallpaper,
-        "1c1b789c-7f29-4e9b-a9b7-9db0ba3e14d1" to R.raw.appearance_wallpaper_option_one,
-        "1c1b789c-7f29-4e9b-a9b7-9db0ba3e14d2" to R.raw.appearance_wallpaper_option_two,
-        "1c1b789c-7f29-4e9b-a9b7-9db0ba3e14d3" to R.raw.appearance_wallpaper_option_three
     )
     private val imageIdPattern = Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
     val defaultImageCount: Int get() = defaultImages.size
@@ -109,8 +106,6 @@ object WallpaperHelper {
         if (adoptSelection) selectImage(context, mapping[selected] ?: selected.takeIf { it in defaultImages } ?: DEFAULT_IMAGE_ID)
         clearCache()
     }
-
-    fun hasCustomImage(context: Context): Boolean = currentImageId(context) != DEFAULT_IMAGE_ID
 
     fun bindImage(image: ImageView) {
         val id = currentImageId(image.context)
@@ -232,9 +227,7 @@ object WallpaperHelper {
         }
     }
 
-    fun restoreDefault(context: Context) = selectImage(context, DEFAULT_IMAGE_ID)
-
-    /** Remove only an imported entry; all three packaged defaults are protected. */
+    /** Remove only an imported entry; the packaged default is protected. */
     fun deleteImage(context: Context, id: String) {
         require(id !in defaultImages) { "Default wallpapers cannot be deleted" }
         val file = requireNotNull(imageFile(context, id))

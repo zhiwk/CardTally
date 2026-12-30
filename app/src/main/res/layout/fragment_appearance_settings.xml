@@ -207,16 +207,6 @@
                             android:text="@string/theme_wallpaper_choose"
                             app:cornerRadius="12dp" />
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/button_reset_wallpaper"
-                            style="@style/Widget.Material3.Button.TextButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:layout_weight="1"
-                            android:minHeight="48dp"
-                            android:text="@string/theme_wallpaper_reset"
-                            app:cornerRadius="12dp" />
                     </LinearLayout>
 
                     <TextView

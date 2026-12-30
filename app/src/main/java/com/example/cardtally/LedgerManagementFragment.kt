@@ -87,7 +87,7 @@ class LedgerManagementFragment : Fragment() {
             if (isManagement) R.string.ledger_direct_title else R.string.ledger_direct_selector_title
         )
         newButton = root.findViewById<ImageButton>(R.id.button_ledger_management_add).apply {
-            visibility = if (isManagement) View.VISIBLE else View.GONE
+            visibility = if (isManagement && selectionMode) View.GONE else View.VISIBLE
             contentDescription = getString(R.string.ledger_direct_new)
             setOnClickListener {
                 parentFragmentManager.beginTransaction()
@@ -125,7 +125,7 @@ class LedgerManagementFragment : Fragment() {
         selectButton.contentDescription =
             getString(if (selectionMode) R.string.ledger_direct_cancel else R.string.ledger_direct_select)
         selectionBackCallback?.isEnabled = isManagement && selectionMode && activeDialog == null
-        newButton.visibility = if (isManagement && !selectionMode) View.VISIBLE else View.GONE
+        newButton.visibility = if (isManagement && selectionMode) View.GONE else View.VISIBLE
         selectionHeader.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
         selectionActions.visibility = if (isManagement && selectionMode) View.VISIBLE else View.GONE
         selectionCount.text = getString(R.string.ledger_direct_selected_count, selectedIds.size)

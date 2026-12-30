@@ -539,6 +539,8 @@
     <string name="record_transfer_select_assets">请选择转出和转入资产</string>
     <string name="record_transfer_same_asset">转出和转入资产不能相同</string>
     <string name="record_photo_limit_reached">当前记录最多添加%1$d张图片</string>
+    <string name="record_photo_camera_permission_denied">未授予相机权限，草稿未受影响</string>
+    <string name="record_photo_camera_unavailable">无法启动相机，请检查设备相机后重试</string>
     <string name="record_photo_preview_description">查看第%1$d张照片</string>
     <string name="record_photo_delete_description">删除第%1$d张照片</string>
     <string name="record_photo_fullscreen_description">全屏查看照片，点击关闭</string>
@@ -1078,10 +1080,8 @@
     <string name="theme_wallpaper_deleting">正在删除…</string>
     <string name="theme_wallpaper_delete_failed">无法删除图片，请重试</string>
     <string name="theme_wallpaper_choose">添加图片</string>
-    <string name="theme_wallpaper_reset">恢复默认图片</string>
     <string name="theme_wallpaper_importing">正在保存图片…</string>
     <string name="theme_wallpaper_import_failed">无法读取或保存图片，请选择一张有效且不超过 32MB 的图片</string>
-    <string name="theme_wallpaper_reset_failed">无法恢复默认图片，请重试</string>
 
     <string name="ai_record_enable">允许 AI 提出账单操作</string>
     <string name="ai_record_enable_hint">开启后，AI 可在当前账本自动查询账单、资产和分类，并将必要查询结果及本会话近期历史发送给所配置的服务和模型。最高/最低、总额、均值、计数、分类排名和期间比较在本机 SQLite 汇总；日期、指标和有限过滤由当前请求约束。只发送范围、必要指标和有限命中，不发送全量候选记录。餐饮范围取自本机完整支出叶子分类目录，不为统计另发资产选项；饮料/零食仅在问题明确提及时纳入。独立的非排名逐笔明细查询仍按页发送记录，每页最多 20 条。重新打开会话或切换 API 后，近期会话文本仍会提供；关闭账单工具不会清除已保存的会话历史。最终新增、修改或删除账单仍须原生确认。不发送资产余额、附件、操作日志或凭据。</string>
