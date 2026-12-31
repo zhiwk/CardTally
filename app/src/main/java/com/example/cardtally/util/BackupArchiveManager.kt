@@ -37,7 +37,23 @@ import javax.crypto.spec.SecretKeySpec
  * Portable, additive backup. A source installation and its original row ID identify an imported
  * item; matching amounts, dates or names alone never make two rows the same item.
  */
-class BackupArchiveManager(private val context: Context) {
+class BackupArchiveManager internal constructor(
+    private val context: Context,
+    private val restoreHooks: RestoreHooks? = null
+) {
+    internal data class RestoreHooks(
+        val restoreWallpapers: ((Context, List<Pair<String, File>>, String, Boolean) -> Unit)? = null,
+        val replayPendingPreferencesAfterCommit: (() -> Unit)? = null,
+        val deleteUnreferencedPhoto: ((File) -> Boolean)? = null
+    )
+
+    enum class PostCommitStage { PREFERENCES, WALLPAPER, PHOTO_CLEANUP }
+
+    data class PostCommitFailure(val stage: PostCommitStage, val cause: Exception)
+
+    class PendingPreferencesReplayException(cause: Exception) :
+        IllegalStateException("A previously committed backup still has unapplied preferences", cause)
+
     class AssetBalanceConflictException : IllegalStateException("Asset balance conflict")
     class RecordBalanceConflictException : IllegalStateException("Backup and retained records disagree on asset history")
     class PreviewChangedException : IllegalStateException("Backup preview changed")
@@ -55,7 +71,8 @@ class BackupArchiveManager(private val context: Context) {
         val ledgers: Int, val categories: Int, val assets: Int, val records: Int,
         val recurring: Int, val sessions: Int, val messages: Int,
         val legacy: Boolean = false, val skipped: Int = 0, val different: Int = 0,
-        val balanceConflicts: Int = 0, val balanceEvents: Int = 0, val approval: PreviewApproval? = null
+        val balanceConflicts: Int = 0, val balanceEvents: Int = 0, val approval: PreviewApproval? = null,
+        val postCommitFailures: List<PostCommitFailure> = emptyList()
     )
 
     fun exportTo(output: OutputStream, password: CharArray) {
@@ -529,16 +546,34 @@ class BackupArchiveManager(private val context: Context) {
                     WallpaperHelper.backupFiles(context).isEmpty() && WallpaperHelper.currentImageId(context) == WallpaperHelper.DEFAULT_IMAGE_ID
                 val hash = archiveHash()
                 beforeMerge()
-                val result = merge(root, photoUris, dryRun, useBackupBalances, approval, hash)
+                var result = merge(root, photoUris, dryRun, useBackupBalances, approval, hash)
                 try {
-                    if (!dryRun && root.has("wallpapers")) WallpaperHelper.restoreBackupFiles(context, wallpaperFiles,
-                        root.optString("selectedWallpaper", WallpaperHelper.DEFAULT_IMAGE_ID), adoptWallpaper)
+                    if (!dryRun && root.has("wallpapers")) {
+                        try {
+                            (restoreHooks?.restoreWallpapers ?: WallpaperHelper::restoreBackupFiles)(
+                                context, wallpaperFiles,
+                                root.optString("selectedWallpaper", WallpaperHelper.DEFAULT_IMAGE_ID), adoptWallpaper
+                            )
+                        } catch (error: Exception) {
+                            result = result.copy(postCommitFailures = result.postCommitFailures +
+                                PostCommitFailure(PostCommitStage.WALLPAPER, error))
+                        }
+                    }
                 } finally { wallpaperFiles.forEach { it.second.delete() } }
-                cleanupUnreferenced(newFiles)
+                if (dryRun) {
+                    cleanupUnreferenced(newFiles)
+                } else {
+                    try {
+                        cleanupUnreferenced(newFiles)
+                    } catch (error: Exception) {
+                        result = result.copy(postCommitFailures = result.postCommitFailures +
+                            PostCommitFailure(PostCommitStage.PHOTO_CLEANUP, error))
+                    }
+                }
                 return result
             }
         } catch (error: Exception) {
-            // The database may already have committed even if a preference write failed.
+            // Earlier preference replay may refer to a backup committed before this attempt.
             runCatching { cleanupUnreferenced(newFiles) }
             throw error
         } finally { wallpaperStages.forEach { it.delete() } }
@@ -631,7 +666,10 @@ class BackupArchiveManager(private val context: Context) {
                     "SELECT 1 FROM records WHERE photo_uri = ? OR photo_uris LIKE ? LIMIT 1",
                     arrayOf(uri, "%" + uri + "%")
                 ).use { it.moveToFirst() }
-                if (!referenced) file.delete()
+                if (!referenced && file.exists()) {
+                    val deleted = restoreHooks?.deleteUnreferencedPhoto?.invoke(file) ?: file.delete()
+                    check(deleted || !file.exists()) { "Could not delete an unreferenced imported photo" }
+                }
             }
         }
     }
@@ -640,7 +678,13 @@ class BackupArchiveManager(private val context: Context) {
         root: JSONObject, photos: Map<String, String>, dryRun: Boolean, useBackupBalances: Boolean,
         approval: PreviewApproval?, archiveHash: ByteArray
     ): MergeResult {
-        if (!dryRun) replayPendingPreferences()
+        if (!dryRun) {
+            try {
+                replayPendingPreferences()
+            } catch (error: Exception) {
+                throw PendingPreferencesReplayException(error)
+            }
+        }
         val source = root.getString("sourceId")
         val tables = root.getJSONObject("tables")
         val aliases = readAliases(root)
@@ -945,10 +989,18 @@ class BackupArchiveManager(private val context: Context) {
                 db.endTransaction()
             }
         }
-        if (!dryRun) replayPendingPreferences()
-        return MergeResult(ledgers, categories, assets, records, recurring, sessions, messages,
+        var result = MergeResult(ledgers, categories, assets, records, recurring, sessions, messages,
             skipped = skipped, different = different, balanceConflicts = balanceConflicts,
             balanceEvents = balanceEvents, approval = previewApproval)
+        if (!dryRun) {
+            try {
+                restoreHooks?.replayPendingPreferencesAfterCommit?.invoke() ?: replayPendingPreferences()
+            } catch (error: Exception) {
+                result = result.copy(postCommitFailures = result.postCommitFailures +
+                    PostCommitFailure(PostCommitStage.PREFERENCES, error))
+            }
+        }
+        return result
     }
 
     private fun disableUnavailableRecurringTasks(db: SQLiteDatabase) {

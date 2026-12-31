@@ -1,5 +1,6 @@
 ﻿package com.example.cardtally.database
 
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.testing.IsolatedTestGuard
@@ -7,6 +8,7 @@ import com.example.cardtally.model.Asset
 import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
 import com.example.cardtally.util.recordDeletionBlockedMessage
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +23,7 @@ import org.junit.runner.RunWith
 class DatabaseHelperRecordDeletionTest {
 
     private lateinit var databaseHelper: DatabaseHelper
+    private val photoFixtures = mutableListOf<File>()
 
     @Before
     fun setUp() {
@@ -35,12 +38,14 @@ class DatabaseHelperRecordDeletionTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         databaseHelper.close()
         context.deleteDatabase(DATABASE_NAME)
+        photoFixtures.forEach { it.delete() }
     }
 
     @Test
     fun deleteExpenseAndUndo_restoresExactRecordAndBalanceOnlyOnce() {
         val assetId = databaseHelper.addAsset(Asset(name = ASSET_NAME, amount = 1_000.0))
         val categoryId = databaseHelper.addCategory(Category(name = "Breakfast", type = EXPENSE_TYPE))
+        val photo = createPhoto("undo-keeps-photo")
         val recordId = databaseHelper.addRecord(
             Record(
                 date = "2026-08-15",
@@ -52,7 +57,9 @@ class DatabaseHelperRecordDeletionTest {
                 type = EXPENSE_TYPE,
                 description = "Fixture note",
                 assetId = assetId,
-                assetSource = ASSET_NAME
+                assetSource = ASSET_NAME,
+                photoUri = photo.uri,
+                photoUris = listOf(photo.uri)
             )
         )
         val expectedRecord = databaseHelper.getRecordById(recordId)
@@ -62,9 +69,11 @@ class DatabaseHelperRecordDeletionTest {
             ?: throw AssertionError("Expected undoable deletion result")
 
         assertNull(databaseHelper.getRecordById(recordId))
+        assertTrue(photo.file.exists())
         assertEquals(1_000.0, activeAssetAmount(assetId), 0.0)
         assertTrue(databaseHelper.undoRecordDeletion(token, DELETED_AT + 1))
         assertEquals(expectedRecord, databaseHelper.getRecordById(recordId))
+        assertTrue(photo.file.exists())
         assertEquals(900.0, activeAssetAmount(assetId), 0.0)
         assertFalse(databaseHelper.undoRecordDeletion(token, DELETED_AT + 2))
         assertEquals(900.0, activeAssetAmount(assetId), 0.0)
@@ -99,6 +108,7 @@ class DatabaseHelperRecordDeletionTest {
         val ledgerId = databaseHelper.addLedger("ZzArchivedDeletionLedger")
         val assetId = databaseHelper.addAsset(Asset(name = "Archived ledger wallet", amount = 1_000.0))
         val categoryId = databaseHelper.addCategory(Category(name = "Archived ledger expense", type = EXPENSE_TYPE))
+        val photo = createPhoto("archived-ledger")
 
         DatabaseHelper(context, ledgerId).use { scoped ->
             val firstId = scoped.addRecord(
@@ -109,7 +119,9 @@ class DatabaseHelperRecordDeletionTest {
                     categoryId = categoryId,
                     type = EXPENSE_TYPE,
                     assetId = assetId,
-                    assetSource = "Archived ledger wallet"
+                    assetSource = "Archived ledger wallet",
+                    photoUri = photo.uri,
+                    photoUris = listOf(photo.uri)
                 )
             )
             val token = (scoped.deleteRecord(firstId, DELETED_AT) as? DatabaseHelper.RecordDeletionResult.Undoable)
@@ -140,6 +152,7 @@ class DatabaseHelperRecordDeletionTest {
             assertTrue(scoped.getRecordById(secondId) != null)
             assertEquals(950.0, activeAssetAmount(assetId), 0.0)
             assertEquals(1L, scalar("record_deletion_undo"))
+            assertTrue(photo.file.exists())
 
             assertFalse(databaseHelper.undoRecordDeletion(token, DELETED_AT + 1))
             assertFalse(databaseHelper.undoRecordDeletion(token, expiry + 1))
@@ -148,6 +161,7 @@ class DatabaseHelperRecordDeletionTest {
             assertTrue(scoped.getRecordById(secondId) != null)
             assertEquals(950.0, activeAssetAmount(assetId), 0.0)
             assertEquals(1L, scalar("record_deletion_undo"))
+            assertTrue(photo.file.exists())
             assertEquals(
                 context.getString(com.example.cardtally.R.string.record_delete_archived_ledger),
                 context.recordDeletionBlockedMessage(DatabaseHelper.RecordDeletionBlockReason.ARCHIVED_LEDGER)
@@ -193,6 +207,7 @@ class DatabaseHelperRecordDeletionTest {
     @Test
     fun undoRecordDeletion_afterExpirationIsNoOp() {
         val assetId = databaseHelper.addAsset(Asset(name = ASSET_NAME, amount = 1_000.0))
+        val sharedPhoto = createPhoto("shared-expiry")
         val recordId = databaseHelper.addRecord(
             Record(
                 date = "2026-08-15",
@@ -200,16 +215,122 @@ class DatabaseHelperRecordDeletionTest {
                 category = "Food",
                 type = EXPENSE_TYPE,
                 assetId = assetId,
-                assetSource = ASSET_NAME
+                assetSource = ASSET_NAME,
+                photoUri = sharedPhoto.uri,
+                photoUris = listOf(sharedPhoto.uri)
+            )
+        )
+        val secondRecordId = databaseHelper.addRecord(
+            Record(
+                date = "2026-08-16",
+                amount = 25.0,
+                category = "Food",
+                type = EXPENSE_TYPE,
+                photoUri = sharedPhoto.uri,
+                photoUris = listOf(sharedPhoto.uri)
             )
         )
         val token = (databaseHelper.deleteRecord(recordId, DELETED_AT)
             as? DatabaseHelper.RecordDeletionResult.Undoable)?.token
             ?: throw AssertionError("Expected undoable deletion result")
 
+        assertTrue(sharedPhoto.file.exists())
         assertFalse(databaseHelper.undoRecordDeletion(token, token.expiresAtEpochMs))
         assertNull(databaseHelper.getRecordById(recordId))
+        assertTrue(sharedPhoto.file.exists())
         assertEquals(1_000.0, activeAssetAmount(assetId), 0.0)
+
+        val secondToken = (databaseHelper.deleteRecord(secondRecordId, token.expiresAtEpochMs + 1)
+            as? DatabaseHelper.RecordDeletionResult.Undoable)?.token
+            ?: throw AssertionError("Expected undoable deletion result")
+        assertTrue(sharedPhoto.file.exists())
+        assertFalse(databaseHelper.undoRecordDeletion(secondToken, secondToken.expiresAtEpochMs))
+        assertFalse(sharedPhoto.file.exists())
+
+        val expiryPhoto = createPhoto("next-delete-expiry")
+        val expiredRecordId = databaseHelper.addRecord(
+            Record(
+                date = "2026-08-17",
+                amount = 15.0,
+                category = "Food",
+                type = EXPENSE_TYPE,
+                photoUri = expiryPhoto.uri,
+                photoUris = listOf(expiryPhoto.uri)
+            )
+        )
+        val expiredToken = (databaseHelper.deleteRecord(expiredRecordId, DELETED_AT)
+            as? DatabaseHelper.RecordDeletionResult.Undoable)?.token
+            ?: throw AssertionError("Expected undoable deletion result")
+        val triggerId = databaseHelper.addRecord(
+            Record(date = "2026-08-18", amount = 5.0, category = "Food", type = EXPENSE_TYPE)
+        )
+        assertTrue(expiryPhoto.file.exists())
+        assertTrue(
+            databaseHelper.deleteRecord(triggerId, expiredToken.expiresAtEpochMs) is
+                DatabaseHelper.RecordDeletionResult.Undoable
+        )
+        assertFalse(expiryPhoto.file.exists())
+
+        val retryPhoto = createPhoto("retry-expiry")
+        val retryRecordId = databaseHelper.addRecord(
+            Record(
+                date = "2026-08-18",
+                amount = 12.0,
+                category = "Food",
+                type = EXPENSE_TYPE,
+                photoUri = retryPhoto.uri,
+                photoUris = listOf(retryPhoto.uri)
+            )
+        )
+        val retryToken = (databaseHelper.deleteRecord(retryRecordId, DELETED_AT)
+            as? DatabaseHelper.RecordDeletionResult.Undoable)?.token
+            ?: throw AssertionError("Expected an undoable deletion result")
+        val retryTriggerId = databaseHelper.addRecord(
+            Record(date = "2026-08-19", amount = 4.0, category = "Food", type = EXPENSE_TYPE)
+        )
+        val pendingBeforeRetry = scalar("record_deletion_undo")
+        val photoDirectory = requireNotNull(retryPhoto.file.parentFile)
+        assertTrue(photoDirectory.setWritable(false))
+        try {
+            assertTrue(
+                databaseHelper.deleteRecord(retryTriggerId, retryToken.expiresAtEpochMs) is
+                    DatabaseHelper.RecordDeletionResult.Undoable
+            )
+            assertTrue(retryPhoto.file.exists())
+            assertEquals(pendingBeforeRetry + 1, scalar("record_deletion_undo"))
+        } finally {
+            photoDirectory.setWritable(true)
+        }
+        val retryAgainId = databaseHelper.addRecord(
+            Record(date = "2026-08-20", amount = 3.0, category = "Food", type = EXPENSE_TYPE)
+        )
+        assertTrue(
+            databaseHelper.deleteRecord(retryAgainId, retryToken.expiresAtEpochMs + 1) is
+                DatabaseHelper.RecordDeletionResult.Undoable
+        )
+        assertFalse(retryPhoto.file.exists())
+
+        val restartPhoto = createPhoto("restart-expiry")
+        val restartRecordId = databaseHelper.addRecord(
+            Record(
+                date = "2026-08-19",
+                amount = 10.0,
+                category = "Food",
+                type = EXPENSE_TYPE,
+                photoUri = restartPhoto.uri,
+                photoUris = listOf(restartPhoto.uri)
+            )
+        )
+        assertTrue(
+            databaseHelper.deleteRecord(restartRecordId, DELETED_AT) is
+                DatabaseHelper.RecordDeletionResult.Undoable
+        )
+        assertTrue(restartPhoto.file.exists())
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        databaseHelper.close()
+        databaseHelper = DatabaseHelper(context)
+        databaseHelper.readableDatabase
+        assertFalse(restartPhoto.file.exists())
     }
 
     @Test
@@ -289,9 +410,11 @@ class DatabaseHelperRecordDeletionTest {
         // The destination is protected even when its name changed after the transfer.
         val sourceId = databaseHelper.addAsset(Asset(name = "Transfer source", amount = 1_000.0))
         val destinationId = databaseHelper.addAsset(Asset(name = "Transfer destination", amount = 500.0))
+        val transferPhoto = createPhoto("transfer-delete")
         val transferId = databaseHelper.addRecord(Record(
             date = "2026-08-15", type = 2, amount = 100.0, fee = 5.0,
-            assetId = sourceId, destinationAssetId = destinationId
+            assetId = sourceId, destinationAssetId = destinationId,
+            photoUri = transferPhoto.uri, photoUris = listOf(transferPhoto.uri)
         ))
         assertTrue(transferId > 0)
         assertEquals(895.0, activeAssetAmount(sourceId), 0.0)
@@ -303,9 +426,17 @@ class DatabaseHelperRecordDeletionTest {
 
         assertTrue(databaseHelper.unarchiveAsset(destinationId))
         val undoCountBeforeTransferDelete = scalar("record_deletion_undo")
+        databaseHelper.writableDatabase.beginTransaction()
+        assertEquals(DatabaseHelper.RecordDeletionResult.Deleted, databaseHelper.deleteRecord(transferId))
+        databaseHelper.writableDatabase.endTransaction()
+        assertTrue(databaseHelper.getRecordById(transferId) != null)
+        assertTrue(transferPhoto.file.exists())
+        assertEquals(undoCountBeforeTransferDelete, scalar("record_deletion_undo"))
+
         val transferDelete = databaseHelper.deleteRecord(transferId)
         assertEquals(DatabaseHelper.RecordDeletionResult.Deleted, transferDelete)
         assertNull(databaseHelper.getRecordById(transferId))
+        assertFalse(transferPhoto.file.exists())
         assertEquals(1_000.0, activeAssetAmount(sourceId), 0.0)
         assertEquals(500.0, activeAssetAmount(destinationId), 0.0)
         assertEquals(undoCountBeforeTransferDelete, scalar("record_deletion_undo"))
@@ -320,9 +451,11 @@ class DatabaseHelperRecordDeletionTest {
         for (archiveSource in listOf(true, false)) {
             val sourceId = databaseHelper.addAsset(Asset(name = "Source $archiveSource", amount = 1_000.0))
             val destinationId = databaseHelper.addAsset(Asset(name = "Destination $archiveSource", amount = 500.0))
+            val photo = createPhoto("blocked-transfer-$archiveSource")
             val transferId = databaseHelper.addRecord(Record(
                 date = "2026-08-15", type = 2, amount = 100.0, fee = 5.0,
-                assetId = sourceId, destinationAssetId = destinationId
+                assetId = sourceId, destinationAssetId = destinationId,
+                photoUri = photo.uri, photoUris = listOf(photo.uri)
             ))
             assertTrue(transferId > 0)
             val archivedId = if (archiveSource) sourceId else destinationId
@@ -341,6 +474,7 @@ class DatabaseHelperRecordDeletionTest {
             assertEquals(895.0, activeOrArchivedAmount(sourceId), 0.0)
             assertEquals(600.0, activeOrArchivedAmount(destinationId), 0.0)
             assertEquals(undoBefore, scalar("record_deletion_undo"))
+            assertTrue(photo.file.exists())
         }
     }
 
@@ -419,6 +553,17 @@ class DatabaseHelperRecordDeletionTest {
             check(cursor.moveToFirst())
             cursor.getLong(0)
         }
+
+    private data class PhotoFixture(val file: File, val uri: String)
+
+    private fun createPhoto(name: String): PhotoFixture {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.filesDir, "record_photos").apply { mkdirs() }
+        val file = File(directory, "$name.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        photoFixtures += file
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).toString()
+        return PhotoFixture(file, uri)
+    }
 
     private fun categoryDeletionError(categoryId: Long): DatabaseHelper.CategoryOperationError {
         return try {

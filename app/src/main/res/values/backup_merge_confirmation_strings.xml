@@ -5,6 +5,10 @@
     <string name="local_backup_unreadable">无法读取或识别该备份。请选择卡片记账导出的加密备份、ZIP 或旧版 JSON 文件。</string>
     <string name="backup_merge_estimate">预计新增：账本 %1$d，分类 %2$d，资产 %3$d，记录 %4$d，重复记账 %5$d，会话 %6$d，消息 %7$d\n跳过已有条目：%8$d\n其中有非余额差异：%9$d（这些字段保留本机值）\n已有数据时，同名设置保留本机值；备份中的删除不会同步。</string>
     <string name="cloud_merge_confirmation">确认将云备份与本机数据合并？不会替换整个数据库。</string>
+    <string name="backup_restore_preferences_partial">财务数据已恢复，但备份设置未能全部应用；待应用设置已保留在本机。修复存储问题后重新导入同一备份可安全重试，已合并条目不会重复创建，现有账单附件不会删除。</string>
+    <string name="backup_restore_preferences_pending">本次尚未开始合并当前文件；本机可能仍有上次恢复留下的待应用设置（对应财务数据已提交）。修复存储问题后重新导入同一备份可安全重试，已合并条目不会重复创建，现有账单附件不会删除。</string>
+    <string name="backup_restore_wallpaper_partial">财务数据和账单附件已恢复，但图库内容或当前背景选择未完成。修复空间后重新导入同一备份可补齐图库；相同图片按内容哈希复用，不会重复生成。若本机已有主题设置或图库，备份中的背景选择不会自动应用，请到外观页手动选择。</string>
+    <string name="backup_restore_photo_cleanup_partial">财务数据和账单附件已恢复，但本次导入的未引用临时照片清理失败，可能遗留本机临时文件。账单引用的照片不会删除；重新导入不会清理此前遗留文件，请勿用再次合并作为清理办法。</string>
     <plurals name="backup_overwrite_notice">
         <item quantity="other">将用备份余额覆盖 %1$d 个冲突资产的本机余额。</item>
     </plurals>

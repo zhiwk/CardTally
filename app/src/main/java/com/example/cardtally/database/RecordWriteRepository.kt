@@ -19,7 +19,7 @@ internal class RecordWriteRepository(
     private val applyAssetEffect: (SQLiteDatabase, Record, Boolean) -> Unit,
     private val adjustAssetBalance: (SQLiteDatabase, Long, String?, Double, Boolean) -> Boolean,
     private val assetAvailability: (SQLiteDatabase, Long) -> AssetAvailability,
-    private val deleteRecordPhotos: (Record) -> Unit,
+    private val deleteRecordPhotos: (SQLiteDatabase, Record, Long) -> Boolean,
     private val columns: Columns
 ) {
     data class Columns(
@@ -103,6 +103,7 @@ internal class RecordWriteRepository(
         expectedLedgerId: Long? = null
     ): DatabaseHelper.RecordDeletionResult {
         val db = writableDatabase()
+        var cleanupExpiredUndoAfterCommit = false
         db.beginTransaction()
         try {
             val record = findRecordForDeletion(db, id)
@@ -123,11 +124,6 @@ internal class RecordWriteRepository(
                 ?.let { reason ->
                     return DatabaseHelper.RecordDeletionResult.Blocked(reason)
                 }
-            db.delete(
-                columns.undoTable,
-                "${columns.undoExpiresAt} <= ?",
-                arrayOf(deletedAtEpochMs.toString())
-            )
             if (record.type == 2) {
                 applyAssetEffect(db, record, true)
                 check(
@@ -137,7 +133,9 @@ internal class RecordWriteRepository(
                         arrayOf(id.toString(), requireNotNull(record.ledgerId).toString())
                     ) == 1
                 )
+                queueImmediatePhotoCleanup(db, record, deletedAtEpochMs)
                 db.setTransactionSuccessful()
+                cleanupExpiredUndoAfterCommit = true
                 return DatabaseHelper.RecordDeletionResult.Deleted
             }
 
@@ -162,8 +160,8 @@ internal class RecordWriteRepository(
                     arrayOf(id.toString(), requireNotNull(record.ledgerId).toString())
                 ) == 1
             )
-            deleteRecordPhotos(record)
             db.setTransactionSuccessful()
+            cleanupExpiredUndoAfterCommit = true
             return DatabaseHelper.RecordDeletionResult.Undoable(token)
         } catch (_: RecordAssetBalanceRepository.AssetUnavailableException) {
             return DatabaseHelper.RecordDeletionResult.Failed
@@ -175,11 +173,15 @@ internal class RecordWriteRepository(
             return DatabaseHelper.RecordDeletionResult.Failed
         } finally {
             db.endTransaction()
+            if (cleanupExpiredUndoAfterCommit && !db.inTransaction()) {
+                runCatching { cleanupExpiredUndoAttachments(db, deletedAtEpochMs) }
+            }
         }
     }
 
     fun undoDeletion(token: DatabaseHelper.RecordDeletionToken, nowEpochMs: Long): Boolean {
         val db = writableDatabase()
+        var cleanupExpiredUndoAfterCommit = false
         db.beginTransaction()
         try {
             val undoEntry = db.rawQuery(
@@ -200,8 +202,7 @@ internal class RecordWriteRepository(
             }
             if (!isLedgerActive(db, undoEntry.record.ledgerId)) return false
             if (nowEpochMs >= undoEntry.expiresAtEpochMs) {
-                db.delete(columns.undoTable, "${columns.undoToken} = ?", arrayOf(token.value))
-                db.setTransactionSuccessful()
+                cleanupExpiredUndoAfterCommit = true
                 return false
             }
 
@@ -222,7 +223,56 @@ internal class RecordWriteRepository(
             return true
         } finally {
             db.endTransaction()
+            if (cleanupExpiredUndoAfterCommit && !db.inTransaction()) {
+                runCatching { cleanupExpiredUndoAttachments(db, nowEpochMs) }
+            }
         }
+    }
+
+    /**
+     * Expired undo rows are durable attachment-cleanup work. Keeping them until a committed
+     * cleanup pass makes process death and nested transaction rollback safe.
+     */
+    fun cleanupExpiredUndoAttachments(db: SQLiteDatabase, nowEpochMs: Long) {
+        if (db.isReadOnly || db.inTransaction()) return
+
+        db.beginTransaction()
+        try {
+            val expiredEntries = mutableListOf<Pair<String, Record>>()
+            db.rawQuery(
+                "SELECT undo.* FROM ${columns.undoTable} AS undo " +
+                    "WHERE undo.${columns.undoExpiresAt} <= ? AND undo.${columns.recordLedgerId} IN " +
+                    "(SELECT ${columns.ledgerPrimaryKey} FROM ${columns.ledgersTable} " +
+                    "WHERE ${columns.ledgerArchivedAt} IS NULL)",
+                arrayOf(nowEpochMs.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    expiredEntries += cursor.getString(cursor.getColumnIndexOrThrow(columns.undoToken)) to
+                        recordFromCursor(cursor)
+                }
+            }
+            val completedTokens = expiredEntries.mapNotNull { (token, record) ->
+                token.takeIf { deleteRecordPhotos(db, record, nowEpochMs) }
+            }
+            completedTokens.forEach { token ->
+                db.delete(
+                    columns.undoTable,
+                    "${columns.undoToken} = ? AND ${columns.undoExpiresAt} <= ? AND " +
+                        "${columns.recordLedgerId} IN (SELECT ${columns.ledgerPrimaryKey} " +
+                        "FROM ${columns.ledgersTable} WHERE ${columns.ledgerArchivedAt} IS NULL)",
+                    arrayOf(token, nowEpochMs.toString())
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun queueImmediatePhotoCleanup(db: SQLiteDatabase, record: Record, nowEpochMs: Long) {
+        if (record.photoUri.isNullOrBlank() && record.photoUris.isEmpty()) return
+        val token = DatabaseHelper.RecordDeletionToken(UUID.randomUUID().toString(), nowEpochMs)
+        check(db.insertOrThrow(columns.undoTable, null, undoValues(record, token, 0.0)) != -1L)
     }
 
     private data class UndoEntry(

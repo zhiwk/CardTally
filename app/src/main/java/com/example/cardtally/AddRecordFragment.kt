@@ -50,6 +50,8 @@ import com.example.cardtally.model.Category
 import com.example.cardtally.model.Record
 import com.example.cardtally.state.RecordFormState
 import com.example.cardtally.state.RecordEntryValidator
+import com.example.cardtally.state.RecordPhotoAttachmentChanges
+import com.example.cardtally.state.RecordPhotoCaptureFlow
 import com.example.cardtally.state.RecordSheet
 import com.example.cardtally.state.RecordType
 import com.example.cardtally.database.CategoryTreeOrdering
@@ -83,6 +85,7 @@ open class AddRecordFragment : Fragment() {
         private const val CATEGORY_RESELECTION_REQUIRED = -1L
         private const val KEY_RECORD_ID = "record_id"
         private const val KEY_PENDING_PHOTO_URI = "pending_photo_uri"
+        private const val KEY_PHOTO_PERMISSION_PENDING = "photo_permission_pending"
         private const val KEY_INITIAL_FORM_STATE = "initial_form_state"
         private const val KEY_ENTRY_LEDGER_ID = "entry_ledger_id"
 
@@ -189,7 +192,6 @@ open class AddRecordFragment : Fragment() {
     private var archivedEditDialog: androidx.appcompat.app.AlertDialog? = null
     private var photoUris = mutableListOf<String>()
     private var savedPhotoUris = emptyList<String>()
-    private var pendingPhotoUri: Uri? = null
 
     /** Current record sheet, exposed internally for device interaction tests. */
     internal var activeSheetDialogForTest: BottomSheetDialog? = null
@@ -221,28 +223,39 @@ open class AddRecordFragment : Fragment() {
     private val takePhotoLauncher = registerForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { success ->
-        val uri = pendingPhotoUri
-        if (success && uri != null) {
-            photoUris.add(uri.toString())
-            showPhotoPreview()
-        } else if (uri != null) {
-            deletePhotoUris(listOf(uri.toString()))
-        }
-        pendingPhotoUri = null
+        photoCaptureFlow.onCameraResult(success)
     }
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            launchPhotoCapture()
-        } else {
-            if (isAdded) Toast.makeText(requireContext(), R.string.record_photo_camera_permission_denied, Toast.LENGTH_SHORT).show()
-        }
+        photoCaptureFlow.onPermissionResult(granted)
+    }
+    private lateinit var photoCaptureFlow: RecordPhotoCaptureFlow
+
+    init {
+        photoCaptureFlow = RecordPhotoCaptureFlow(
+            createPhotoUri = ::createPhotoUri,
+            launchCamera = { uri -> takePhotoLauncher.launch(Uri.parse(uri)) },
+            deletePhotoUri = { uri -> deletePhotoUris(listOf(uri)) },
+            onPhotoCaptured = { uri ->
+                photoUris.add(uri)
+                showPhotoPreview()
+            },
+            onUnavailable = {
+                context?.let { Toast.makeText(it, R.string.record_photo_camera_unavailable, Toast.LENGTH_SHORT).show() }
+            },
+            onPermissionDenied = {
+                context?.let { Toast.makeText(it, R.string.record_photo_camera_permission_denied, Toast.LENGTH_SHORT).show() }
+            }
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingPhotoUri = savedInstanceState?.getString(KEY_PENDING_PHOTO_URI)?.let(Uri::parse)
+        photoCaptureFlow.restoreState(
+            uri = savedInstanceState?.getString(KEY_PENDING_PHOTO_URI),
+            permissionRequestPending = savedInstanceState?.getBoolean(KEY_PHOTO_PERMISSION_PENDING) == true
+        )
         editingRecordId = when {
             savedInstanceState?.containsKey(KEY_RECORD_ID) == true -> savedInstanceState.getLong(KEY_RECORD_ID)
             arguments?.containsKey(KEY_RECORD_ID) == true -> arguments?.getLong(KEY_RECORD_ID)
@@ -663,7 +676,11 @@ open class AddRecordFragment : Fragment() {
         // An editor can become a new-entry form after “再记”. Persist that
         // transition explicitly so restoration cannot fall back to its old id.
         outState.putLong(KEY_RECORD_ID, editingRecordId ?: 0L)
-        pendingPhotoUri?.let { outState.putString(KEY_PENDING_PHOTO_URI, it.toString()) }
+        photoCaptureFlow.pendingUri()?.let { outState.putString(KEY_PENDING_PHOTO_URI, it) }
+        outState.putBoolean(
+            KEY_PHOTO_PERMISSION_PENDING,
+            photoCaptureFlow.permissionRequestPending()
+        )
     }
 
     override fun onResume() {
@@ -1423,7 +1440,7 @@ open class AddRecordFragment : Fragment() {
         if (success) {
             val oldPhotoUris = editingRecord?.photoUris.orEmpty()
             if (isEditing()) {
-                deletePhotoUris(oldPhotoUris - photoUris.toSet())
+                deletePhotoUris(RecordPhotoAttachmentChanges.removedAfterSave(oldPhotoUris, photoUris))
             }
             savedPhotoUris = photoUris.toList()
             Toast.makeText(
@@ -1504,35 +1521,27 @@ open class AddRecordFragment : Fragment() {
                 return
             }
         }
-        if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            try {
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-            } catch (_: Exception) {
-                Toast.makeText(requireContext(), R.string.record_photo_camera_unavailable, Toast.LENGTH_SHORT).show()
-            }
-            return
-        }
-        launchPhotoCapture()
+        photoCaptureFlow.requestCapture(
+            hasCameraPermission = ContextCompat.checkSelfPermission(
+                requireContext(),
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED,
+            requestPermission = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
+        )
     }
 
-    private fun launchPhotoCapture() {
-        if (!isAdded) return
-        var photoFile: File? = null
+    private fun createPhotoUri(): String {
+        val directory = File(requireContext().filesDir, "record_photos").apply { mkdirs() }
+        val photoFile = File(directory, "record_${System.currentTimeMillis()}.jpg")
         try {
-            val directory = File(requireContext().filesDir, "record_photos").apply { mkdirs() }
-            val targetFile = File(directory, "record_${System.currentTimeMillis()}.jpg")
-            photoFile = targetFile
-            pendingPhotoUri = FileProvider.getUriForFile(
+            return FileProvider.getUriForFile(
                 requireContext(),
                 "${requireContext().packageName}.fileprovider",
-                targetFile
-            )
-            takePhotoLauncher.launch(requireNotNull(pendingPhotoUri))
-        } catch (_: Exception) {
-            pendingPhotoUri?.let { deletePhotoUris(listOf(it.toString())) }
-            photoFile?.let { runCatching { if (it.exists()) it.delete() } }
-            pendingPhotoUri = null
-            context?.let { Toast.makeText(it, R.string.record_photo_camera_unavailable, Toast.LENGTH_SHORT).show() }
+                photoFile
+            ).toString()
+        } catch (error: Exception) {
+            runCatching { if (photoFile.exists()) photoFile.delete() }
+            throw error
         }
     }
 
@@ -1620,7 +1629,7 @@ open class AddRecordFragment : Fragment() {
         windowFocusChangeListener = null
         entryAmountLayoutController?.detach()
         entryAmountLayoutController = null
-        deletePhotoUris(photoUris.filterNot { it in savedPhotoUris })
+        deletePhotoUris(RecordPhotoAttachmentChanges.unsavedForAbandon(savedPhotoUris, photoUris))
         super.onDestroyView()
     }
 

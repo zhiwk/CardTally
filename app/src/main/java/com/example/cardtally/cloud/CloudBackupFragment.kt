@@ -10,6 +10,7 @@ import com.example.cardtally.R
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.backupPreviewText
 import com.example.cardtally.util.cloudRestoreText
+import com.example.cardtally.util.postCommitRestoreText
 import com.google.android.material.button.MaterialButton
 import java.text.DateFormat
 import java.util.Date
@@ -184,6 +185,8 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
         "redirect" -> R.string.cloud_redirect; "auth" -> R.string.cloud_auth
         "balance_conflict" -> R.string.cloud_balance_conflict; "preview_ready" -> R.string.cloud_preview
         "record_balance_conflict" -> R.string.backup_record_balance_conflict
+        "preferences_pending" -> R.string.backup_restore_preferences_pending
+        "restore_partial" -> R.string.cloud_restore_partial
         "preview_changed" -> R.string.backup_preview_changed
         else -> R.string.cloud_failed
     })
@@ -191,7 +194,11 @@ class CloudBackupFragment : Fragment(R.layout.fragment_cloud_backup) {
         val view = binding ?: return
         qr.setCloudBusy(ui.busy)
         val httpDetail = ui.httpStatus?.let { "\n" + getString(R.string.cloud_http_detail, ui.httpMethod, it) }.orEmpty()
-        val info = message(ui.message) + httpDetail + if (ui.bytes > 0 || ui.expected > 0) "\n" + getString(R.string.cloud_transfer_value, ui.bytes / 1048576.0, ui.expected / 1048576.0) else ""
+        val restoreWarning = if (ui.message == "restore_partial") {
+            ui.preview?.let { "\n" + requireContext().postCommitRestoreText(it) }.orEmpty()
+        } else ""
+        val info = message(ui.message) + restoreWarning + httpDetail +
+            if (ui.bytes > 0 || ui.expected > 0) "\n" + getString(R.string.cloud_transfer_value, ui.bytes / 1048576.0, ui.expected / 1048576.0) else ""
         view.findViewById<TextView>(R.id.cloud_status).text = info
         view.findViewById<View>(R.id.cloud_progress).visibility = if (ui.busy) View.VISIBLE else View.GONE
         view.findViewById<View>(R.id.cloud_cancel).visibility = if (ui.busy && ui.message != "restore") View.VISIBLE else View.GONE

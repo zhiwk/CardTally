@@ -208,16 +208,28 @@ class DataTransferManager(private val context: Context) : AutoCloseable {
                 val type = row.optInt("type", 0).coerceIn(0, 2)
                 val amount = row.optLong("amount", Long.MIN_VALUE)
                 if (amount <= 0L) { skipped++; return@forEach }
+                if (type == 2) {
+                    val recordId = row.optLong("id", 0L)
+                    val sourceAssetId = row.optLong("asset_id", 0L)
+                    val destinationAssetId = row.optLong("destination_asset_id", 0L)
+                    require(sourceAssetId > 0L && destinationAssetId > 0L) {
+                        "Invalid transfer record id=$recordId: both asset references are required"
+                    }
+                    val mappedSourceAssetId = assetMap[sourceAssetId]
+                    val mappedDestinationAssetId = assetMap[destinationAssetId]
+                    require(mappedSourceAssetId != null && mappedDestinationAssetId != null) {
+                        "Invalid transfer record id=$recordId: asset reference could not be mapped"
+                    }
+                    require(mappedSourceAssetId != mappedDestinationAssetId) {
+                        "Invalid transfer record id=$recordId: transfer assets must differ"
+                    }
+                }
                 val mapped = JSONObject(row.toString()).apply {
                     put("ledger_id", ledgerMap[optLong("ledger_id", 0L)] ?: databaseHelper.getDefaultLedgerId())
                     optLong("category_id", 0L).takeIf { it > 0 }?.let { put("category_id", categoryMap[it] ?: JSONObject.NULL) }
                     optLong("asset_id", 0L).takeIf { it > 0 }?.let { put("asset_id", assetMap[it] ?: JSONObject.NULL) }
                     optLong("destination_asset_id", 0L).takeIf { it > 0 }?.let { put("destination_asset_id", assetMap[it] ?: JSONObject.NULL) }
                     put("type", type)
-                }
-                if (type == 2 && (mapped.optLong("asset_id", 0L) <= 0L || mapped.optLong("destination_asset_id", 0L) <= 0L)) {
-                    mapped.put("type", 0)
-                    mapped.put("destination_asset_id", JSONObject.NULL)
                 }
                 val key = recordKey(mapped, emptyMap(), emptyMap(), emptyMap())
                 if (!existingRecordKeys.add(key)) return@forEach

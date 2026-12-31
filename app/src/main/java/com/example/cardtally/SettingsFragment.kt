@@ -33,6 +33,7 @@ import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.util.BackupArchiveManager
 import com.example.cardtally.util.BackupArchiveManager.LocalBackup
 import com.example.cardtally.util.backupPreviewText
+import com.example.cardtally.util.postCommitRestoreText
 import com.example.cardtally.util.DefaultRecordAssetPreferences
 import com.example.cardtally.util.ThemeHelper
 import java.util.concurrent.Executors
@@ -210,12 +211,14 @@ class SettingsFragment : Fragment() {
             }
             AppDiagnostics.event(DiagnosticEvent.LOCAL_RESTORE,
                 when {
-                    result.isSuccess -> DiagnosticOutcome.SUCCEEDED
+                    result.isSuccess && result.getOrNull()?.postCommitFailures.isNullOrEmpty() -> DiagnosticOutcome.SUCCEEDED
+                    result.isSuccess -> DiagnosticOutcome.FAILED
                     result.exceptionOrNull() is BackupArchiveManager.RecordBalanceConflictException ||
                         result.exceptionOrNull() is BackupArchiveManager.PreviewChangedException -> DiagnosticOutcome.REJECTED
                     else -> DiagnosticOutcome.FAILED
                 },
-                error = result.exceptionOrNull())
+                error = result.exceptionOrNull() ?:
+                    result.getOrNull()?.postCommitFailures?.firstOrNull()?.cause)
             password?.fill('\u0000')
             hostActivity?.runOnUiThread {
                 if (!isAdded) return@runOnUiThread
@@ -227,7 +230,9 @@ class SettingsFragment : Fragment() {
                     onSuccess = {
                         if (it.legacy) getString(R.string.settings_legacy_import_success)
                         else getString(R.string.settings_backup_import_success, it.ledgers, it.categories, it.assets, it.records, it.recurring, it.sessions, it.messages) +
-                            "\n" + getString(R.string.settings_backup_balance_events, it.balanceEvents)
+                            "\n" + getString(R.string.settings_backup_balance_events, it.balanceEvents) +
+                            requireContext().postCommitRestoreText(it)
+                                .takeIf(String::isNotEmpty)?.let { warning -> "\n$warning" }.orEmpty()
                     },
                     onFailure = { error ->
                         when (error) {
@@ -237,6 +242,8 @@ class SettingsFragment : Fragment() {
                                 getString(R.string.settings_backup_asset_conflict)
                             is BackupArchiveManager.RecordBalanceConflictException ->
                                 getString(R.string.backup_record_balance_conflict)
+                            is BackupArchiveManager.PendingPreferencesReplayException ->
+                                getString(R.string.backup_restore_preferences_pending)
                             is BackupArchiveManager.BackupIntegrityException ->
                                 getString(R.string.settings_backup_integrity_failed)
                             else -> getString(R.string.settings_import_failed)

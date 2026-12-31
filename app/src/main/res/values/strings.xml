@@ -37,6 +37,11 @@
     <string name="ledger_mode_sheet_subtitle">选择此刻更想阅读的账本视角</string>
     <string name="ledger_empty_statistics">暂无统计内容</string>
     <string name="ledger_empty_records">还没有记账记录</string>
+    <string name="ledger_month_loading">账单加载中…</string>
+    <string name="ledger_month_load_failed_retry">账单加载失败，点按重试</string>
+    <string name="asset_load_failed">资产加载失败</string>
+    <string name="asset_load_retry">重试</string>
+    <string name="ledger_month_summary_unavailable">—</string>
     <string name="ledger_book_current">当前账本：日常账本</string>
     <string name="ledger_book_name">日常账本</string>
     <string name="ledger_management_title">账本/资产管理</string>

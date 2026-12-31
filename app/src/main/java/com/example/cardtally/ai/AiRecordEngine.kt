@@ -349,6 +349,7 @@ class AiRecordEngine(
         }
         val sql = db.writableDatabase
         val audit = AiRecordAuditStore(sql)
+        var cleanupExpiredAttachmentsAfterCommit = false
         sql.beginTransaction()
         return try {
             require(!isExpired(plan))
@@ -456,9 +457,13 @@ class AiRecordEngine(
             val execution = Execution(result, card)
             onExecuted?.invoke(execution)
             sql.setTransactionSuccessful()
+            cleanupExpiredAttachmentsAfterCommit = plan.call.name == "delete_record"
             execution
         } finally {
             sql.endTransaction()
+            if (cleanupExpiredAttachmentsAfterCommit && !sql.inTransaction()) {
+                runCatching { db.cleanupExpiredRecordAttachments() }
+            }
         }
     }
 

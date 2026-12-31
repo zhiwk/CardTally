@@ -1,6 +1,9 @@
 package com.example.cardtally
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Parcelable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -24,6 +27,9 @@ import com.example.cardtally.util.ThemeColorHelper
 import com.example.cardtally.util.AppDialogs
 import com.example.cardtally.view.FabScrollView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
+import com.google.android.material.snackbar.Snackbar
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class AssetFragment : Fragment() {
     interface AssetSelectionHost {
@@ -73,6 +79,31 @@ class AssetFragment : Fragment() {
     private var excludedAssetId: Long? = null
     private var selectedAssetId: Long? = null
     private var pickerLedgerId: Long? = null
+    private var assetReadExecutor: ExecutorService? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var assetLoadGeneration = 0L
+    private var ledgerFilterGeneration = 0L
+    private var currentSnapshot: AssetPageSnapshot? = null
+    private var currentSnapshotScope: AssetSnapshotScope? = null
+    private var activeAssetLoadScope: AssetSnapshotScope? = null
+    private var assetLoadPending = false
+    private var assetDataFresh = false
+    private var boundSnapshotToView = false
+    private var renderedAmountsVisible: Boolean? = null
+    private var savedRecyclerStates: Map<Int, Parcelable>? = null
+    private var savedOuterScrollY: Int? = null
+    private var pendingOuterScrollRestore = false
+    private var scrollRestoreView: View? = null
+    private var scrollRestoreListener: View.OnLayoutChangeListener? = null
+    private var assetLoadFailureSnackbar: Snackbar? = null
+
+    internal val loadedAssetCountForTest: Int get() = currentSnapshot?.assets?.size ?: 0
+    internal val assetLoadPendingForTest: Boolean get() = assetLoadPending
+    internal val assetDataFreshForTest: Boolean get() = assetDataFresh
+    internal val loadedAssetIdsForTest: Set<Long>
+        get() = currentSnapshot?.assets?.mapTo(mutableSetOf()) { it.id }.orEmpty()
+    internal fun loadedAssetAmountForTest(assetId: Long): Double? =
+        currentSnapshot?.assets?.firstOrNull { it.id == assetId }?.amount
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -81,14 +112,14 @@ class AssetFragment : Fragment() {
     ): View? {
         val view = inflater.inflate(R.layout.fragment_asset_v2, container, false)
         contentView = view
+        assetReadExecutor = Executors.newSingleThreadExecutor()
         pickerMode = arguments?.getBoolean(ARG_PICKER_MODE, false) == true
         excludedAssetId = arguments?.getLong(ARG_EXCLUDED_ASSET_ID)?.takeIf { it > 0L }
         selectedAssetId = arguments?.getLong(ARG_SELECTED_ASSET_ID)?.takeIf { it > 0L }
         pickerLedgerId = savedInstanceState?.getLong(KEY_ASSET_FILTER_LEDGER_ID)?.takeIf { it > 0L }
             ?: arguments?.getLong(ARG_PICKER_LEDGER_ID)?.takeIf { it > 0L }
-        amountsVisible = savedInstanceState?.getBoolean(KEY_AMOUNTS_VISIBLE)
-            ?: requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
-                .getBoolean(KEY_AMOUNTS_VISIBLE, true)
+        amountsVisible = requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
+            .getBoolean(KEY_AMOUNTS_VISIBLE, savedInstanceState?.getBoolean(KEY_AMOUNTS_VISIBLE) ?: true)
 
         recyclerAssets = view.findViewById(R.id.recycler_assets)
         recyclerPinnedAssets = view.findViewById(R.id.recycler_pinned_assets)
@@ -127,7 +158,8 @@ class AssetFragment : Fragment() {
             requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
                 .edit().putBoolean(KEY_AMOUNTS_VISIBLE, amountsVisible).apply()
             updateVisibilityToggle()
-            loadAssets()
+            setAdapterAmountsVisibility()
+            currentSnapshot?.let(::renderTotals)
         }
 
         databaseHelper = DatabaseHelper(requireContext())
@@ -151,8 +183,6 @@ class AssetFragment : Fragment() {
             ).forEach(::attachAssetDragSorting)
         }
 
-        loadAssets()
-
         if (pickerMode) {
             configurePickerMode(view)
         } else {
@@ -173,6 +203,16 @@ class AssetFragment : Fragment() {
             }
         }
 
+        val scope = snapshotScope()
+        val cached = currentSnapshot?.takeIf { currentSnapshotScope == scope }
+        if (cached != null) {
+            assetDataFresh = false
+            applySnapshot(cached, fromCache = true)
+            restoreSavedViewPosition(view)
+        } else if (currentSnapshotScope != null && currentSnapshotScope != scope) {
+            discardCachedScope()
+        }
+
         return view
     }
 
@@ -188,6 +228,8 @@ class AssetFragment : Fragment() {
         amountsVisible = requireContext().getSharedPreferences(ASSET_PREFERENCES, 0)
             .getBoolean(KEY_AMOUNTS_VISIBLE, true)
         updateVisibilityToggle()
+        setAdapterAmountsVisibility()
+        currentSnapshot?.let(::renderTotals)
         loadAssets()
     }
 
@@ -197,59 +239,153 @@ class AssetFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        saveViewPosition()
+        dismissAssetLoadFailure()
+        removeScrollRestoreListener()
+        assetLoadGeneration++
+        ledgerFilterGeneration++
+        assetLoadPending = false
+        activeAssetLoadScope = null
+        assetDataFresh = false
+        boundSnapshotToView = false
+        pendingOuterScrollRestore = false
+        assetReadExecutor?.shutdownNow()
+        assetReadExecutor = null
         fabScroll?.disposeFab()
         fabScroll = null
+        recyclerAssets.adapter = null
+        recyclerPinnedAssets.adapter = null
+        recyclerCreditAssets.adapter = null
+        recyclerRechargeAssets.adapter = null
+        recyclerInvestmentAssets.adapter = null
+        recyclerReceivableAssets.adapter = null
+        recyclerPayableAssets.adapter = null
+        adapter = null
+        pinnedAdapter = null
+        creditAdapter = null
+        additionalAdapters.clear()
+        if (::databaseHelper.isInitialized) databaseHelper.close()
         super.onDestroyView()
     }
 
     private fun loadAssets() {
-        val assets = databaseHelper.getAllAssets(pickerLedgerId)
-            .filter { it.id != excludedAssetId }
-        val pinnedAssets = assets.filter { it.isPinned }
-        val regularAssets = assets.filterNot { it.isPinned }
-        val creditAssets = regularAssets.filter(::isCreditAsset)
-        val nonCreditAssets = regularAssets.filterNot(::isCreditAsset)
-        val rechargeAssets = nonCreditAssets.filter { it.categoryLabel in rechargeLabels }
-        val investmentAssets = nonCreditAssets.filter { it.categoryLabel in investmentLabels }
-        val receivableAssets = nonCreditAssets.filter { it.categoryLabel in receivableLabels }
-        val payableAssets = nonCreditAssets.filter { it.categoryLabel in payableLabels }
-        val coreFundAssets = nonCreditAssets.filterNot {
-            it.categoryLabel in rechargeLabels || it.categoryLabel in investmentLabels ||
-                it.categoryLabel in receivableLabels || it.categoryLabel in payableLabels
+        val root = view ?: return
+        val executor = assetReadExecutor ?: return
+        val scope = snapshotScope()
+        if (assetLoadPending && activeAssetLoadScope == scope) return
+        if (currentSnapshot != null && currentSnapshotScope != scope) discardCachedScope()
+        dismissAssetLoadFailure()
+        val generation = ++assetLoadGeneration
+        val selectedLedgerId = pickerLedgerId
+        val excludedId = excludedAssetId
+        val appContext = requireContext().applicationContext
+        assetLoadPending = true
+        activeAssetLoadScope = scope
+        executor.execute {
+            val result = runCatching {
+                DatabaseHelper(appContext).use { helper ->
+                    AssetPageSnapshot.load(helper, selectedLedgerId, excludedId)
+                }
+            }
+            mainHandler.post {
+                if (generation != assetLoadGeneration || view !== root || !isAdded) return@post
+                assetLoadPending = false
+                activeAssetLoadScope = null
+                val snapshot = result.getOrNull()
+                if (snapshot == null) {
+                    assetDataFresh = false
+                    showAssetLoadFailure(root, scope)
+                } else {
+                    dismissAssetLoadFailure()
+                    applySnapshot(snapshot)
+                }
+            }
         }
-        val includedAssets = assets.filter { it.includeInTotal }
-        val totalAssetsMinor = includedAssets.filter { it.amount >= 0 }.sumOf(::amountMinor)
-        val totalLiabilitiesMinor = includedAssets.filter { it.amount < 0 }.sumOf { -amountMinor(it) }
-        val totalMinor = totalAssetsMinor - totalLiabilitiesMinor
+    }
 
-        textTotalAmount.text = moneyText(totalMinor)
-        textTotalAssets.text = moneyText(totalAssetsMinor)
-        textTotalLiabilities.text = moneyText(totalLiabilitiesMinor)
+    private fun showAssetLoadFailure(root: View, scope: AssetSnapshotScope) {
+        dismissAssetLoadFailure()
+        lateinit var snackbar: Snackbar
+        snackbar = Snackbar.make(
+            root,
+            R.string.asset_load_failed,
+            Snackbar.LENGTH_INDEFINITE
+        ).setAction(R.string.asset_load_retry) {
+            if (view === root && isAdded && snapshotScope() == scope) {
+                loadAssets()
+            }
+        }
+        snackbar.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                if (assetLoadFailureSnackbar === snackbar) assetLoadFailureSnackbar = null
+            }
+        })
+        assetLoadFailureSnackbar = snackbar
+        snackbar.show()
+    }
+
+    private fun dismissAssetLoadFailure() {
+        val snackbar = assetLoadFailureSnackbar ?: return
+        assetLoadFailureSnackbar = null
+        snackbar.dismiss()
+    }
+
+    private fun applySnapshot(snapshot: AssetPageSnapshot, fromCache: Boolean = false) {
+        val scope = snapshotScope()
+        val sameSnapshot = currentSnapshotScope == scope && currentSnapshot == snapshot
+        val shouldBind = !boundSnapshotToView || !sameSnapshot
+        val hasExistingScopeView = shouldBind && boundSnapshotToView && currentSnapshotScope == scope
+        val canCaptureViewport = hasExistingScopeView && !pendingOuterScrollRestore
+        val viewports = if (canCaptureViewport) {
+            captureRecyclerViewports()
+        } else emptyMap()
+        val scrollY = if (canCaptureViewport) {
+            fabScroll?.scrollY
+        } else null
+
+        currentSnapshot = snapshot
+        currentSnapshotScope = scope
+        assetDataFresh = !fromCache
+        if (!shouldBind) return
+
+        val recyclers = assetRecyclerViews()
+        val itemAnimators = if (hasExistingScopeView) recyclers.associateWith { it.itemAnimator } else emptyMap()
+        itemAnimators.keys.forEach { it.itemAnimator = null }
+        try {
+            bindSnapshot(snapshot)
+        } finally {
+            itemAnimators.forEach { (recycler, animator) -> recycler.itemAnimator = animator }
+        }
+        boundSnapshotToView = true
+        if (viewports.isNotEmpty()) restoreRecyclerViewports(viewports)
+        if (scrollY != null) restoreOuterScrollPosition(contentView, scrollY)
+    }
+
+    private fun bindSnapshot(snapshot: AssetPageSnapshot) {
+        renderTotals(snapshot)
         textTotalAssets.setTextColor(IncomeExpenseColorScheme.incomePrimary(requireContext()))
         textTotalLiabilities.setTextColor(IncomeExpenseColorScheme.expensePrimary(requireContext()))
-        textFundsTotal.text = sectionSummary(coreFundAssets)
-        textCreditTotal.text = sectionSummary(creditAssets)
-        textRechargeTotal.text = sectionTotal(rechargeAssets)
-        textInvestmentTotal.text = sectionTotal(investmentAssets)
-        textReceivableTotal.text = sectionTotal(receivableAssets)
-        textPayableTotal.text = sectionTotal(payableAssets)
         setAdapterAmountsVisibility()
-        layoutFundsSection.visibility = if (coreFundAssets.isEmpty()) View.GONE else View.VISIBLE
-        layoutCreditSection.visibility = if (creditAssets.isEmpty()) View.GONE else View.VISIBLE
-        layoutRechargeSection.visibility = if (rechargeAssets.isEmpty()) View.GONE else View.VISIBLE
-        layoutInvestmentSection.visibility = if (investmentAssets.isEmpty()) View.GONE else View.VISIBLE
-        layoutReceivableSection.visibility = if (receivableAssets.isEmpty()) View.GONE else View.VISIBLE
-        layoutPayableSection.visibility = if (payableAssets.isEmpty()) View.GONE else View.VISIBLE
+        layoutFundsSection.visibility = if (snapshot.funds.isEmpty()) View.GONE else View.VISIBLE
+        layoutCreditSection.visibility = if (snapshot.credit.isEmpty()) View.GONE else View.VISIBLE
+        layoutRechargeSection.visibility = if (snapshot.recharge.isEmpty()) View.GONE else View.VISIBLE
+        layoutInvestmentSection.visibility = if (snapshot.investment.isEmpty()) View.GONE else View.VISIBLE
+        layoutReceivableSection.visibility = if (snapshot.receivable.isEmpty()) View.GONE else View.VISIBLE
+        layoutPayableSection.visibility = if (snapshot.payable.isEmpty()) View.GONE else View.VISIBLE
 
         // Pinned assets live in their own card. They must not be counted or
         // visually mixed into the normal account list.
-        cardPinnedAssets.visibility = if (pinnedAssets.isEmpty()) View.GONE else View.VISIBLE
-        if (pinnedAssets.isNotEmpty()) {
-            // Recreate and swap the adapter on every resume. Reusing an
-            // adapter after returning from a child page can leave the nested
-            // RecyclerView measured but without rebound child views.
-            pinnedAdapter = createAssetAdapter(pinnedAssets)
-            recyclerPinnedAssets.swapAdapter(pinnedAdapter, true)
+        cardPinnedAssets.visibility = if (snapshot.pinned.isEmpty()) View.GONE else View.VISIBLE
+        if (snapshot.pinned.isNotEmpty()) {
+            if (pinnedAdapter == null) {
+                pinnedAdapter = createAssetAdapter(snapshot.pinned)
+                recyclerPinnedAssets.adapter = pinnedAdapter
+            } else {
+                pinnedAdapter?.updateAssets(snapshot.pinned)
+                if (recyclerPinnedAssets.adapter == null) {
+                    recyclerPinnedAssets.adapter = pinnedAdapter
+                }
+            }
             recyclerPinnedAssets.visibility = View.VISIBLE
         } else {
             pinnedAdapter = null
@@ -257,10 +393,11 @@ class AssetFragment : Fragment() {
             recyclerPinnedAssets.visibility = View.GONE
         }
 
-        if (coreFundAssets.isEmpty()) {
-            cardAllAssets.visibility = if (assets.isEmpty()) View.VISIBLE else View.GONE
-            textEmpty.visibility = if (assets.isEmpty()) View.VISIBLE else View.GONE
+        if (snapshot.funds.isEmpty()) {
+            cardAllAssets.visibility = if (snapshot.assets.isEmpty()) View.VISIBLE else View.GONE
+            textEmpty.visibility = if (snapshot.assets.isEmpty()) View.VISIBLE else View.GONE
             recyclerAssets.visibility = View.GONE
+            adapter?.let { recyclerAssets.adapter = null }
             adapter = null
             recyclerAssets.adapter = null
         } else {
@@ -269,62 +406,239 @@ class AssetFragment : Fragment() {
             recyclerAssets.visibility = View.VISIBLE
 
             if (adapter == null) {
-                adapter = createAssetAdapter(coreFundAssets)
+                adapter = createAssetAdapter(snapshot.funds)
                 recyclerAssets.adapter = adapter
             } else {
-                adapter?.updateAssets(coreFundAssets)
+                adapter?.updateAssets(snapshot.funds)
                 if (recyclerAssets.adapter == null) {
                     recyclerAssets.adapter = adapter
                 }
             }
         }
 
-        bindAdditionalSection(R.id.layout_recharge_section, R.id.recycler_recharge_assets, rechargeAssets)
-        bindAdditionalSection(R.id.layout_investment_section, R.id.recycler_investment_assets, investmentAssets)
-        bindAdditionalSection(R.id.layout_receivable_section, R.id.recycler_receivable_assets, receivableAssets)
-        bindAdditionalSection(R.id.layout_payable_section, R.id.recycler_payable_assets, payableAssets)
+        bindAdditionalSection(R.id.layout_recharge_section, R.id.recycler_recharge_assets, snapshot.recharge)
+        bindAdditionalSection(R.id.layout_investment_section, R.id.recycler_investment_assets, snapshot.investment)
+        bindAdditionalSection(R.id.layout_receivable_section, R.id.recycler_receivable_assets, snapshot.receivable)
+        bindAdditionalSection(R.id.layout_payable_section, R.id.recycler_payable_assets, snapshot.payable)
 
-        if (creditAssets.isEmpty()) {
+        if (snapshot.credit.isEmpty()) {
             creditAdapter = null
             recyclerCreditAssets.adapter = null
         } else if (creditAdapter == null) {
-            creditAdapter = createAssetAdapter(creditAssets)
+            creditAdapter = createAssetAdapter(snapshot.credit)
             recyclerCreditAssets.adapter = creditAdapter
         } else {
-            creditAdapter?.updateAssets(creditAssets)
+            creditAdapter?.updateAssets(snapshot.credit)
             if (recyclerCreditAssets.adapter == null) recyclerCreditAssets.adapter = creditAdapter
         }
         bindCollapsibleSections()
     }
 
+    private fun renderTotals(snapshot: AssetPageSnapshot) {
+        textTotalAmount.text = moneyText(snapshot.totalAssetsMinor - snapshot.totalLiabilitiesMinor)
+        textTotalAssets.text = moneyText(snapshot.totalAssetsMinor)
+        textTotalLiabilities.text = moneyText(snapshot.totalLiabilitiesMinor)
+        textFundsTotal.text = sectionSummary(snapshot.fundsSummary)
+        textCreditTotal.text = sectionSummary(snapshot.creditSummary)
+        textRechargeTotal.text = sectionSummary(snapshot.rechargeSummary)
+        textInvestmentTotal.text = sectionSummary(snapshot.investmentSummary)
+        textReceivableTotal.text = sectionSummary(snapshot.receivableSummary)
+        textPayableTotal.text = sectionSummary(snapshot.payableSummary)
+    }
+
+    private fun snapshotScope() = AssetSnapshotScope(
+        ledgerId = pickerLedgerId,
+        excludedAssetId = excludedAssetId,
+        pickerMode = pickerMode
+    )
+
+    private fun discardCachedScope() {
+        dismissAssetLoadFailure()
+        currentSnapshot = null
+        currentSnapshotScope = null
+        savedRecyclerStates = null
+        savedOuterScrollY = null
+        boundSnapshotToView = false
+        assetDataFresh = false
+        pendingOuterScrollRestore = false
+        removeScrollRestoreListener()
+        renderedAmountsVisible = null
+        if (view == null || !::recyclerAssets.isInitialized) return
+        assetRecyclerViews().forEach { it.adapter = null }
+        adapter = null
+        pinnedAdapter = null
+        creditAdapter = null
+        additionalAdapters.clear()
+        cardPinnedAssets.visibility = View.GONE
+        layoutFundsSection.visibility = View.GONE
+        layoutCreditSection.visibility = View.GONE
+        layoutRechargeSection.visibility = View.GONE
+        layoutInvestmentSection.visibility = View.GONE
+        layoutReceivableSection.visibility = View.GONE
+        layoutPayableSection.visibility = View.GONE
+        recyclerAssets.visibility = View.GONE
+        textEmpty.visibility = View.VISIBLE
+        cardAllAssets.visibility = View.VISIBLE
+        renderTotals(
+            AssetPageSnapshot.empty()
+        )
+    }
+
+    private fun saveViewPosition() {
+        if (currentSnapshot == null || currentSnapshotScope != snapshotScope()) {
+            savedRecyclerStates = null
+            savedOuterScrollY = null
+            return
+        }
+        savedRecyclerStates = assetRecyclerViews().associate { recycler ->
+            recycler.id to recycler.layoutManager?.onSaveInstanceState()
+        }.filterValues { it != null }.mapValues { requireNotNull(it.value) }
+        if (!pendingOuterScrollRestore) savedOuterScrollY = fabScroll?.scrollY
+    }
+
+    private fun restoreSavedViewPosition(root: View) {
+        savedRecyclerStates?.forEach { (id, state) ->
+            root.findViewById<RecyclerView>(id)?.layoutManager?.onRestoreInstanceState(state)
+        }
+        savedRecyclerStates = null
+        val targetY = savedOuterScrollY ?: return
+        val scroll = root.findViewById<com.example.cardtally.view.FabScrollView>(R.id.asset_content_scroll)
+        scheduleOuterScrollRestore(root, scroll, targetY)
+    }
+
+    private fun assetRecyclerViews(): List<RecyclerView> = listOf(
+        recyclerPinnedAssets,
+        recyclerAssets,
+        recyclerCreditAssets,
+        recyclerRechargeAssets,
+        recyclerInvestmentAssets,
+        recyclerReceivableAssets,
+        recyclerPayableAssets
+    )
+
+    private data class RecyclerViewport(
+        val stableId: Long?,
+        val position: Int,
+        val topOffset: Int
+    )
+
+    private fun captureRecyclerViewports(): Map<Int, RecyclerViewport> =
+        assetRecyclerViews().mapNotNull { recycler ->
+            val manager = recycler.layoutManager as? LinearLayoutManager ?: return@mapNotNull null
+            val adapter = recycler.adapter as? AssetAdapter ?: return@mapNotNull null
+            val position = manager.findFirstVisibleItemPosition()
+            if (position !in 0 until adapter.itemCount) return@mapNotNull null
+            val topOffset = manager.findViewByPosition(position)?.top?.minus(recycler.paddingTop)
+                ?: 0
+            recycler.id to RecyclerViewport(adapter.getItemId(position), position, topOffset)
+        }.toMap()
+
+    private fun restoreRecyclerViewports(viewports: Map<Int, RecyclerViewport>) {
+        viewports.forEach { (id, viewport) ->
+            val recycler = assetRecyclerViews().firstOrNull { it.id == id } ?: return@forEach
+            val manager = recycler.layoutManager as? LinearLayoutManager ?: return@forEach
+            val adapter = recycler.adapter as? AssetAdapter ?: return@forEach
+            if (adapter.itemCount == 0) return@forEach
+            val stablePosition = viewport.stableId?.let { stableId ->
+                (0 until adapter.itemCount).firstOrNull { adapter.getItemId(it) == stableId }
+            }
+            val position = (stablePosition ?: viewport.position.coerceAtMost(adapter.itemCount - 1))
+                .coerceAtLeast(0)
+            manager.scrollToPositionWithOffset(position, viewport.topOffset)
+        }
+    }
+
+    private fun restoreOuterScrollPosition(root: View, scrollY: Int) {
+        savedOuterScrollY = scrollY
+        scheduleOuterScrollRestore(
+            root,
+            root.findViewById<FabScrollView>(R.id.asset_content_scroll),
+            scrollY
+        )
+    }
+
+    private fun scheduleOuterScrollRestore(
+        root: View,
+        scroll: FabScrollView,
+        scrollY: Int
+    ) {
+        removeScrollRestoreListener()
+        if (scroll.isLaidOut && !scroll.isLayoutRequested) {
+            scroll.scrollTo(0, scrollY)
+            pendingOuterScrollRestore = false
+            savedOuterScrollY = null
+            return
+        }
+        pendingOuterScrollRestore = true
+        val listener = object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                view: View,
+                left: Int,
+                top: Int,
+                right: Int,
+                bottom: Int,
+                oldLeft: Int,
+                oldTop: Int,
+                oldRight: Int,
+                oldBottom: Int
+            ) {
+                view.removeOnLayoutChangeListener(this)
+                if (scrollRestoreView === view && scrollRestoreListener === this) {
+                    scrollRestoreView = null
+                    scrollRestoreListener = null
+                    pendingOuterScrollRestore = false
+                    savedOuterScrollY = null
+                }
+                if (this@AssetFragment.view === root) {
+                    (view as? FabScrollView)?.scrollTo(0, scrollY)
+                }
+            }
+        }
+        scrollRestoreView = scroll
+        scrollRestoreListener = listener
+        scroll.addOnLayoutChangeListener(listener)
+    }
+
+    private fun removeScrollRestoreListener() {
+        scrollRestoreView?.let { target ->
+            scrollRestoreListener?.let(target::removeOnLayoutChangeListener)
+        }
+        scrollRestoreView = null
+        scrollRestoreListener = null
+    }
+
     private fun showLedgerFilter() {
         if (pickerMode) return
-        val ledgers = databaseHelper.getLedgers()
-        val labels = listOf(getString(R.string.asset_filter_all_ledgers)) + ledgers.map { it.name }
-        val selected = pickerLedgerId?.let { id -> ledgers.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(1) } ?: 0
-        AppDialogs.singleChoice(requireContext(), getString(R.string.asset_filter_title), labels, selected) { index ->
-                pickerLedgerId = ledgers.getOrNull(index - 1)?.id
-                loadAssets()
-            }.show()
+        val root = view ?: return
+        val executor = assetReadExecutor ?: return
+        val generation = ++ledgerFilterGeneration
+        val appContext = requireContext().applicationContext
+        executor.execute {
+            val ledgers = runCatching {
+                DatabaseHelper(appContext).use { it.getLedgers() }
+            }.getOrNull()
+            mainHandler.post {
+                if (generation != ledgerFilterGeneration || view !== root || !isAdded ||
+                    !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                ) return@post
+                if (ledgers == null) return@post
+                val labels = listOf(getString(R.string.asset_filter_all_ledgers)) + ledgers.map { it.name }
+                val selected = pickerLedgerId?.let { id ->
+                    ledgers.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(1)
+                } ?: 0
+                AppDialogs.singleChoice(requireContext(), getString(R.string.asset_filter_title), labels, selected) { index ->
+                    if (view !== root || !isAdded) return@singleChoice
+                    pickerLedgerId = ledgers.getOrNull(index - 1)?.id
+                    loadAssets()
+                }.show()
+            }
+        }
     }
 
-    private fun isCreditAsset(asset: Asset): Boolean {
-        return asset.categoryLabel in setOf("信用卡", "花呗", "白条", "借呗", "其他信用")
-    }
-
-    private val rechargeLabels = setOf("交通卡", "饭卡", "话费", "会员卡", "押金", "其他充值卡")
-    private val investmentLabels = setOf("股票", "基金", "黄金", "其他理财")
-    private val receivableLabels = setOf("借出", "其他应收")
-    private val payableLabels = setOf("借入", "其他应付")
-
-    private fun sectionTotal(assets: List<Asset>): String {
-        return sectionSummary(assets)
-    }
-
-    private fun sectionSummary(assets: List<Asset>): String = getString(
+    private fun sectionSummary(summary: AssetSectionSummary): String = getString(
         R.string.asset_page_section_summary,
-        assets.size,
-        if (amountsVisible) "¥${Money.formatYuan(assets.sumOf(::amountMinor))}" else "***"
+        summary.count,
+        if (amountsVisible) "¥${Money.formatYuan(summary.amountMinor)}" else "***"
     )
 
     private fun bindCollapsibleSections() {
@@ -359,16 +673,23 @@ class AssetFragment : Fragment() {
         }
     }
 
-    private fun amountMinor(asset: Asset): Long = Money.toMinor(asset.amount) ?: 0L
-
     private fun moneyText(amountMinor: Long): String =
         if (amountsVisible) "¥${Money.formatYuan(amountMinor)}" else "***"
 
     private fun setAdapterAmountsVisibility() {
-        adapter?.setAmountsVisible(amountsVisible)
-        pinnedAdapter?.setAmountsVisible(amountsVisible)
-        creditAdapter?.setAmountsVisible(amountsVisible)
-        additionalAdapters.values.forEach { it.setAmountsVisible(amountsVisible) }
+        if (renderedAmountsVisible == amountsVisible) return
+        val recyclers = assetRecyclerViews()
+        val itemAnimators = recyclers.associateWith { it.itemAnimator }
+        itemAnimators.keys.forEach { it.itemAnimator = null }
+        try {
+            adapter?.setAmountsVisible(amountsVisible)
+            pinnedAdapter?.setAmountsVisible(amountsVisible)
+            creditAdapter?.setAmountsVisible(amountsVisible)
+            additionalAdapters.values.forEach { it.setAmountsVisible(amountsVisible) }
+            renderedAmountsVisible = amountsVisible
+        } finally {
+            itemAnimators.forEach { (recycler, animator) -> recycler.itemAnimator = animator }
+        }
     }
 
     private fun updateVisibilityToggle() {
@@ -434,6 +755,7 @@ class AssetFragment : Fragment() {
                 viewHolder: RecyclerView.ViewHolder,
                 target: RecyclerView.ViewHolder
             ): Boolean {
+                if (!assetDataFresh) return false
                 val from = viewHolder.adapterPosition
                 val to = target.adapterPosition
                 if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
@@ -446,7 +768,10 @@ class AssetFragment : Fragment() {
             override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
                 super.clearView(recyclerView, viewHolder)
                 if (moved) {
-                    (recyclerView.adapter as? AssetAdapter)?.assetIdsInOrder()?.let(databaseHelper::updateAssetSortOrder)
+                    if (assetDataFresh) {
+                        (recyclerView.adapter as? AssetAdapter)?.assetIdsInOrder()
+                            ?.let(databaseHelper::updateAssetSortOrder)
+                    }
                     moved = false
                 }
             }
@@ -456,6 +781,7 @@ class AssetFragment : Fragment() {
     private fun createAssetAdapter(assets: List<Asset>): AssetAdapter {
         return AssetAdapter(assets, object : AssetAdapter.OnAssetActionListener {
             override fun onClick(asset: Asset) {
+                if (!assetDataFresh) return
                 if (pickerMode) {
                     (parentFragment as? AssetSelectionHost)?.onAssetSelected(asset)
                     return
@@ -470,6 +796,7 @@ class AssetFragment : Fragment() {
             }
 
             override fun onEdit(asset: Asset) {
+                if (!assetDataFresh) return
                 val editFragment = AddAssetFragment.newEditInstance(asset.id)
                 parentFragmentManager.beginTransaction()
                     .replace(R.id.fragment_container, editFragment)
@@ -478,26 +805,31 @@ class AssetFragment : Fragment() {
             }
 
             override fun onDelete(asset: Asset) {
+                if (!assetDataFresh) return
                 databaseHelper.setAssetPinned(asset.id, !asset.isPinned)
                 Toast.makeText(requireContext(), if (asset.isPinned) "已取消置顶" else "已置顶", Toast.LENGTH_SHORT).show()
                 loadAssets()
             }
 
             override fun onArchive(asset: Asset) {
+                if (!assetDataFresh) return
                 databaseHelper.archiveAsset(asset.id)
                 Toast.makeText(requireContext(), "已归档", Toast.LENGTH_SHORT).show()
                 loadAssets()
             }
 
             override fun onMore(asset: Asset) {
+                if (!assetDataFresh) return
                 showAssetActions(asset)
             }
         }, pickerMode = pickerMode, selectedAssetId = selectedAssetId).also {
             it.setAmountsVisible(amountsVisible)
+            renderedAmountsVisible = amountsVisible
         }
     }
 
     private fun showAssetActions(asset: Asset) {
+        if (!assetDataFresh) return
         val popup = android.widget.PopupMenu(requireContext(), contentView.findViewById(R.id.asset_page_content))
         popup.menu.add(0, 1, 0, getString(R.string.menu_asset_edit))
         popup.menu.add(0, 2, 1, getString(if (asset.isPinned) R.string.menu_asset_unpin else R.string.menu_asset_pin))
@@ -721,4 +1053,99 @@ class AssetFragment : Fragment() {
             .show()
     }
 
+}
+
+private data class AssetSnapshotScope(
+    val ledgerId: Long?,
+    val excludedAssetId: Long?,
+    val pickerMode: Boolean
+)
+
+private data class AssetSectionSummary(val count: Int, val amountMinor: Long)
+
+private data class AssetPageSnapshot(
+    val assets: List<Asset>,
+    val pinned: List<Asset>,
+    val funds: List<Asset>,
+    val credit: List<Asset>,
+    val recharge: List<Asset>,
+    val investment: List<Asset>,
+    val receivable: List<Asset>,
+    val payable: List<Asset>,
+    val totalAssetsMinor: Long,
+    val totalLiabilitiesMinor: Long,
+    val fundsSummary: AssetSectionSummary,
+    val creditSummary: AssetSectionSummary,
+    val rechargeSummary: AssetSectionSummary,
+    val investmentSummary: AssetSectionSummary,
+    val receivableSummary: AssetSectionSummary,
+    val payableSummary: AssetSectionSummary
+) {
+    companion object {
+        private val rechargeLabels = setOf("交通卡", "饭卡", "话费", "会员卡", "押金", "其他充值卡")
+        private val investmentLabels = setOf("股票", "基金", "黄金", "其他理财")
+        private val receivableLabels = setOf("借出", "其他应收")
+        private val payableLabels = setOf("借入", "其他应付")
+        private val creditLabels = setOf("信用卡", "花呗", "白条", "借呗", "其他信用")
+
+        fun empty() = AssetPageSnapshot(
+            assets = emptyList(),
+            pinned = emptyList(),
+            funds = emptyList(),
+            credit = emptyList(),
+            recharge = emptyList(),
+            investment = emptyList(),
+            receivable = emptyList(),
+            payable = emptyList(),
+            totalAssetsMinor = 0L,
+            totalLiabilitiesMinor = 0L,
+            fundsSummary = AssetSectionSummary(0, 0L),
+            creditSummary = AssetSectionSummary(0, 0L),
+            rechargeSummary = AssetSectionSummary(0, 0L),
+            investmentSummary = AssetSectionSummary(0, 0L),
+            receivableSummary = AssetSectionSummary(0, 0L),
+            payableSummary = AssetSectionSummary(0, 0L)
+        )
+
+        fun load(helper: DatabaseHelper, ledgerId: Long?, excludedAssetId: Long?): AssetPageSnapshot {
+            val assets = helper.getAllAssets(ledgerId).filter { it.id != excludedAssetId }
+            val pinned = assets.filter { it.isPinned }
+            val regular = assets.filterNot { it.isPinned }
+            val credit = regular.filter { it.categoryLabel in creditLabels }
+            val nonCredit = regular.filterNot { it.categoryLabel in creditLabels }
+            val recharge = nonCredit.filter { it.categoryLabel in rechargeLabels }
+            val investment = nonCredit.filter { it.categoryLabel in investmentLabels }
+            val receivable = nonCredit.filter { it.categoryLabel in receivableLabels }
+            val payable = nonCredit.filter { it.categoryLabel in payableLabels }
+            val funds = nonCredit.filterNot {
+                it.categoryLabel in rechargeLabels || it.categoryLabel in investmentLabels ||
+                    it.categoryLabel in receivableLabels || it.categoryLabel in payableLabels
+            }
+            fun summary(rows: List<Asset>) = AssetSectionSummary(
+                rows.size, rows.sumOf { Money.toMinor(it.amount) ?: 0L }
+            )
+            val included = assets.filter { it.includeInTotal }
+            val totalAssets = included.filter { it.amount >= 0 }.sumOf { Money.toMinor(it.amount) ?: 0L }
+            val totalLiabilities = included.filter { it.amount < 0 }
+                .sumOf { -(Money.toMinor(it.amount) ?: 0L) }
+            return AssetPageSnapshot(
+                assets = assets,
+                pinned = pinned,
+                funds = funds,
+                credit = credit,
+                recharge = recharge,
+                investment = investment,
+                receivable = receivable,
+                payable = payable,
+                totalAssetsMinor = totalAssets,
+                totalLiabilitiesMinor = totalLiabilities,
+                fundsSummary = summary(funds),
+                creditSummary = summary(credit),
+                rechargeSummary = summary(recharge),
+                investmentSummary = summary(investment),
+                receivableSummary = summary(receivable),
+                payableSummary = summary(payable)
+            )
+        }
+    }
 }

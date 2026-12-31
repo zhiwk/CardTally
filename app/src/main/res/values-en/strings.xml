@@ -116,6 +116,11 @@
     <string name="ledger_mode_sheet_subtitle">Choose the ledger perspective you want to read right now.</string>
     <string name="ledger_empty_statistics">No statistics yet</string>
     <string name="ledger_empty_records">No records yet</string>
+    <string name="ledger_month_loading">Loading records…</string>
+    <string name="ledger_month_load_failed_retry">Could not load records. Tap to retry.</string>
+    <string name="asset_load_failed">Could not load assets</string>
+    <string name="asset_load_retry">Retry</string>
+    <string name="ledger_month_summary_unavailable">—</string>
     <string name="ledger_book_current">Current ledger: Daily ledger</string>
     <string name="ledger_book_name">Daily ledger</string>
     <string name="ledger_month_label">Month %1$d</string>

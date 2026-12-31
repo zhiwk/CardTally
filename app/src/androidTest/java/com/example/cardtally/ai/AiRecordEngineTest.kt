@@ -1,6 +1,7 @@
 package com.example.cardtally.ai
 
 import android.os.CancellationSignal
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.cardtally.database.DatabaseHelper
@@ -17,6 +18,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.util.UUID
 
 /** Only isolated SQLite data; never starts an AI/network request. */
@@ -28,6 +30,7 @@ class AiRecordEngineTest {
     private var clock = 1000L
     private var assetId = 0L
     private var categoryId = 0L
+    private val photoFixtures = mutableListOf<File>()
 
     @Before fun setUp() {
         IsolatedTestGuard.requireIsolatedBuild()
@@ -41,6 +44,7 @@ class AiRecordEngineTest {
         if (IsolatedTestGuard.isIsolatedBuild) {
             if (::db.isInitialized) db.close()
             context.deleteDatabase("CardTally.db")
+            photoFixtures.forEach { it.delete() }
         }
     }
     private fun plan(name: String, args: JSONObject): AiRecordEngine.Plan =
@@ -112,7 +116,14 @@ class AiRecordEngineTest {
         execute("update_record", JSONObject().put("record_id", id).put("amount", "15.00").put("fee", "2.00"))
         assertEquals(83.0, balance(), 0.0)
         assertEquals(15.0, balance(destination), 0.0)
+        val photo = createPhoto("ai-transfer-delete")
+        val transfer = requireNotNull(db.getRecordById(id)).apply {
+            photoUri = photo.second
+            photoUris = listOf(photo.second)
+        }
+        assertEquals(1, db.updateRecord(transfer))
         execute("delete_record", JSONObject().put("record_id", id))
+        assertFalse(photo.first.exists())
         assertEquals(100.0, balance(), 0.0)
         assertEquals(0.0, balance(destination), 0.0)
     }
@@ -542,6 +553,26 @@ class AiRecordEngineTest {
         assertEquals("receipt callback failure must roll back the record", before, db.getAllRecords().size)
         assertEquals("audit success must roll back with the write", "proposed",
             AiRecordAuditStore(db.readableDatabase).state(op))
+
+        val destination = db.addAsset(Asset(name = "Rollback destination", amount = 0.0))
+        val transferArgs = JSONObject().put("date", "2026-10-04").put("type", 2).put("amount", "1.00")
+            .put("asset_id", assetId).put("destination_asset_id", destination)
+        val transferId = execute("create_record", transferArgs).getLong("record_id")
+        val photo = createPhoto("ai-transfer-rollback")
+        val transfer = requireNotNull(db.getRecordById(transferId)).apply {
+            photoUri = photo.second
+            photoUris = listOf(photo.second)
+        }
+        assertEquals(1, db.updateRecord(transfer))
+        val deletePlan = plan("delete_record", JSONObject().put("record_id", transferId))
+        val deleteOp = register(deletePlan)
+        assertThrows(IllegalStateException::class.java) {
+            engine.executeWithReceipt(deletePlan, deleteOp) {
+                throw IllegalStateException("receipt persistence failed")
+            }
+        }
+        assertNotNull(db.getRecordById(transferId))
+        assertTrue(photo.first.exists())
     }
 
     @Test fun recordAnchor_changesWhenRecordEditedOrDeleted() {
@@ -553,5 +584,15 @@ class AiRecordEngineTest {
         assertNotEquals(anchor, AiRecordAnchor.of(edited))
         execute("delete_record", JSONObject().put("record_id", id))
         assertNull(db.getRecordById(id))
+    }
+
+    private fun createPhoto(name: String): Pair<File, String> {
+        val file = File(context.filesDir, "record_photos/$name.jpg").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        photoFixtures += file
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).toString()
+        return file to uri
     }
 }

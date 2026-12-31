@@ -34,6 +34,7 @@
     <string name="cloud_unchanged">No changes; automatic backup skipped</string>
     <string name="cloud_listed">Backup list loaded</string>
     <string name="cloud_restored">Merge restore complete. Reopen pages to view changes.</string>
+    <string name="cloud_restore_partial">Cloud backup financial data was merged, but some follow-up local restore steps did not complete:</string>
     <string name="cloud_deleted">Backup deleted</string>
     <string name="cloud_cancelled">Further processing cancelled. Any completed backup remains in history.</string>
     <string name="cloud_waiting_wifi">Waiting for Wi-Fi to resume automatic backup</string>

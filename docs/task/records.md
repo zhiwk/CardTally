@@ -16,7 +16,7 @@
 
 ## 测试入口
 
-QuickRecordLayoutTest、EntryAmountLayoutTest、RecordAssetSelectionMemoryTest、RecordArchivedAssetEditTest。
+QuickRecordLayoutTest、EntryAmountLayoutTest、RecordAssetSelectionMemoryTest、RecordArchivedAssetEditTest；附件拍照协调与保存/放弃清理策略由 JVM `RecordPhotoCaptureFlowTest` 覆盖。
 
 ## 附件拍照手动回归
 

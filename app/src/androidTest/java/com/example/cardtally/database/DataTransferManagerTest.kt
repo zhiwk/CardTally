@@ -126,6 +126,69 @@ class DataTransferManagerTest {
         assertTrue(databaseHelper.isAssetAvailable(ledgers.getValue("Legacy main").id, cash))
         assertTrue(databaseHelper.isAssetAvailable(ledgers.getValue("Legacy other").id, cash))
         assertAvailabilityTablesEmpty()
+        assertLegacyTransferImportIntegrity()
+    }
+
+    private fun assertLegacyTransferImportIntegrity() {
+        val manager = DataTransferManager(context)
+        try {
+            val invalidCases = listOf(
+                Triple("missing-endpoint", 10L, null),
+                Triple("unmapped-endpoint", 99L, 11L),
+                Triple("same-mapped-asset", 10L, 11L)
+            )
+            invalidCases.forEach { (case, from, to) ->
+                if (case == "same-mapped-asset") {
+                    val sharedAssetId = databaseHelper.addAsset(Asset(name = "Shared target", amount = 20.0))
+                    listOf(10L, 11L).forEach { sourceAssetId ->
+                        databaseHelper.writableDatabase.execSQL(
+                            "INSERT OR REPLACE INTO backup_import_map(source_id, table_name, source_row_id, local_row_id) " +
+                                "VALUES (?, 'assets', ?, ?)",
+                            arrayOf("legacy-transfer-$case", sourceAssetId.toString(), sharedAssetId)
+                        )
+                    }
+                }
+                val beforeLedgerIds = databaseHelper.getLedgers().map { it.id }.toSet()
+                val beforeAssets = databaseHelper.getAllAssets().map { it.id to it.amount }
+                val beforeRecordCount = tableCount("records")
+                val beforeImportMapCount = tableCount("backup_import_map")
+                val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                    manager.importJson(
+                        legacyTransferJson(
+                            sourceId = "legacy-transfer-$case",
+                            ledgerName = "Invalid transfer $case",
+                            fromAssetId = from,
+                            toAssetId = to
+                        )
+                    )
+                }
+                assertTrue(error.message.orEmpty().contains("record id=101"))
+                assertEquals(beforeLedgerIds, databaseHelper.getLedgers().map { it.id }.toSet())
+                assertEquals(beforeAssets, databaseHelper.getAllAssets().map { it.id to it.amount })
+                assertEquals(beforeRecordCount, tableCount("records"))
+                assertEquals(beforeImportMapCount, tableCount("backup_import_map"))
+            }
+
+            val result = manager.importJson(
+                legacyTransferJson(
+                    sourceId = "legacy-transfer-valid",
+                    ledgerName = "Valid transfer",
+                    fromAssetId = 10L,
+                    toAssetId = 11L
+                )
+            )
+            assertEquals(1, result.records)
+            assertEquals(
+                1,
+                databaseHelper.readableDatabase.rawQuery(
+                    "SELECT COUNT(*) FROM records WHERE description = 'legacy transfer' " +
+                        "AND type = 2 AND asset_id != destination_asset_id",
+                    null
+                ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            )
+        } finally {
+            manager.close()
+        }
     }
 
     @Test
@@ -213,6 +276,55 @@ class DataTransferManagerTest {
             assertEquals("$table should be empty", 0, count)
         }
     }
+
+    private fun tableCount(table: String): Int =
+        databaseHelper.readableDatabase.rawQuery("SELECT COUNT(*) FROM $table", null).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+
+    private fun legacyTransferJson(
+        sourceId: String,
+        ledgerName: String,
+        fromAssetId: Long?,
+        toAssetId: Long?
+    ): String = JSONObject()
+        .put("format", "cardtally-json")
+        .put("version", 1)
+        .put("sourceId", sourceId)
+        .put(
+            "tables",
+            JSONObject()
+                .put("ledgers", JSONArray().put(JSONObject().put("id", 1).put("name", ledgerName)))
+                .put(
+                    "assets",
+                    JSONArray()
+                        .put(
+                            JSONObject().put("id", 10).put("ledger_id", 1).put("name", "Source")
+                                .put("amount", 10_000).put("type", 0)
+                        )
+                        .put(
+                            JSONObject().put("id", 11).put("ledger_id", 1).put("name", "Destination")
+                                .put("amount", 10_000).put("type", 0)
+                        )
+                )
+                .put(
+                    "records",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", 101)
+                            .put("date", "2026-12-31")
+                            .put("amount", 1_000)
+                            .put("category", "")
+                            .put("type", 2)
+                            .put("fee", 0)
+                            .put("description", "legacy transfer")
+                            .put("ledger_id", 1)
+                            .put("asset_id", fromAssetId ?: JSONObject.NULL)
+                            .put("destination_asset_id", toAssetId ?: JSONObject.NULL)
+                    )
+                )
+        )
+        .toString()
 
     private fun availabilityRows(helper: DatabaseHelper): String {
         val db = helper.readableDatabase

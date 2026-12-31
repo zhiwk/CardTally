@@ -151,7 +151,7 @@ class DatabaseHelper(
             applyAssetEffect = balanceRepository::applyRecordEffect,
             adjustAssetBalance = balanceRepository::adjustBalance,
             assetAvailability = balanceRepository::availability,
-            deleteRecordPhotos = ::deleteRecordPhotoUris,
+            deleteRecordPhotos = ::deleteRecordPhotoUrisIfUnreferenced,
             columns = RECORD_WRITE_COLUMNS
         )
     }
@@ -1464,6 +1464,12 @@ class DatabaseHelper(
                     }
                     com.example.cardtally.util.RecordCategoryOrderPreferences.remapMergedIds(appContext, aliases)
                 }
+                try {
+                    recordWriteRepository.cleanupExpiredUndoAttachments(db, System.currentTimeMillis())
+                } catch (error: Exception) {
+                    // Expired attachment cleanup is best effort and can retry on a later open.
+                    AppDiagnostics.event(DiagnosticEvent.DATABASE_OPEN, DiagnosticOutcome.FAILED, error = error)
+                }
             }
         } catch (error: Exception) {
             AppDiagnostics.event(DiagnosticEvent.DATABASE_OPEN, DiagnosticOutcome.FAILED, error = error)
@@ -1681,6 +1687,13 @@ class DatabaseHelper(
             recordWriteRepository.delete(id, deletedAtEpochMs, RECORD_UNDO_WINDOW_MS, expectedLedgerId)
         }
 
+    internal fun cleanupExpiredRecordAttachments() {
+        val db = writableDatabase
+        if (!db.inTransaction()) {
+            recordWriteRepository.cleanupExpiredUndoAttachments(db, System.currentTimeMillis())
+        }
+    }
+
     private fun findCategoryId(
         db: SQLiteDatabase,
         name: String,
@@ -1747,12 +1760,48 @@ class DatabaseHelper(
         }
     }
 
-    private fun deleteRecordPhotoUris(record: Record) {
-        (record.photoUris.ifEmpty { record.photoUri?.let(::listOf) ?: emptyList() }).forEach { photoUri ->
-            runCatching {
-                appContext.contentResolver.delete(android.net.Uri.parse(photoUri), null, null)
+    private fun deleteRecordPhotoUrisIfUnreferenced(
+        db: SQLiteDatabase,
+        record: Record,
+        nowEpochMs: Long
+    ): Boolean {
+        var cleanupCompleted = true
+        (record.photoUris + listOfNotNull(record.photoUri))
+            .distinct()
+            .filter(::isOwnedRecordPhotoUri)
+            .forEach { photoUri ->
+                val photoReference = "(photo_uri = ? OR instr('|' || COALESCE(photo_uris, '') || '|', " +
+                    "'|' || ? || '|') > 0)"
+                val stillReferenced = db.rawQuery(
+                    "SELECT 1 FROM $TABLE_RECORDS WHERE $photoReference " +
+                        "UNION ALL SELECT 1 FROM $TABLE_RECORD_DELETION_UNDO " +
+                        "WHERE $COLUMN_UNDO_EXPIRES_AT > ? AND $photoReference LIMIT 1",
+                    arrayOf(
+                        photoUri, photoUri, nowEpochMs.toString(), photoUri, photoUri
+                    )
+                ).use { it.moveToFirst() }
+                if (!stillReferenced) {
+                    val uri = android.net.Uri.parse(photoUri)
+                    val photoFile = ownedRecordPhotoFile(uri)
+                    val deleted = photoFile != null && runCatching {
+                        appContext.contentResolver.delete(uri, null, null) > 0 || !photoFile.exists()
+                    }.getOrDefault(false)
+                    if (!deleted) cleanupCompleted = false
+                }
             }
-        }
+        return cleanupCompleted
+    }
+
+    private fun isOwnedRecordPhotoUri(photoUri: String): Boolean =
+        runCatching { ownedRecordPhotoFile(android.net.Uri.parse(photoUri)) != null }.getOrDefault(false)
+
+    private fun ownedRecordPhotoFile(uri: android.net.Uri): java.io.File? {
+        if (uri.scheme != "content" || uri.authority != "${appContext.packageName}.fileprovider") return null
+        val pathSegments = uri.pathSegments
+        if (pathSegments.size < 2 || pathSegments.first() != "record_photos") return null
+        val root = java.io.File(appContext.filesDir, "record_photos").canonicalFile
+        val file = java.io.File(root, pathSegments.drop(1).joinToString(java.io.File.separator)).canonicalFile
+        return file.takeIf { it.path.startsWith(root.path + java.io.File.separator) }
     }
 
     private fun ContentValues.putNullable(columnName: String, value: String?) {

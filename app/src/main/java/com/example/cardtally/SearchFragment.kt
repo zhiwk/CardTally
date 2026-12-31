@@ -22,6 +22,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.cardtally.adapter.DateGroupAdapter
 import com.example.cardtally.database.DatabaseHelper
+import com.example.cardtally.model.Asset
+import com.example.cardtally.model.Category
 import com.example.cardtally.model.DateGroup
 import com.example.cardtally.model.Record
 import com.example.cardtally.util.Money
@@ -37,6 +39,25 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
+
+internal data class SearchDisplayCatalog(
+    val categoryPaths: Map<Long, String>,
+    val categoryIconsById: Map<Long, String>,
+    val categoryIconsByName: Map<String, String>,
+    val assetNamesById: Map<Long, String>
+) {
+    companion object {
+        fun from(categories: List<Category>, assets: List<Asset>): SearchDisplayCatalog {
+            val iconCategories = categories.filter { !it.icon.isNullOrEmpty() }
+            return SearchDisplayCatalog(
+                categoryPaths = com.example.cardtally.util.RecordCategoryDisplay.paths(categories),
+                categoryIconsById = iconCategories.associate { it.id to it.icon.orEmpty() },
+                categoryIconsByName = iconCategories.associate { it.name to it.icon.orEmpty() },
+                assetNamesById = RecordAssetDisplay.names(assets)
+            )
+        }
+    }
+}
 
 class SearchFragment : Fragment() {
     private lateinit var recyclerRecords: RecyclerView
@@ -62,6 +83,8 @@ class SearchFragment : Fragment() {
     private var nextAmountCursor: DatabaseHelper.SearchAmountCursor? = null
     private var loadingPage = false
     private val loadedRecords = mutableListOf<Record>()
+    private var searchDisplayCatalog: SearchDisplayCatalog? = null
+    private var refreshCatalogOnResume = false
 
     companion object {
         private const val STATE_KEYWORD = "search_keyword"
@@ -202,6 +225,8 @@ class SearchFragment : Fragment() {
             }
         }
 
+        refreshCatalogOnResume = false
+        searchDisplayCatalog = null
         searchRecords()
 
         editSearch.requestFocus()
@@ -215,11 +240,16 @@ class SearchFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        if (refreshCatalogOnResume) {
+            refreshCatalogOnResume = false
+            searchRecords(reloadDisplayCatalog = true)
+        }
         hideBottomNav()
     }
 
     override fun onPause() {
         super.onPause()
+        refreshCatalogOnResume = true
         showBottomNav()
     }
 
@@ -231,7 +261,7 @@ class SearchFragment : Fragment() {
         super.onDestroyView()
     }
 
-    private fun searchRecords() {
+    private fun searchRecords(reloadDisplayCatalog: Boolean = false) {
         pendingSearch?.let { searchHandler.removeCallbacks(it) }
         pendingSearch = null
         queryVersion++
@@ -239,6 +269,12 @@ class SearchFragment : Fragment() {
         nextAmountCursor = null
         loadingPage = false
         loadedRecords.clear()
+        val cachedDisplayCatalog = if (reloadDisplayCatalog) null else searchDisplayCatalog
+        if (reloadDisplayCatalog) {
+            searchDisplayCatalog = null
+            adapter = null
+            recyclerRecords.adapter = null
+        }
         if (searchKeyword.isBlank()) {
             layoutSummary.visibility = View.GONE
             textEmpty.visibility = View.GONE
@@ -266,8 +302,13 @@ class SearchFragment : Fragment() {
                 } else {
                     databaseHelper.getRecordsPage(start, end, keyword, categoryId)
                 }
+                val displayCatalog = cachedDisplayCatalog ?: SearchDisplayCatalog.from(
+                    databaseHelper.getAllCategories(),
+                    databaseHelper.getAllAssets() + databaseHelper.getArchivedAssets()
+                )
                 activity?.runOnUiThread {
                     if (view == null || version != queryVersion) return@runOnUiThread
+                    searchDisplayCatalog = displayCatalog
                     textTotals.text = getString(
                         R.string.search_totals,
                         Money.toMajorDouble(totals.expenseMinor),
@@ -276,10 +317,10 @@ class SearchFragment : Fragment() {
                     loadingPage = false
                     if (sortByAmount) {
                         page as DatabaseHelper.SearchAmountPage
-                        appendAmountPage(page)
+                        appendAmountPage(page, displayCatalog)
                     } else {
                         page as DatabaseHelper.RecordListPage
-                        appendPage(page)
+                        appendPage(page, displayCatalog)
                     }
                 }
             }
@@ -328,17 +369,19 @@ class SearchFragment : Fragment() {
         }
     }
 
-    private fun appendPage(page: DatabaseHelper.RecordListPage) {
+    private fun appendPage(page: DatabaseHelper.RecordListPage, displayCatalog: SearchDisplayCatalog? = null) {
+        val catalog = displayCatalog ?: searchDisplayCatalog ?: return
         nextCursor = page.nextCursor
-        appendRecords(page.records)
+        appendRecords(page.records, catalog)
     }
 
-    private fun appendAmountPage(page: DatabaseHelper.SearchAmountPage) {
+    private fun appendAmountPage(page: DatabaseHelper.SearchAmountPage, displayCatalog: SearchDisplayCatalog? = null) {
+        val catalog = displayCatalog ?: searchDisplayCatalog ?: return
         nextAmountCursor = page.nextCursor
-        appendRecords(page.records)
+        appendRecords(page.records, catalog)
     }
 
-    private fun appendRecords(records: List<Record>) {
+    private fun appendRecords(records: List<Record>, displayCatalog: SearchDisplayCatalog) {
         loadedRecords.addAll(records)
         if (loadedRecords.isEmpty()) {
             textEmpty.visibility = View.VISIBLE
@@ -347,12 +390,6 @@ class SearchFragment : Fragment() {
             textEmpty.visibility = View.GONE
             recyclerRecords.visibility = View.VISIBLE
             val dateGroups = groupRecordsByDate(loadedRecords, amountSorted)
-            val categories = databaseHelper.getAllCategories()
-            val categoryPaths = com.example.cardtally.util.RecordCategoryDisplay.paths(categories)
-            val iconCategories = categories.filter { !it.icon.isNullOrEmpty() }
-            val categoryIconsById = iconCategories.associate { it.id to it.icon.orEmpty() }
-            val categoryIconsByName = iconCategories.associate { it.name to it.icon.orEmpty() }
-            val assetNames = RecordAssetDisplay.names(databaseHelper.getAllAssets() + databaseHelper.getArchivedAssets())
 
             if (adapter == null) {
                 adapter = DateGroupAdapter(dateGroups, object : DateGroupAdapter.OnRecordActionListener {
@@ -386,12 +423,18 @@ class SearchFragment : Fragment() {
 
                     override fun onToggleMultiSelect(record: Record) {
                     }
-                }, categoryIconsById, categoryIconsByName, showTypeSubtitle = false,
-                    categoryPathsById = categoryPaths, assetNamesById = assetNames,
+                }, displayCatalog.categoryIconsById, displayCatalog.categoryIconsByName,
+                    showTypeSubtitle = false, categoryPathsById = displayCatalog.categoryPaths,
+                    assetNamesById = displayCatalog.assetNamesById,
                     showDateTotals = !amountSorted)
                 recyclerRecords.adapter = adapter
             } else {
-                adapter?.updateDateGroups(dateGroups, categoryPaths, assetNames, showDateTotals = !amountSorted)
+                adapter?.updateDateGroups(
+                    dateGroups,
+                    displayCatalog.categoryPaths,
+                    displayCatalog.assetNamesById,
+                    showDateTotals = !amountSorted
+                )
                 if (recyclerRecords.adapter == null) {
                     recyclerRecords.adapter = adapter
                 }

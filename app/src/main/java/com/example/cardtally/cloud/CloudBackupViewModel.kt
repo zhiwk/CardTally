@@ -62,8 +62,10 @@ internal class CloudBackupViewModel : ViewModel() {
                         }
                     }
                     archive.delete(); prepared = null; preparedName = null
-                    trace?.finish(DiagnosticOutcome.SUCCEEDED)
-                    emit(token, Ui(message = "restored", preview = result))
+                    val partial = result.postCommitFailures.isNotEmpty()
+                    trace?.finish(if (partial) DiagnosticOutcome.FAILED else DiagnosticOutcome.SUCCEEDED,
+                        result.postCommitFailures.firstOrNull()?.cause)
+                    emit(token, Ui(message = if (partial) "restore_partial" else "restored", preview = result))
                     return@submit
                 }
                 if (action != "preview") { prepared?.delete(); prepared = null; preparedName = null }
@@ -123,6 +125,7 @@ internal class CloudBackupViewModel : ViewModel() {
                     is BackupArchiveManager.AssetBalanceConflictException -> "balance_conflict"
                     is BackupArchiveManager.PreviewChangedException -> "preview_changed"
                     is BackupArchiveManager.RecordBalanceConflictException -> "record_balance_conflict"
+                    is BackupArchiveManager.PendingPreferencesReplayException -> "preferences_pending"
                     is javax.crypto.AEADBadTagException, is BackupArchiveManager.BackupIntegrityException -> "integrity"
                     is CloudVaultPasswordException -> "vault_password"
                     is CloudCompatibilityException -> "create_protection"

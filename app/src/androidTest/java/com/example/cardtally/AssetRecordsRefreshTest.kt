@@ -1,6 +1,7 @@
 package com.example.cardtally
 
 import android.content.Context
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
@@ -20,6 +21,7 @@ import com.example.cardtally.model.Record
 import com.example.cardtally.testing.IsolatedTestGuard
 import com.example.cardtally.testing.TestLifecycleDiagnostics
 import com.example.cardtally.testing.TestLifecycleDiagnosticsRule
+import com.example.cardtally.testing.WindowFocusWait
 import com.example.cardtally.util.AssetHistoryRefresh
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -49,6 +51,8 @@ class AssetRecordsRefreshTest {
         mark("before:start")
         IsolatedTestGuard.requireIsolatedBuild()
         context = instrumentation.targetContext
+        context.getSharedPreferences("asset_page_preferences", Context.MODE_PRIVATE)
+            .edit().putBoolean("asset_amounts_visible", true).commit()
         mark("before:delete-db-start")
         context.deleteDatabase("CardTally.db")
         mark("before:delete-db-done")
@@ -84,6 +88,19 @@ class AssetRecordsRefreshTest {
     fun multiPageRefreshRestoresLoadedRangeAndScrollAfterEditAndDelete() {
         mark("setup-records:start")
         val recordIds = addRecords(19)
+        val pinnedAssetId = databaseHelper.addAsset(Asset(name = "Pinned overview fixture", amount = 80.0))
+        databaseHelper.setAssetPinned(pinnedAssetId, true)
+        repeat(12) { index ->
+            databaseHelper.addAsset(Asset(name = "Overview fixture $index", amount = 100.0 + index))
+        }
+        val overviewAssetCount = databaseHelper.getAllAssets().size
+        val filterLedgerName = "Asset filter fixture ledger"
+        val filterLedgerId = databaseHelper.addLedger(filterLedgerName)
+        databaseHelper.updateLedgerAssetAvailability(filterLedgerId, allAssets = false, assetIds = emptySet())
+        var capturedAssetPageScrollY = 0
+        var capturedDetailAssetId = 0L
+        var capturedDeletedAssetId = 0L
+        var capturedBalanceAssetId = 0L
         mark("setup-records:done")
         mark("launch:start")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -175,6 +192,128 @@ class AssetRecordsRefreshTest {
                 assertTrue(manager.findLastVisibleItemPosition() >= target)
             }
             mark("assert-restored-range:done")
+            mark("open-asset-overview:start")
+            onActivity(scenario, "open-asset-overview") { activity ->
+                activity.findViewById<com.google.android.material.bottomnavigation.BottomNavigationView>(
+                    R.id.bottom_navigation
+                ).selectedItemId = R.id.nav_asset
+            }
+            awaitAssetOverview(scenario, expectedAssetCount = overviewAssetCount)
+            onActivity(scenario, "hide-asset-balances") { activity ->
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    as AssetFragment
+                val root = fragment.requireView()
+                assertTrue(fragment.loadedAssetCountForTest > 0)
+                root.findViewById<View>(R.id.btn_toggle_asset_visibility).performClick()
+                assertEquals("***", root.findViewById<TextView>(R.id.text_total_amount).text.toString())
+                val recycler = root.findViewById<RecyclerView>(R.id.recycler_assets)
+                val adapter = recycler.adapter as com.example.cardtally.adapter.AssetAdapter
+                val holder = adapter.onCreateViewHolder(recycler, adapter.getItemViewType(0))
+                adapter.onBindViewHolder(holder, 0)
+                assertEquals("***", holder.itemView.findViewById<TextView>(R.id.text_asset_amount).text.toString())
+            }
+            onActivity(scenario, "open-asset-ledger-filter") { activity ->
+                activity.findViewById<View>(R.id.text_asset_ledger_filter).performClick()
+            }
+            clickLedgerFilterOption(filterLedgerName)
+            awaitAssetOverview(scenario, expectedAssetCount = 0)
+            onActivity(scenario, "assert-empty-filtered-assets") { activity ->
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    as AssetFragment
+                assertEquals(View.VISIBLE, fragment.requireView().findViewById<View>(R.id.text_empty).visibility)
+                assertEquals("***", fragment.requireView().findViewById<TextView>(R.id.text_total_amount).text.toString())
+            }
+            onActivity(scenario, "open-all-ledger-filter") { activity ->
+                activity.findViewById<View>(R.id.text_asset_ledger_filter).performClick()
+            }
+            clickLedgerFilterOption(context.getString(R.string.asset_filter_all_ledgers))
+            awaitAssetOverview(scenario, expectedAssetCount = overviewAssetCount)
+            onActivity(scenario, "assert-unfiltered-hidden-assets") { activity ->
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    as AssetFragment
+                assertEquals("***", fragment.requireView().findViewById<TextView>(R.id.text_total_amount).text.toString())
+                assertEquals(View.VISIBLE, fragment.requireView().findViewById<View>(R.id.card_pinned_assets).visibility)
+                val adapter = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_assets)
+                    .adapter as com.example.cardtally.adapter.AssetAdapter
+                val detailAssetId = adapter.getItemId(5)
+                val deletedAssetId = adapter.getItemId(6)
+                val balanceAssetId = adapter.getItemId(adapter.itemCount - 1)
+                val scroll = fragment.requireView().findViewById<com.example.cardtally.view.FabScrollView>(
+                    R.id.asset_content_scroll
+                )
+                scroll.scrollTo(0, 320)
+                val holder = adapter.onCreateViewHolder(
+                    fragment.requireView().findViewById(R.id.recycler_assets),
+                    adapter.getItemViewType(5)
+                )
+                adapter.onBindViewHolder(holder, 5)
+                holder.itemView.findViewById<View>(R.id.card_content).performClick()
+                assertTrue(detailAssetId > 0L)
+                assertTrue(balanceAssetId > 0L)
+                assertTrue(scroll.scrollY > 0)
+                capturedAssetPageScrollY = scroll.scrollY
+                capturedDetailAssetId = detailAssetId
+                capturedDeletedAssetId = deletedAssetId
+                capturedBalanceAssetId = balanceAssetId
+            }
+            waitIdle("idle-after-asset-detail-open")
+            onActivity(scenario, "update-assets-and-return-from-detail") { activity ->
+                assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    is AssetRecordsFragment)
+                assertTrue(databaseHelper.adjustAssetBalance(capturedBalanceAssetId, 4_321.23))
+                databaseHelper.archiveAsset(capturedDetailAssetId)
+                databaseHelper.archiveAsset(capturedDeletedAssetId)
+                assertTrue(databaseHelper.deleteArchivedAsset(capturedDeletedAssetId))
+                assertTrue(activity.supportFragmentManager.popBackStackImmediate())
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    as AssetFragment
+                assertEquals("cached rows are present synchronously on the return transaction",
+                    overviewAssetCount, fragment.loadedAssetCountForTest)
+                assertFalse(fragment.assetDataFreshForTest)
+                assertEquals("***", fragment.requireView().findViewById<TextView>(R.id.text_total_amount).text.toString())
+                assertEquals(View.VISIBLE, fragment.requireView().findViewById<View>(R.id.card_pinned_assets).visibility)
+                val cachedAdapter = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_assets)
+                    .adapter as com.example.cardtally.adapter.AssetAdapter
+                val archivedPosition = (0 until cachedAdapter.itemCount).first {
+                    cachedAdapter.getItemId(it) == capturedDetailAssetId
+                }
+                val archivedHolder = cachedAdapter.onCreateViewHolder(
+                    fragment.requireView().findViewById(R.id.recycler_assets),
+                    cachedAdapter.getItemViewType(archivedPosition)
+                )
+                cachedAdapter.onBindViewHolder(archivedHolder, archivedPosition)
+                archivedHolder.itemView.findViewById<View>(R.id.card_content).performClick()
+                assertTrue("stale cached rows must not navigate before refresh",
+                    activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is AssetFragment)
+            }
+            awaitAssetOverview(scenario, expectedAssetCount = overviewAssetCount - 2)
+            waitIdle("idle-after-refreshed-asset-detail-return")
+            onActivity(scenario, "assert-refreshed-asset-detail-return") { activity ->
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    as AssetFragment
+                assertEquals("***", fragment.requireView().findViewById<TextView>(R.id.text_total_amount).text.toString())
+                assertEquals(capturedAssetPageScrollY,
+                    fragment.requireView().findViewById<com.example.cardtally.view.FabScrollView>(
+                        R.id.asset_content_scroll
+                    ).scrollY)
+                assertEquals(4_321.23, fragment.loadedAssetAmountForTest(capturedBalanceAssetId), 0.0)
+                assertFalse(fragment.loadedAssetIdsForTest.contains(capturedDetailAssetId))
+                assertFalse(fragment.loadedAssetIdsForTest.contains(capturedDeletedAssetId))
+                val adapter = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_assets)
+                    .adapter as com.example.cardtally.adapter.AssetAdapter
+                val updatedPosition = (0 until adapter.itemCount).first {
+                    adapter.getItemId(it) == capturedBalanceAssetId
+                }
+                fragment.requireView().findViewById<View>(R.id.btn_toggle_asset_visibility).performClick()
+                val updatedHolder = adapter.onCreateViewHolder(
+                    fragment.requireView().findViewById(R.id.recycler_assets),
+                    adapter.getItemViewType(updatedPosition)
+                )
+                adapter.onBindViewHolder(updatedHolder, updatedPosition)
+                assertEquals("¥4321.23",
+                    updatedHolder.itemView.findViewById<TextView>(R.id.text_asset_amount).text.toString())
+            }
+            mark("open-asset-overview:done")
             mark("scenario:closing")
         }
         mark("scenario:closed")
@@ -668,6 +807,37 @@ class AssetRecordsRefreshTest {
         mark("$stage:start")
         instrumentation.waitForIdleSync()
         mark("$stage:done")
+    }
+
+    private fun awaitAssetOverview(
+        scenario: ActivityScenario<MainActivity>,
+        expectedAssetCount: Int
+    ) {
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        var ready = false
+        while (!ready && SystemClock.uptimeMillis() < deadline) {
+            onActivity(scenario, "wait-asset-overview") { activity ->
+                val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    as? AssetFragment
+                ready = fragment != null && !fragment.assetLoadPendingForTest &&
+                    fragment.assetDataFreshForTest &&
+                    fragment.loadedAssetCountForTest == expectedAssetCount
+            }
+            if (!ready) SystemClock.sleep(20)
+        }
+        assertTrue("asset overview should finish its asynchronous load", ready)
+    }
+
+    private fun clickLedgerFilterOption(label: String) {
+        val window = WindowFocusWait.waitForFocusedWindowWithText(
+            label, "asset ledger filter option", timeoutMs = 5_000L
+        )
+        val root = window.root as? ViewGroup
+            ?: throw AssertionError("asset ledger filter dialog root is not a ViewGroup")
+        val option = root.descendants.firstOrNull {
+            it.contentDescription?.toString() == label
+        } ?: throw AssertionError("asset ledger filter dialog does not contain '$label'")
+        instrumentation.runOnMainSync { option.performClick() }
     }
 
     private fun openAssetRecords(scenario: ActivityScenario<MainActivity>, pageLimit: Int) {

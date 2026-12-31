@@ -34,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
@@ -302,6 +303,91 @@ class BackupArchiveManagerTest {
             assertEquals("出行备份测试 / 车费备份测试", db.buildCategoryPathLabel(restoredCategory))
             assertEquals(1, db.getAllCategories().count { it.name == "车费备份测试" })
         }
+
+        val attachmentBytes = byteArrayOf(11, 22, 33, 44)
+        val attachment = File(context.filesDir, "record_photos/restore-partial-fixture.jpg").apply {
+            parentFile?.mkdirs()
+            writeBytes(attachmentBytes)
+        }
+        val attachmentUri = androidx.core.content.FileProvider.getUriForFile(
+            context, context.packageName + ".fileprovider", attachment
+        ).toString()
+        DatabaseHelper(context).use { db ->
+            assertTrue(db.addRecord(Record(date = "2026-09-29", amount = 2.0,
+                category = "餐饮", type = 0, photoUri = attachmentUri,
+                photoUris = listOf(attachmentUri))) > 0)
+        }
+        val (wallpaperArchive, wallpaperBytes) = zipWithWallpaper()
+        resetInstallation()
+        var wallpaperRestoreCalls = 0
+        val partialManager = BackupArchiveManager(context, BackupArchiveManager.RestoreHooks(
+            restoreWallpapers = { _, _, _, _ ->
+                wallpaperRestoreCalls++
+                throw java.io.IOException("injected wallpaper restore failure")
+            }
+        ))
+        val preview = partialManager.importFrom(wallpaperArchive.inputStream(), dryRun = true)
+        assertTrue(preview.postCommitFailures.isEmpty())
+        assertEquals(0, wallpaperRestoreCalls)
+        assertEquals(0, count("records"))
+
+        val partial = partialManager.importFrom(wallpaperArchive.inputStream())
+        assertEquals(listOf(BackupArchiveManager.PostCommitStage.WALLPAPER),
+            partial.postCommitFailures.map { it.stage })
+        assertEquals("injected wallpaper restore failure", partial.postCommitFailures.single().cause.message)
+        assertEquals(3, count("records"))
+        assertEquals(85_000L, balance())
+        fun assertRestoredAttachment() {
+            val uri = DatabaseHelper(context).use { db ->
+                db.getAllRecords().single { it.date == "2026-09-29" }.photoUris.single()
+            }
+            val restoredBytes = context.contentResolver.openInputStream(android.net.Uri.parse(uri))!!.use { it.readBytes() }
+            assertTrue(attachmentBytes.contentEquals(restoredBytes))
+        }
+        assertRestoredAttachment()
+
+        var undeletedImportFile: File? = null
+        val cleanupFailure = BackupArchiveManager(context, BackupArchiveManager.RestoreHooks(
+            deleteUnreferencedPhoto = { file ->
+                undeletedImportFile = file
+                false
+            }
+        )).importFrom(wallpaperArchive.inputStream())
+        assertEquals(listOf(BackupArchiveManager.PostCommitStage.PHOTO_CLEANUP),
+            cleanupFailure.postCommitFailures.map { it.stage })
+        assertTrue(requireNotNull(undeletedImportFile).isFile)
+        assertEquals(3, count("records"))
+        assertEquals(85_000L, balance())
+        assertRestoredAttachment()
+        fun matchingWallpapers() = WallpaperHelper.backupFiles(context).count {
+            it.second.readBytes().contentEquals(wallpaperBytes)
+        }
+        assertEquals(1, matchingWallpapers())
+
+        val retry = BackupArchiveManager(context).importFrom(wallpaperArchive.inputStream())
+        assertTrue(retry.postCommitFailures.isEmpty())
+        assertEquals(3, count("records"))
+        assertTrue(requireNotNull(undeletedImportFile).isFile)
+        assertEquals(1, matchingWallpapers())
+        assertRestoredAttachment()
+
+        resetInstallation()
+        val preferenceFailure = BackupArchiveManager(context, BackupArchiveManager.RestoreHooks(
+            replayPendingPreferencesAfterCommit = {
+                throw java.io.IOException("injected preference commit failure")
+            }
+        )).importFrom(wallpaperArchive.inputStream())
+        assertEquals(listOf(BackupArchiveManager.PostCommitStage.PREFERENCES),
+            preferenceFailure.postCommitFailures.map { it.stage })
+        assertEquals("injected preference commit failure", preferenceFailure.postCommitFailures.single().cause.message)
+        assertEquals(3, count("records"))
+        assertEquals(85_000L, balance())
+
+        val preferenceRetry = BackupArchiveManager(context).importFrom(wallpaperArchive.inputStream())
+        assertTrue(preferenceRetry.postCommitFailures.isEmpty())
+        assertEquals(3, count("records"))
+        assertEquals(85_000L, balance())
+        assertRestoredAttachment()
     }
 
     @Test fun wrongPasswordCannotImportAnyRows() {
@@ -697,6 +783,51 @@ class BackupArchiveManagerTest {
             }
             output.toByteArray()
         }.also { mark("helper:zip-manifest:rebuild-done") }
+    }
+
+    private fun zipWithWallpaper(): Pair<ByteArray, ByteArray> {
+        val archive = ByteArrayOutputStream().use { output ->
+            BackupArchiveManager(context).exportZipTo(output)
+            output.toByteArray()
+        }
+        val entries = ZipInputStream(ByteArrayInputStream(archive)).use { input ->
+            buildList {
+                while (true) {
+                    val entry = input.nextEntry ?: break
+                    add(entry.name to input.readBytes())
+                    input.closeEntry()
+                }
+            }
+        }
+        val manifest = JSONObject(entries.first { it.first == "manifest.json" }.second.toString(Charsets.UTF_8))
+        val wallpaperEntries = manifest.optJSONArray("wallpapers") ?: org.json.JSONArray()
+        val wallpaperIndex = wallpaperEntries.length()
+        val wallpaperId = java.util.UUID.randomUUID().toString()
+        wallpaperEntries.put(JSONObject().put("id", wallpaperId).put("entry", "wallpapers/$wallpaperIndex.webp"))
+        manifest.put("wallpapers", wallpaperEntries)
+        manifest.put("selectedWallpaper", wallpaperId)
+        val imageBytes = ByteArrayOutputStream().use { output ->
+            val bitmap = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+            } finally {
+                bitmap.recycle()
+            }
+            output.toByteArray()
+        }
+        return ByteArrayOutputStream().use { output ->
+            ZipOutputStream(output).use { zip ->
+                entries.forEach { (name, bytes) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(if (name == "manifest.json") manifest.toString().toByteArray(Charsets.UTF_8) else bytes)
+                    zip.closeEntry()
+                }
+                zip.putNextEntry(ZipEntry("wallpapers/$wallpaperIndex.webp"))
+                zip.write(imageBytes)
+                zip.closeEntry()
+            }
+            output.toByteArray() to imageBytes
+        }
     }
 
     private fun backup(): ByteArray {

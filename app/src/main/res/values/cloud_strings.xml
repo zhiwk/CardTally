@@ -34,6 +34,7 @@
     <string name="cloud_unchanged">内容未变化，已跳过自动备份</string>
     <string name="cloud_listed">已读取备份列表</string>
     <string name="cloud_restored">合并恢复完成，请重新进入页面查看。</string>
+    <string name="cloud_restore_partial">云备份财务数据已合并，但后续本机恢复步骤未全部完成：</string>
     <string name="cloud_deleted">备份已删除</string>
     <string name="cloud_cancelled">已取消后续处理；若备份已经完成，将保留在历史中。</string>
     <string name="cloud_waiting_wifi">等待 Wi-Fi 后继续自动备份</string>
